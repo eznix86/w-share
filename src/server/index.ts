@@ -643,6 +643,10 @@ function handleResponse(socket: TunnelWebSocket, message: ResponseMessage, regis
     headers.set(key, value);
   }
 
+  if (message.contentLength !== undefined) {
+    headers.set("content-length", String(message.contentLength));
+  }
+
   registry.resolvePendingRequest(
     message.id,
     socket,

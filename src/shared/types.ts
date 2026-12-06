@@ -40,6 +40,7 @@ export type ResponseMessage = {
   status: number;
   headers: Record<string, string>;
   bodyBase64?: string;
+  contentLength?: number;
 };
 
 export type WsProxyOpenMessage = {
@@ -120,6 +121,7 @@ export const responseMessageSchema = z.object({
   status: z.number().int().min(100).max(599),
   headers: headersSchema,
   bodyBase64: z.string().optional(),
+  contentLength: z.number().int().nonnegative().optional(),
 });
 
 export const wsProxyOpenMessageSchema = z.object({
