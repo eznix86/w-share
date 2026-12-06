@@ -1,6 +1,6 @@
 {
   "name": "w-share",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "module": "index.ts",
   "type": "module",
   "private": true,
