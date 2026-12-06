@@ -49,7 +49,7 @@ function bashCompletionScript(): string {
     '  commands="version serve http share config update uninstall completion help"',
     "",
     '  case "$prev" in',
-    "    --auth|--domain|--name|--port|--server)",
+    "    --auth|--domain|--host-header|--name|--port|--server)",
     "      return 0",
     "      ;;",
     "  esac",
@@ -62,7 +62,7 @@ function bashCompletionScript(): string {
     '      options="--domain --port --help"',
     "      ;;",
     "    http|share)",
-    '      options="--auth --name --qr --server --help"',
+    '      options="--auth --host-header --name --qr --server --help"',
     "      ;;",
     "    completion)",
     '      options="bash zsh fish --help"',
@@ -117,6 +117,7 @@ _w_share() {
     http|share)
       _arguments \
         '--auth[Protect the public URL with Basic Auth]:credentials:' \
+        '--host-header[Host sent to the target]:mode:(rewrite preserve)' \
         '--name[Request a custom public name]:name:' \
         '--qr[Show a terminal QR code]' \
         '--server[Server URL]:server:' \
@@ -162,6 +163,7 @@ complete -c w-share -n '__fish_seen_subcommand_from serve' -l domain -r -d 'Publ
 complete -c w-share -n '__fish_seen_subcommand_from serve' -l port -r -d 'Local listen port'
 
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l auth -r -d 'Protect the public URL with Basic Auth'
+complete -c w-share -n '__fish_seen_subcommand_from http share' -l host-header -r -a 'rewrite preserve' -d 'Host sent to the target'
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l name -r -d 'Request a custom public name'
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l qr -d 'Show a terminal QR code'
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l server -r -d 'Server URL'
