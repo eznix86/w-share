@@ -338,7 +338,21 @@ async function forwardRequest(targetUrl: URL, message: RequestMessage, hostHeade
     status: response.status,
     headers: sanitizeResponseHeaders(response.headers),
     bodyBase64: bodyToBase64(body),
+    contentLength: headContentLength(message.method, response),
   };
+}
+
+function headContentLength(method: string, response: Response): number | undefined {
+  if (method.toUpperCase() !== "HEAD") {
+    return undefined;
+  }
+
+  const value = response.headers.get("content-length");
+  if (value === null || !/^\d+$/.test(value)) {
+    return undefined;
+  }
+
+  return Number(value);
 }
 
 async function fetchWithLocalTlsFallback(url: URL, init: RequestInit): Promise<Response> {
