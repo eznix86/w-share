@@ -262,6 +262,9 @@ install_binary() {
 
   cp "$ASSET_PATH" "$TEMP_DESTINATION"
   chmod 755 "$TEMP_DESTINATION"
+  if [ "$OS" = "Darwin" ]; then
+    codesign --force --sign - "$TEMP_DESTINATION" >/dev/null 2>&1
+  fi
   mv -f "$TEMP_DESTINATION" "$DESTINATION"
 }
 
