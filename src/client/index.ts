@@ -5,13 +5,14 @@ import { CLIENT_RECONNECT_DELAY_MS, MAX_HTTP_BODY_BYTES, PING_INTERVAL_MS, WS_PA
 import { decodeMessage, encodeMessage } from "../shared/protocol.ts";
 import { httpUrlPattern, websocketUrlPattern } from "../shared/regexp.ts";
 import type { RegisteredMessage, RequestMessage, WsProxyCloseMessage, WsProxyDataMessage, WsProxyOpenMessage } from "../shared/types.ts";
-import { base64ToUint8Array, bodyToBase64, normalizeTarget, sanitizeResponseHeaders, validateRequestedSubdomain } from "../shared/utils.ts";
+import { base64ToUint8Array, bodyToBase64, normalizeTarget, resolveForwardHost, sanitizeResponseHeaders, validateRequestedSubdomain, type HostHeaderMode } from "../shared/utils.ts";
 
 type StartClientOptions = {
   basicAuth?: {
     username: string;
     password: string;
   };
+  hostHeader?: HostHeaderMode;
   subdomain?: string;
   qr: boolean;
   server: string;
@@ -48,7 +49,7 @@ export async function startClient(options: StartClientOptions): Promise<void> {
   });
 
   spin.start(`Connecting to ${wsUrl.host}`);
-  await connectLoop(wsUrl, options.token, targetUrl, options.basicAuth, options.subdomain, options.qr, spin, (requestLog) => {
+  await connectLoop(wsUrl, options.token, targetUrl, options.basicAuth, options.hostHeader ?? { kind: "rewrite" }, options.subdomain, options.qr, spin, (requestLog) => {
     activeRequestLog = requestLog;
   });
 }
@@ -58,6 +59,7 @@ async function connectLoop(
   token: string,
   targetUrl: URL,
   basicAuth: StartClientOptions["basicAuth"],
+  hostHeader: HostHeaderMode,
   subdomain: StartClientOptions["subdomain"],
   showQr: boolean,
   spin: ReturnType<typeof spinner>,
@@ -67,7 +69,7 @@ async function connectLoop(
 
   while (true) {
     try {
-      requestLog = await runSession(wsUrl, token, targetUrl, basicAuth, subdomain, showQr, spin, requestLog);
+      requestLog = await runSession(wsUrl, token, targetUrl, basicAuth, hostHeader, subdomain, showQr, spin, requestLog);
       onRequestLog(requestLog);
       return;
     } catch (error) {
@@ -85,6 +87,7 @@ async function runSession(
   token: string,
   targetUrl: URL,
   basicAuth: StartClientOptions["basicAuth"],
+  hostHeader: HostHeaderMode,
   subdomain: StartClientOptions["subdomain"],
   showQr: boolean,
   spin: ReturnType<typeof spinner>,
@@ -123,7 +126,7 @@ async function runSession(
         }
 
         const startedAt = Date.now();
-        const response = await forwardRequest(targetUrl, message);
+        const response = await forwardRequest(targetUrl, message, hostHeader);
         logForwardedRequest(requestLog, message, response, Date.now() - startedAt);
         socket.send(encodeMessage(response));
         return;
@@ -274,10 +277,10 @@ function truncatePath(path: string, maxLength: number): string {
   return `${path.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
-async function forwardRequest(targetUrl: URL, message: RequestMessage) {
+async function forwardRequest(targetUrl: URL, message: RequestMessage, hostHeader: HostHeaderMode) {
   const requestUrl = new URL(message.path, targetUrl);
   const headers = new Headers(message.headers);
-  headers.set("host", targetUrl.host);
+  headers.set("host", resolveForwardHost(hostHeader, targetUrl, headers.get("x-forwarded-host")));
 
   let response: Response;
 

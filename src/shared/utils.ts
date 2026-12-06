@@ -73,8 +73,31 @@ export function getSubdomainFromHost(host: string, domain: string): string | nul
   return subdomain || null;
 }
 
+const REQUEST_BLOCKED_HEADERS: ReadonlySet<string> = new Set([
+  "connection",
+  "content-length",
+  "cf-connecting-ip",
+  "forwarded",
+  "host",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "true-client-ip",
+  "transfer-encoding",
+  "upgrade",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-port",
+  "x-forwarded-proto",
+  "x-real-ip",
+]);
+
+const RESPONSE_BLOCKED_HEADERS: ReadonlySet<string> = new Set([...REQUEST_BLOCKED_HEADERS, "content-encoding"]);
+
 export function sanitizeHeaders(headers: Headers): Record<string, string> {
-  return sanitizeHeadersWithMode(headers, "generic");
+  return filterHeaders(headers, REQUEST_BLOCKED_HEADERS);
 }
 
 export function sanitizeWsProxyHeaders(headers: Headers): Record<string, string> {
@@ -112,44 +135,15 @@ export function sanitizeWsProxyHeaders(headers: Headers): Record<string, string>
 }
 
 export function sanitizeResponseHeaders(headers: Headers): Record<string, string> {
-  return sanitizeHeadersWithMode(headers, "response");
+  return filterHeaders(headers, RESPONSE_BLOCKED_HEADERS);
 }
 
-function sanitizeHeadersWithMode(headers: Headers, mode: "generic" | "response"): Record<string, string> {
-  const blocked = new Set([
-    "connection",
-    "content-length",
-    "content-encoding",
-    "cf-connecting-ip",
-    "forwarded",
-    "host",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "true-client-ip",
-    "transfer-encoding",
-    "upgrade",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-port",
-    "x-forwarded-proto",
-    "x-real-ip",
-  ]);
-
+function filterHeaders(headers: Headers, blocked: ReadonlySet<string>): Record<string, string> {
   const result: Record<string, string> = {};
 
   for (const [key, value] of headers.entries()) {
-    const lower = key.toLowerCase();
-
-    if (!blocked.has(lower)) {
+    if (!blocked.has(key.toLowerCase())) {
       result[key] = value;
-      continue;
-    }
-
-    if (mode === "response") {
-      continue;
     }
   }
 
@@ -170,4 +164,36 @@ export function base64ToUint8Array(value?: string): Uint8Array | undefined {
   }
 
   return Uint8Array.from(Buffer.from(value, "base64"));
+}
+
+export type HostHeaderMode = { kind: "rewrite" } | { kind: "preserve" } | { kind: "value"; value: string };
+
+export function parseHostHeaderOption(value: string | undefined): HostHeaderMode {
+  const trimmed = value?.trim() ?? "";
+
+  if (trimmed === "" || trimmed === "rewrite") {
+    return { kind: "rewrite" };
+  }
+
+  if (trimmed === "preserve") {
+    return { kind: "preserve" };
+  }
+
+  if (!/^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(trimmed)) {
+    throw new Error("--host-header must be rewrite, preserve or a host like example.com or example.com:8080");
+  }
+
+  return { kind: "value", value: trimmed };
+}
+
+export function resolveForwardHost(mode: HostHeaderMode, targetUrl: URL, forwardedHost: string | null): string {
+  if (mode.kind === "value") {
+    return mode.value;
+  }
+
+  if (mode.kind === "preserve" && forwardedHost) {
+    return forwardedHost;
+  }
+
+  return targetUrl.host;
 }
