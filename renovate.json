@@ -9,8 +9,7 @@
       "matchUpdateTypes": ["patch", "minor", "digest", "pin", "pinDigest"],
       "minimumReleaseAge": "3 days",
       "automerge": true,
-      "automergeStrategy": "squash",
-      "ignoreTests": true
+      "automergeStrategy": "squash"
     },
     {
       "description": "0.x versions: a minor bump is a breaking bump",
