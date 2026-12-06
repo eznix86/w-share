@@ -2,5 +2,22 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Patches, minors and digests merge on their own once they are 3 days old",
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin", "pinDigest"],
+      "minimumReleaseAge": "3 days",
+      "automerge": true,
+      "automergeStrategy": "squash"
+    },
+    {
+      "description": "0.x versions: a minor bump is a breaking bump",
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "/^v?0\\./",
+      "addLabels": ["breaking-minor"],
+      "prBodyNotes": ["A 0.x minor bump can break the API. Read the changelog before you merge."],
+      "automerge": false
+    }
   ]
 }

@@ -4,7 +4,7 @@ import { startClient } from "../client/index.ts";
 import { renderBrandIntro } from "../shared/brand.ts";
 import { loadOrPromptClientServer, loadOrPromptClientToken } from "../shared/config.ts";
 import { renderUpdateNotice } from "../shared/update-notice.ts";
-import { validateRequestedSubdomain } from "../shared/utils.ts";
+import { parseHostHeaderOption, validateRequestedSubdomain } from "../shared/utils.ts";
 import { VERSION } from "../shared/version.ts";
 
 export function httpCommand(): Command {
@@ -15,6 +15,7 @@ export function httpCommand(): Command {
     .description("Expose a local HTTP target")
     .argument("<target>", "Local target, e.g. :8000 or https://whatever.test")
     .option("--auth [credentials]", "Protect the public URL with Basic Auth")
+    .option("--host-header <mode>", "Host sent to the target: rewrite, preserve or a literal host", "rewrite")
     .option("--name <name>", "Request a custom public name, e.g. docs")
     .option("--qr", "Show a terminal QR code for the public URL")
     .option("--server <server>", "Server URL, e.g. https://share.example.com")
@@ -25,10 +26,12 @@ export function httpCommand(): Command {
       const server = await loadOrPromptClientServer(typeof options.server === "string" ? options.server : undefined);
       const token = await loadOrPromptClientToken();
       const basicAuth = await resolveBasicAuthOption(options.auth);
+      const hostHeader = parseHostHeaderOption(options.hostHeader);
       const subdomain = resolveRequestedName(options.name);
 
       await startClient({
         basicAuth,
+        hostHeader,
         qr: Boolean(options.qr),
         subdomain,
         target: String(target),
