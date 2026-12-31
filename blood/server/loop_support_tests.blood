@@ -225,7 +225,7 @@ priv layer Simulated = {
     Scripted,
 }
 
-priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { StartError, std.sys.IoError } {
+priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { ServeError, std.sys.IoError } {
     let listener = listen_on(0u16)?
     open_server(move listener)?
 }

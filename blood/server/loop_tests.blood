@@ -529,7 +529,7 @@ test "a taken port refuses to start and names the port" {
             let second = listen_on(8080u16)?
             std.sys.Net.close_quiet(move second)
         } catch {
-            StartError { message: reason } => message = reason.clone(),
+            ServeError { message: reason } => message = reason.clone(),
         }
 
         assert message.starts_with("cannot listen on 0.0.0.0:8080: ")

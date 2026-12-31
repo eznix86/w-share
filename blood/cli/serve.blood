@@ -1,0 +1,51 @@
+namespace w
+
+priv fn serve_shape() -> Shape {
+    Shape {
+        options: [
+            OptionShape { name: "--domain", takes: .Value { placeholder: "<domain>" } },
+            OptionShape { name: "--port", takes: .Value { placeholder: "<port>" } },
+            OptionShape { name: "--client-ip-header", takes: .Value { placeholder: "<name>" } },
+        ],
+    }
+}
+
+pub fn parse_serve(words: [str], token: Option<str>) -> Command {
+    match read_arguments(serve_shape(), words) {
+        .HelpWanted => .Help { topic: .Serve },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "serve", mistake: move mistake } },
+        .Accepted { arguments } => match move settings_from(arguments, token) {
+            .Ok(settings) => .Serve { settings: move settings },
+            .Err(refusal) => .Refused { refusal: move refusal },
+        },
+    }
+}
+
+priv fn settings_from(arguments: Arguments, token: Option<str>) -> Result<server.Settings, Refusal> {
+    let .Some(domain) = arguments.value("--domain") else { return .Err(.MissingOption { option: "--domain", placeholder: "<domain>" }) }
+    let port = server.Port(protocol.DEFAULT_SERVER_PORT)
+    if arguments.value("--port") is .Some(text) {
+        let .Some(chosen) = parse_port(text) else { return .Err(.BadPort) }
+        port = chosen
+    }
+    let client_ip: access.ClientIpSource = .ForwardedFor
+    if arguments.value("--client-ip-header") is .Some(name) {
+        let .Some(source) = access.ClientIpSource.header(name) else { return .Err(.BadClientIpHeader) }
+        client_ip = source
+    }
+    let .Some(secret) = token else { return .Err(.TokenMissing) }
+    if secret.is_empty() { return .Err(.TokenEmpty) }
+    .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, token: server.Token(secret.clone()) })
+}
+
+priv fn parse_port(text: str) -> Option<server.Port> {
+    if text.is_empty() || text.len() > 5u64 { return .None }
+    let number: u64 = 0u64
+    for index in 0u64..text.len() {
+        let byte = text.byte(index)
+        if byte < 48u8 || byte > 57u8 { return .None }
+        number = number * 10u64 + (byte - 48u8).to_u64()
+    }
+    if number > 65_535u64 { return .None }
+    server.Port.check(number.to_u16())
+}

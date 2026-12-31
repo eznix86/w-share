@@ -1,0 +1,11 @@
+Usage: w [options] [command]
+
+Lightweight HTTP tunnel for local sites
+
+Options:
+  -h, --help         display help for command
+
+Commands:
+  version [options]  Show the installed w-share version
+  serve [options]    Start the public tunnel server
+  help [command]     display help for command

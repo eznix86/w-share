@@ -1,0 +1,29 @@
+namespace w
+
+test "the version flag wins over the command before it" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--version"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 0u8
+    assert result.out.contains("v2.0.0-alpha.1\n")
+}
+
+test "the version can be asked for as text alone" {
+    let long: Vec<str> = ["version", "--text"]
+    let short: Vec<str> = ["-V", "--text"]
+
+    let from_command = ran(long, .None)?
+    let from_flag = ran(short, .None)?
+
+    assert from_command.out == "2.0.0-alpha.1\n"
+    assert from_flag.out == "2.0.0-alpha.1\n"
+}
+
+test "json wins over text" {
+    let words: Vec<str> = ["version", "--text", "--json"]
+
+    let result = ran(words, .None)?
+
+    assert result.out == "{\"version\":\"2.0.0-alpha.1\"}\n"
+}

@@ -1,0 +1,9 @@
+Usage: w serve [options]
+
+Start the public tunnel server
+
+Options:
+  --domain <domain>          Public wildcard domain, e.g. share.example.com
+  --port <port>              Local listen port (default: "8080")
+  --client-ip-header <name>  Header with the client IP, set by a trusted proxy (default: X-Forwarded-For)
+  -h, --help                 display help for command

@@ -1,0 +1,34 @@
+namespace w
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, server.Peers } {
+    run(std.os.args())
+}
+
+pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, server.Peers } {
+    match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE)) {
+        .Help { topic } => print(help_text(topic)),
+        .Version { format } => print(version_text(format)),
+        .Serve { settings } => try {
+            server.serve(move settings)?
+            0u8
+        } catch {
+            server.ServeError { message } => fail_with("error: $message"),
+        },
+        .Refused { refusal } => fail_with(refusal.message()),
+    }
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    let line: str = "$text\n"
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+priv fn fail_with(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1u8
+}

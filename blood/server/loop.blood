@@ -10,10 +10,6 @@ pub const QUEUE_LIMIT: u64 = 67_108_864u64
 priv const LISTENER_TOKEN: u64 = 0u64
 priv const SIGNAL_TOKEN: u64 = 0x8000_0000_0000_0000u64
 
-pub struct StartError {
-    pub message: str,
-}
-
 @derive(Copy)
 priv struct FinishDeadline {
     serial: u64,
@@ -36,9 +32,16 @@ pub linear struct Server {
     priv events: Vec<std.sys.PollEvent>,
 }
 
-pub fn serve(move options: Options) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, Peers } fails { StartError, std.sys.IoError } {
-    let listener = listen_on(options.port)?
-    let Options { domain, client_ip, token, .. } = move options
+pub fn serve(move settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, Peers } fails { ServeError } {
+    try { run_until_signalled(move settings)? } catch {
+        std.sys.IoError { kind, .. } => fail ServeError { message: kind.message() },
+        _ => ?,
+    }
+}
+
+priv fn run_until_signalled(move settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, Peers } fails { ServeError, std.sys.IoError } {
+    let listener = listen_on(settings.port)?
+    let Settings { domain, client_ip, token, .. } = move settings
     provide { Sessions.Engine(engine.Settings { token: move token, domain: move domain, client_ip: move client_ip }) } {
         let server = open_server(move listener)?
         defer close_server(move server)
@@ -46,10 +49,10 @@ pub fn serve(move options: Options) needs { std.sys.Net, std.sys.Poll, std.sys.C
     }
 }
 
-priv fn listen_on(port: u16) -> std.os.Fd needs { std.sys.Net } fails { StartError } {
+priv fn listen_on(port: u16) -> std.os.Fd needs { std.sys.Net } fails { ServeError } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), port)
     try { std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 1024i32 })? } catch {
-        std.sys.IoError { kind, .. } => fail StartError { message: "cannot listen on 0.0.0.0:$port: ${kind.message()}" },
+        std.sys.IoError { kind, .. } => fail ServeError { message: "cannot listen on 0.0.0.0:$port: ${kind.message()}" },
     }
 }
 

@@ -1,0 +1,12 @@
+Package {
+    name: "cli"
+    entry: "w.main"
+    caps: [.Clock, .Env, .Net, .Process, .Random, .Stdio]
+    test_caps: [.Fs]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "access", caps: [] }
+        Dep { name: "server", caps: [.Clock, .Net, .Process, .Random, .Stdio] }
+    ]
+}

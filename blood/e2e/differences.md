@@ -1,6 +1,7 @@
 # Where the Blood server may differ from the Bun server
 
 Run the suite: `bun run blood/e2e/run.ts` (add `--slow` for the 30 second timeout). Set `W_SHARE_E2E_SERVER` to judge another server. The command is split on spaces and gets `--domain`, `--port` and `W_SHARE_TOKEN`.
+For the Blood server, run `blood build w.main --release -o w` in `blood/`, then set the variable to `<absolute path>/w serve`.
 
 While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "required" are skipped and tests marked "Bun only" run. The suite assumes that the server trusts `X-Forwarded-For` from a loopback peer.
 

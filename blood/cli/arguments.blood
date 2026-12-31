@@ -1,0 +1,159 @@
+namespace w
+
+pub enum Takes {
+    Nothing,
+    Value { placeholder: str },
+    OptionalValue { placeholder: str },
+}
+
+pub struct OptionShape {
+    pub name: str,
+    pub takes: Takes,
+}
+
+pub struct PositionalShape {
+    pub name: str,
+    pub required: bool,
+}
+
+pub struct Shape {
+    pub options: Vec<OptionShape> = [],
+    pub positionals: Vec<PositionalShape> = [],
+}
+
+pub struct GivenOption {
+    pub name: str,
+    pub value: Option<str>,
+}
+
+pub struct Arguments {
+    pub options: Vec<GivenOption> = [],
+    pub positionals: Vec<str> = [],
+}
+
+pub enum Mistake {
+    UnknownOption { at: u64 },
+    UnexpectedArgument { at: u64 },
+    MissingValue { option: str, placeholder: str },
+    UnwantedValue { option: str },
+    Repeated { option: str },
+    MissingPositional { name: str },
+}
+
+pub enum Reading {
+    Accepted { arguments: Arguments },
+    HelpWanted,
+    Rejected { mistake: Mistake },
+}
+
+pub fn Arguments.has(arguments: Arguments, name: str) -> bool {
+    for given in arguments.options {
+        if given.name == name { return true }
+    }
+    false
+}
+
+pub fn Arguments.value(arguments: Arguments, name: str) -> Option<str> {
+    for given in arguments.options {
+        if given.name == name { return given.value.clone() }
+    }
+    .None
+}
+
+pub fn read_arguments(shape: Shape, words: [str]) -> Reading {
+    let arguments = Arguments {}
+    let mistake: Option<Mistake> = .None
+    let options_ended = false
+    let index: u64 = 0u64
+    while index < words.len() {
+        let word: str = words[index].clone()
+        if !options_ended && word == "--" {
+            options_ended = true
+        } else if !options_ended && (word == "-h" || word == "--help") {
+            return .HelpWanted
+        } else if !options_ended && word.len() > 1u64 && word.starts_with("-") {
+            let next: Option<str> = if index + 1u64 < words.len() { .Some(words[index + 1u64].clone()) } else { .None }
+            match read_option(shape, word, next, index + 1u64) {
+                .Ok(found) => {
+                    index += found.words_taken
+                    if arguments.has(found.given.name) {
+                        keep_first(mut mistake, .Repeated { option: found.given.name.clone() })
+                    } else {
+                        arguments.options.push(GivenOption { name: found.given.name.clone(), value: found.given.value.clone() })
+                    }
+                }
+                .Err(problem) => keep_first(mut mistake, move problem),
+            }
+        } else if arguments.positionals.len() < shape.positionals.len() {
+            arguments.positionals.push(word.clone())
+        } else {
+            keep_first(mut mistake, .UnexpectedArgument { at: index + 1u64 })
+        }
+        index += 1u64
+    }
+    for position in arguments.positionals.len()..shape.positionals.len() {
+        if shape.positionals[position].required {
+            keep_first(mut mistake, .MissingPositional { name: shape.positionals[position].name.clone() })
+        }
+    }
+    match move mistake {
+        .Some(first) => .Rejected { mistake: move first },
+        .None => .Accepted { arguments: move arguments },
+    }
+}
+
+priv struct FoundOption {
+    given: GivenOption,
+    words_taken: u64,
+}
+
+priv fn keep_first(mut kept: Option<Mistake>, move found: Mistake) {
+    if kept.is_none() { kept = .Some(move found) }
+}
+
+priv fn read_option(shape: Shape, word: str, next: Option<str>, at: u64) -> Result<FoundOption, Mistake> {
+    let parts = std.text.split(word, "=")
+    let name: str = parts[0u64].clone()
+    let attached: Option<str> = if parts.len() > 1u64 { .Some(word[name.len() + 1u64..word.len()].clone()) } else { .None }
+    for option in shape.options {
+        if option.name == name {
+            return match option.takes {
+                .Nothing => {
+                    if attached.is_some() { return .Err(.UnwantedValue { option: name.clone() }) }
+                    .Ok(FoundOption { given: GivenOption { name: name.clone(), value: .None }, words_taken: 0u64 })
+                }
+                .Value { placeholder } => match value_of(attached, next, "--") {
+                    .Some(found) => taken(name, found),
+                    .None => .Err(.MissingValue { option: name.clone(), placeholder: placeholder.clone() }),
+                },
+                .OptionalValue { placeholder } => match value_of(attached, next, "-") {
+                    .Some(found) => taken(name, found),
+                    .None => {
+                        if attached.is_some() { return .Err(.MissingValue { option: name.clone(), placeholder: placeholder.clone() }) }
+                        .Ok(FoundOption { given: GivenOption { name: name.clone(), value: .None }, words_taken: 0u64 })
+                    }
+                },
+            }
+        }
+    }
+    .Err(.UnknownOption { at })
+}
+
+priv struct FoundValue {
+    text: str,
+    words_taken: u64,
+}
+
+priv fn value_of(attached: Option<str>, next: Option<str>, option_prefix: str) -> Option<FoundValue> {
+    if attached is .Some(text) {
+        if text.is_empty() { return .None }
+        return .Some(FoundValue { text: text.clone(), words_taken: 0u64 })
+    }
+    let .Some(text) = next else { return .None }
+    if text.is_empty() || text.starts_with(option_prefix) { return .None }
+    .Some(FoundValue { text: text.clone(), words_taken: 1u64 })
+}
+
+priv fn taken(name: str, found: FoundValue) -> Result<FoundOption, Mistake> {
+    .Ok(FoundOption { given: GivenOption { name: name.clone(), value: .Some(found.text.clone()) }, words_taken: found.words_taken })
+}

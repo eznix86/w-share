@@ -1,0 +1,66 @@
+namespace w
+
+pub const VERSION: str = "2.0.0-alpha.1"
+
+@derive(Copy, std.Eq, std.Show)
+pub enum VersionFormat {
+    Banner,
+    Text,
+    Json,
+}
+
+pub fn parse_version(words: [str]) -> Command {
+    let shape = Shape {
+        options: [
+            OptionShape { name: "--json", takes: .Nothing },
+            OptionShape { name: "--text", takes: .Nothing },
+        ],
+    }
+    match read_arguments(shape, words) {
+        .HelpWanted => .Help { topic: .Version },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "version", mistake: move mistake } },
+        .Accepted { arguments } => .Version { format: format_of(arguments.has("--json"), arguments.has("--text")) },
+    }
+}
+
+pub fn asks_for_version(words: [str]) -> bool {
+    for word in words {
+        if word == "--" { break }
+        if word == "-V" || word == "--version" { return true }
+    }
+    false
+}
+
+pub fn version_from(words: [str]) -> Command {
+    let json = false
+    let text = false
+    for word in words {
+        if word == "--json" { json = true }
+        if word == "--text" { text = true }
+    }
+    .Version { format: format_of(json, text) }
+}
+
+priv fn format_of(json: bool, text: bool) -> VersionFormat {
+    if json {
+        .Json
+    } else if text {
+        .Text
+    } else {
+        .Banner
+    }
+}
+
+pub fn version_text(format: VersionFormat) -> str {
+    match format {
+        .Text => VERSION.clone(),
+        .Json => "{\"version\":\"$VERSION\"}",
+        .Banner => """
+                ██     ██
+                ██     ██
+                ██  █  ██  A self-hosted gateway to tunnel local dev to the internet.
+                ██ ███ ██  v$VERSION
+                 ███ ███
+            """,
+    }
+}

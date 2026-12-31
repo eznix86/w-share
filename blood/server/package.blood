@@ -1,7 +1,6 @@
 Package {
     name: "server"
-    entry: "server.main"
-    caps: [.Clock, .Env, .Net, .Process, .Random, .Stdio]
+    caps: [.Clock, .Net, .Process, .Random, .Stdio]
     ffi: Ffi {}
     deps: [
         Dep { name: "protocol", caps: [] }

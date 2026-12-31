@@ -1,0 +1,38 @@
+namespace w
+
+pub enum Refusal {
+    NoCommand,
+    UnknownCommand,
+    UnknownRootOption,
+    BadArguments { command: str, mistake: Mistake },
+    MissingOption { option: str, placeholder: str },
+    BadPort,
+    BadClientIpHeader,
+    TokenMissing,
+    TokenEmpty,
+}
+
+pub fn Refusal.message(refusal: Refusal) -> str {
+    match refusal {
+        .NoCommand => help_text(.Root),
+        .UnknownCommand => "error: unknown command, see 'w --help'",
+        .UnknownRootOption => "error: unknown option, see 'w --help'",
+        .BadArguments { command, mistake } => mistake_message(command, mistake),
+        .MissingOption { option, placeholder } => "error: required option '$option $placeholder' not specified",
+        .BadPort => "error: --port must be a number from 1 to 65535",
+        .BadClientIpHeader => "error: --client-ip-header must be a valid header name",
+        .TokenMissing => "error: $TOKEN_VARIABLE is required",
+        .TokenEmpty => "error: $TOKEN_VARIABLE must not be empty",
+    }
+}
+
+priv fn mistake_message(command: str, mistake: Mistake) -> str {
+    match mistake {
+        .UnknownOption { at } => "error: unknown option (argument $at after '$command')",
+        .UnexpectedArgument { at } => "error: too many arguments for '$command' (argument $at after '$command')",
+        .MissingValue { option, placeholder } => "error: option '$option $placeholder' argument missing",
+        .UnwantedValue { option } => "error: option '$option' takes no value",
+        .Repeated { option } => "error: option '$option' is given twice",
+        .MissingPositional { name } => "error: missing required argument '$name'",
+    }
+}
