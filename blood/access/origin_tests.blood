@@ -1,0 +1,201 @@
+namespace access
+
+test "a request without an origin is allowed" {
+    let domain = "tunnel.example.com"
+
+    let allowed = origin_allowed(.None, domain)
+
+    assert allowed
+}
+
+test "the domain origin is allowed" {
+    let origin = "https://tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "host case does not matter" {
+    let origin = "https://Tunnel.EXAMPLE.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "domain case does not matter" {
+    let origin = "https://tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "Tunnel.Example.Com")
+
+    assert allowed
+}
+
+test "the default https port is ignored" {
+    let origin = "https://tunnel.example.com:443"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "the default http port is ignored" {
+    let origin = "http://tunnel.example.com:80"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "another port is refused" {
+    let origin = "https://tunnel.example.com:8443"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a matching port is allowed" {
+    let origin = "http://localhost:8080"
+
+    let allowed = origin_allowed(.Some(origin), "localhost:8080")
+
+    assert allowed
+}
+
+test "a missing port does not match a domain with one" {
+    let origin = "http://localhost"
+
+    let allowed = origin_allowed(.Some(origin), "localhost:8080")
+
+    assert !allowed
+}
+
+test "a subdomain is refused" {
+    let origin = "https://a.tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a suffixed host is refused" {
+    let origin = "https://tunnel.example.com.evil.test"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "user info does not stand in for the host" {
+    let origin = "https://tunnel.example.com@evil.test"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "the null origin is refused" {
+    let origin = "null"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a bare host does not parse and is refused" {
+    let origin = "tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "an empty origin is refused" {
+    let origin = ""
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "two combined origins are refused" {
+    let origin = "https://tunnel.example.com, https://tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a trailing dot is a different host" {
+    let origin = "https://tunnel.example.com."
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a backslash ends the host before a fake user info" {
+    let origin = "https://evil.test\\@tunnel.example.com"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert !allowed
+}
+
+test "a backslash after the domain starts the path" {
+    let origin = "https://tunnel.example.com\\@evil.test"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "an ipv6 host with its port is allowed" {
+    let origin = "http://[0:0:0:0:0:0:0:1]:8080"
+
+    let allowed = origin_allowed(.Some(origin), "[::1]:8080")
+
+    assert allowed
+}
+
+test "another ipv6 host is refused" {
+    let origin = "http://[::2]:8080"
+
+    let allowed = origin_allowed(.Some(origin), "[::1]:8080")
+
+    assert !allowed
+}
+
+test "a unicode host matches its punycode domain" {
+    let origin = "https://bücher.example"
+
+    let allowed = origin_allowed(.Some(origin), "xn--bcher-kva.example")
+
+    assert allowed
+}
+
+test "a unicode host does not match a unicode domain" {
+    let origin = "https://bücher.example"
+
+    let allowed = origin_allowed(.Some(origin), "bücher.example")
+
+    assert !allowed
+}
+
+test "a default port with leading zeros is ignored" {
+    let origin = "https://tunnel.example.com:00443"
+
+    let allowed = origin_allowed(.Some(origin), "tunnel.example.com")
+
+    assert allowed
+}
+
+test "a port with leading zeros matches the same number" {
+    let origin = "http://localhost:08080"
+
+    let allowed = origin_allowed(.Some(origin), "localhost:8080")
+
+    assert allowed
+}

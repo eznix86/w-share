@@ -1,5 +1,26 @@
 namespace access
 
 pub fn basic_auth_accepts(required: protocol.Credentials, authorization: Option<str>) -> bool {
-    assert false
+    let .Some(header) = authorization else { return false }
+    let .Some(supplied) = basic_credentials(header) else { return false }
+    let username_matches = std.crypto.ct_eq(supplied.username, required.username)
+    let password_matches = std.crypto.ct_eq(supplied.password, required.password)
+    username_matches && password_matches
+}
+
+priv fn basic_credentials(header: str) -> Option<protocol.Credentials> {
+    if !header.starts_with("Basic ") { return .None }
+    let encoded = header[6u64..header.len()].trim()
+    let .Some(bytes) = protocol.decode_base64(encoded) else { return .None }
+    try {
+        let decoded = std.text.from_utf8(bytes)?
+        let colon = decoded.find(":")?
+        .Some(protocol.Credentials {
+            username: decoded[0u64..colon].clone(),
+            password: decoded[colon + 1u64..decoded.len()].clone(),
+        })
+    } catch {
+        std.Malformed { .. } => .None
+        std.NotFound { .. } => .None
+    }
 }

@@ -1,33 +1,88 @@
 namespace access
 
+priv const MAX_TRACKED_CLIENTS: u64 = 10_000u64
+
 @derive(Copy)
 priv struct Window {
     priv count: u64,
-    priv reset_at_ns: u64,
+    priv started_at_ns: u64,
 }
 
 pub struct RateLimiter {
     priv windows: std.SecureMap<str, Window>,
     priv limit: u64,
     priv window_ns: u64,
+    priv earliest_end_ns: u64,
 }
 
 pub fn RateLimiter.new(move key: std.crypto.SipKey, limit: u64, window_ns: u64) -> RateLimiter requires limit > 0u64 && window_ns > 0u64 {
-    assert false
+    RateLimiter { windows: std.SecureMap.with_key(key), limit, window_ns, earliest_end_ns: std.u64.MAX }
 }
 
 pub fn RateLimiter.allow(mut limiter: RateLimiter, client: str, now_ns: u64) -> bool {
-    assert false
+    let key = client_key(client)
+    match limiter.windows.get_cloned_str(key) {
+        .Some(window) => {
+            if has_ended(window, now_ns, limiter.window_ns) {
+                limiter.open_window(move key, now_ns)
+                return true
+            }
+            if window.count >= limiter.limit { return false }
+            limiter.windows.insert(move key, Window { count: window.count + 1u64, started_at_ns: window.started_at_ns })
+            true
+        }
+        .None => {
+            if limiter.windows.len() >= MAX_TRACKED_CLIENTS && now_ns >= limiter.earliest_end_ns { limiter.prune(now_ns) }
+            if limiter.windows.len() >= MAX_TRACKED_CLIENTS { return false }
+            limiter.open_window(move key, now_ns)
+            true
+        }
+    }
 }
 
 pub fn RateLimiter.reset(mut limiter: RateLimiter, client: str) {
-    assert false
+    let _ = limiter.windows.remove(client_key(client))
 }
 
 pub fn RateLimiter.prune(mut limiter: RateLimiter, now_ns: u64) {
-    assert false
+    let window_ns = limiter.window_ns
+    limiter.windows.retain { _, window => !has_ended(window, now_ns, window_ns) }
+    let earliest: u64 = std.u64.MAX
+    for window in limiter.windows.values_view() {
+        earliest = std.num.min(earliest, end_of(window, window_ns))
+    }
+    limiter.earliest_end_ns = earliest
+}
+
+priv fn RateLimiter.open_window(mut limiter: RateLimiter, move key: str, now_ns: u64) {
+    let window = Window { count: 1u64, started_at_ns: now_ns }
+    limiter.earliest_end_ns = std.num.min(limiter.earliest_end_ns, end_of(window, limiter.window_ns))
+    limiter.windows.insert(move key, window)
 }
 
 pub fn RateLimiter.tracked(limiter: RateLimiter) -> u64 {
-    assert false
+    limiter.windows.len()
+}
+
+priv fn has_ended(window: Window, now_ns: u64, window_ns: u64) -> bool {
+    now_ns >= window.started_at_ns && now_ns - window.started_at_ns >= window_ns
+}
+
+priv fn end_of(window: Window, window_ns: u64) -> u64 {
+    if window.started_at_ns > std.u64.MAX - window_ns { return std.u64.MAX }
+    window.started_at_ns + window_ns
+}
+
+priv fn client_key(client: str) -> str {
+    let .Some(address) = parse_address(client) else { return client.clone() }
+    match address {
+        .V4(v4) => v4.text()
+        .V6(v6) => {
+            let octets = v6.octets()
+            for index in 8u64..16u64 {
+                octets[index] = 0u8
+            }
+            std.sys.Ipv6Addr.from_octets(octets).text()
+        }
+    }
 }
