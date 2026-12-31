@@ -138,6 +138,17 @@ test "an escape in the method is shown and never sent to the terminal" {
     }
 }
 
+test "a long method is cut and marked" {
+    provide { std.sys.Host } {
+        let expected = snapshot("long_method")?
+        let method = repeated("PROPFIND", "X", 5000u64)
+
+        let shown = both(1u32, method, "/", 405u16, 5u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
 priv fn repeated(head: str, unit: str, times: u64) -> str {
     let out = head.clone()
     for _ in 0u64..times {

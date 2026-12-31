@@ -1,0 +1,25 @@
+namespace headers
+
+pub struct ListedNames {
+    priv sorted: Vec<str>,
+}
+
+pub fn listed_in(connection_values: Vec<str>) -> ListedNames {
+    let sorted: Vec<str> = []
+    for value in connection_values {
+        for item in list_items(value) {
+            sorted.push(std.text.ascii_lower_str(item))
+        }
+    }
+    sorted.sort()
+    ListedNames { sorted: move sorted }
+}
+
+pub fn ListedNames.has(listed: ListedNames, name: str) -> bool {
+    try {
+        let _ = listed.sorted.binary_search(std.text.ascii_lower_str(name))?
+        true
+    } catch {
+        std.NotFound => false,
+    }
+}

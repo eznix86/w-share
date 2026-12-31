@@ -9,7 +9,7 @@ priv fn lines(fields: Vec<http1.Header>) -> Vec<str> {
 }
 
 test "headers that belong to one connection are not sent on" {
-    let local = LocalSite { target: addresses.parse_target(":8000")?, host_mode: .Rewrite }
+    let local = LocalSite { target: addresses.parse_target(":8000")?, host_mode: .Rewrite, tunnel_auth: .Open }
     let headers: Vec<protocol.Header> = [
         header("connection", "keep-alive, X-Private"),
         header("keep-alive", "timeout=5"),
@@ -31,4 +31,19 @@ test "headers that belong to one connection are not sent on" {
 
     let expected: Vec<str> = ["Host: 127.0.0.1:8000", "x-kept: yes", "Accept-Encoding: identity"]
     assert lines(fields) == expected
+}
+
+test "the tunnel password never reaches the local site" {
+    let cases: Vec<(TunnelAuth, Vec<str>)> = [
+        (.Open, ["Host: 127.0.0.1:8000", "Authorization: Basic c2VjcmV0", "x-a: 1", "Accept-Encoding: identity"]),
+        (.Protected, ["Host: 127.0.0.1:8000", "x-a: 1", "Accept-Encoding: identity"]),
+    ]
+    for (auth, expected) in cases {
+        let local = LocalSite { target: addresses.parse_target(":8000")?, host_mode: .Rewrite, tunnel_auth: auth }
+        let headers: Vec<protocol.Header> = [header("Authorization", "Basic c2VjcmV0"), header("x-a", "1")]
+
+        let fields = request_headers(local, headers)
+
+        assert lines(fields) == expected
+    }
 }

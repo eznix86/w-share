@@ -40,11 +40,11 @@ test "the message for server silent reads as in its snapshot" {
     }
 }
 
-test "the message for name still open reads as in its snapshot" {
+test "the message for name in use and tried again reads as in its snapshot" {
     provide { std.sys.Host } {
-        let expected = snapshot("name_still_open")?
+        let expected = snapshot("name_in_use_again")?
 
-        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .NameStillOpen })
+        let shown = message(.Again { after_ns: 4_000_000_000u64, trouble: .NameInUse })
 
         assert "$shown\n" == expected
     }
@@ -165,6 +165,56 @@ test "the message for origin refused reads as in its snapshot" {
         let expected = snapshot("origin_refused")?
 
         let shown = message(.Stop { reason: .OriginRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for a certificate refused after a session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("certificate_refused_again")?
+
+        let shown = message(.Again { after_ns: 30_000_000_000u64, trouble: .CertificateRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for an origin refused after a session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("origin_refused_again")?
+
+        let shown = message(.Again { after_ns: 30_000_000_000u64, trouble: .OriginRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for a wrong address after a session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("wrong_address_again")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .WrongAddress })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for a wrong address on a first session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("wrong_address")?
+
+        let shown = message(.Stop { reason: .WrongAddress })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for a redirect on a first session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("redirect_stop")?
+
+        let shown = message(.Stop { reason: .Redirected })
 
         assert "$shown\n" == expected
     }

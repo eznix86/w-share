@@ -1,0 +1,16 @@
+namespace local_close
+
+pub struct LocalClose {
+    pub code: u16,
+    pub reason: str,
+}
+
+pub fn close_message(id: protocol.RequestId, close: Option<LocalClose>) -> protocol.ClientMessage {
+    let code: Option<i64> = .None
+    let reason: Option<str> = .None
+    if close is .Some(given) {
+        code = .Some(given.code.to_i64())
+        reason = .Some(given.reason.clone())
+    }
+    .ProxyClose { id: id.clone(), code, reason: move reason }
+}

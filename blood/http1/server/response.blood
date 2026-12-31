@@ -93,7 +93,7 @@ priv fn push_caller_headers(mut out: Vec<u8>, fields: Vec<http1.Header>) -> Vec<
         let field = field_at(i, fields[i])?
         if headers.same_name(name, "content-length") {
             lengths.push(i)
-        } else if !headers.is_hop_by_hop(name) && !is_named(name, named) {
+        } else if !headers.is_hop_by_hop(name) && !named.has(name) {
             field.push(mut out)
         }
     }
@@ -107,24 +107,17 @@ priv fn field_at(index: u64, header: http1.Header) -> http1.Field fails { Encode
     }
 }
 
-priv fn connection_names(fields: Vec<http1.Header>) -> Vec<str> fails { EncodeError } {
-    let names: Vec<str> = []
+priv fn connection_names(fields: Vec<http1.Header>) -> headers.ListedNames fails { EncodeError } {
+    let values: Vec<str> = []
+    let items: u64 = 0
     for i in 0..fields.len() {
         if headers.same_name(fields[i].name, "connection") {
-            for item in move headers.list_items(fields[i].value) {
-                if names.len() == MAX_CONNECTION_ITEMS { fail EncodeError.BadHeaderValue { index: i } }
-                names.push(move item)
-            }
+            items += headers.list_items(fields[i].value).len()
+            if items > MAX_CONNECTION_ITEMS { fail EncodeError.BadHeaderValue { index: i } }
+            values.push(fields[i].value.clone())
         }
     }
-    names
-}
-
-priv fn is_named(name: str, named: Vec<str>) -> bool {
-    for other in named {
-        if headers.same_name(name, other) { return true }
-    }
-    false
+    headers.listed_in(values)
 }
 
 priv fn is_decimal(bytes: [u8]) -> bool {

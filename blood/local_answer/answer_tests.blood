@@ -7,7 +7,9 @@ test "an answer keeps its status, its body and its end to end headers" {
         field("Location", "/next"),
         field("X-A", "1"),
         field("x-a", "2"),
-        field("Connection", "close"),
+        field("Connection", "close, X-Private"),
+        field("x-private", "1"),
+        field("Proxy-Connection", "keep-alive"),
         field("Keep-Alive", "timeout=5"),
         field("Content-Length", "2"),
         field("Transfer-Encoding", "chunked"),
@@ -108,12 +110,21 @@ test "a declared length above the limit becomes a 502 also for HEAD" {
     assert response == plain_502("Upstream response too large")
 }
 
-test "a status that a response cannot carry becomes a 502" {
-    let answer = received(99u16, [], [], .None)
+test "a status that the response reader returns is kept" {
+    for status in ["200", "599"] {
+        let reader = http1.client.ResponseReader.new("GET", http1.Limits { max_head: 1024u64, max_body: 1024u64 })
+        let bytes = std.bytes.of_str("HTTP/1.1 $status x\r\nContent-Length: 0\r\n\r\n")
+        reader.push(bytes.view_of())
+        let .Some(.Complete { response: answer }) = reader.next() else {
+            std.test.fail_msg("the reader gave no answer")
+            return
+        }
 
-    let response = local_answer(asked("GET"), local()?, move answer)
+        let response = local_answer(asked("GET"), local()?, move answer)
 
-    assert response == plain_502("The answer from http://127.0.0.1:8000 cannot be read")
+        let code: u16 = response.status
+        assert "$code" == status
+    }
 }
 
 test "a failure is a 502 that names only the target address" {
@@ -158,6 +169,7 @@ test "an error of the response reader becomes a failure" {
         (.UnsupportedCoding, .BrokenAnswer),
         (.BadChunk, .BrokenAnswer),
         (.UnexpectedUpgrade, .BrokenAnswer),
+        (.BadUpgrade { fault: .WrongAccept }, .BrokenAnswer),
     ]
     for (error, expected) in cases {
         let failure = failure_of(error)

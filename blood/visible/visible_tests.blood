@@ -45,3 +45,35 @@ test "no shown text holds a control character" (seed: u64) {
         assert scalar >= 32u32 && !(scalar >= 127u32 && scalar <= 159u32)
     }
 }
+
+test "every scalar of the rule is escaped and its neighbours are left alone" {
+    let ranges: [(u32, u32, bool); 17] = [
+        (0, 31, true),
+        (32, 33, false),
+        (126, 126, false),
+        (127, 159, true),
+        (160, 161, false),
+        (1563, 1563, false),
+        (1564, 1564, true),
+        (1565, 1565, false),
+        (8205, 8205, false),
+        (8206, 8207, true),
+        (8208, 8208, false),
+        (8231, 8231, false),
+        (8232, 8238, true),
+        (8239, 8239, false),
+        (8293, 8293, false),
+        (8294, 8297, true),
+        (8298, 8298, false),
+    ]
+    for (first, last, escaped) in ranges {
+        for scalar in first..=last {
+            let outside = ""
+            std.text.push_scalar(mut outside, scalar)
+
+            let shown = text(outside)
+
+            assert (shown == outside) != escaped
+        }
+    }
+}

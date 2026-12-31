@@ -1,0 +1,36 @@
+namespace local_origin
+
+pub struct Replacement {
+    pub public_host: str,
+    pub scheme: addresses.Scheme,
+    pub local_host: str,
+}
+
+pub fn local_origin(origin: str, replaced: Replacement) -> str {
+    if !names_host(origin, replaced.public_host) { return origin.clone() }
+    let scheme = match replaced.scheme {
+        .Http => "http"
+        .Https => "https"
+    }
+    "$scheme://${without_default_port(replaced.local_host, scheme)}"
+}
+
+priv fn names_host(origin: str, host: str) -> bool {
+    let lowered = std.text.ascii_lower_str(origin)
+    let schemes = ["http", "https"]
+    for scheme in schemes {
+        let prefix = "$scheme://"
+        if std.text.starts_with(lowered, prefix) {
+            let named = lowered[prefix.len()..lowered.len()].clone()
+            return without_default_port(named, scheme) == without_default_port(host, scheme)
+        }
+    }
+    false
+}
+
+priv fn without_default_port(host: str, scheme: str) -> str {
+    let lowered = std.text.ascii_lower_str(host)
+    let port = if scheme == "https" { ":443" } else { ":80" }
+    if !std.text.ends_with(lowered, port) { return lowered }
+    lowered[0u64..lowered.len() - port.len()].clone()
+}

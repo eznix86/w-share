@@ -1,1 +1,0 @@
-The server still holds your name from the last session. Trying again in 2 s.

@@ -259,3 +259,17 @@ test "control characters other than tab are refused in a response value" {
 
     assert results == [true, false, false]
 }
+
+test "more than 16 names in the Connection headers are refused at the header that passes the limit" {
+    let cases: Vec<(str, str, Option<EncodeError>)> = [
+        ("a,b,c,d,e,f,g,h", "i,j,k,l,m,n,o,p", .None),
+        ("a,b,c,d,e,f,g,h", "i,j,k,l,m,n,o,p,q", .Some(.BadHeaderValue { index: 1u64 })),
+    ]
+    for (first, second, expected) in cases {
+        let headers = [http1.Header { name: "Connection", value: first.clone() }, http1.Header { name: "Connection", value: second.clone() }]
+
+        let found = refusal(200, headers)
+
+        assert found == expected
+    }
+}

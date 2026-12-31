@@ -1,0 +1,31 @@
+namespace local_close
+
+test "a local close becomes a tunnel close with its code and reason" {
+    let close: Option<LocalClose> = .Some(LocalClose { code: 4001u16, reason: "done" })
+
+    let message = close_message(protocol.RequestId("s1"), close)
+
+    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .Some(4001i64), reason: .Some("done") }
+    assert message == expected
+}
+
+test "a lost local socket becomes a tunnel close without code or reason" {
+    let message = close_message(protocol.RequestId("s1"), .None)
+
+    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .None, reason: .None }
+    assert message == expected
+}
+
+test "a close survives the tunnel protocol" {
+    let message = close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
+    let encoded = protocol.encode_client_message(message)
+    let wire = std.bytes.of_str(encoded)
+
+    let decoded = protocol.decode_client_message(wire.view_of())
+
+    let .Accepted { message: back } = decoded else {
+        std.test.fail_msg("the message did not decode")
+        return
+    }
+    assert back == close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
+}

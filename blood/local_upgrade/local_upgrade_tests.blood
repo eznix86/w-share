@@ -1,4 +1,4 @@
-namespace local_socket
+namespace local_upgrade
 
 priv const KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
 
@@ -7,7 +7,7 @@ priv fn header(name: str, value: str) -> protocol.Header {
 }
 
 priv fn upgrade(move host_mode: host_header.HostMode, path: str, move headers: Vec<protocol.Header>) -> http1.client.ClientRequest fails { addresses.AddressError } {
-    let site = local_site.LocalSite { target: addresses.parse_target(":8000")?, host_mode: move host_mode }
+    let site = local_site.LocalSite { target: addresses.parse_target(":8000")?, host_mode: move host_mode, tunnel_auth: .Open }
     upgrade_request(site, Opening { path: path.clone(), headers: move headers, key: KEY.clone() })
 }
 
@@ -16,12 +16,12 @@ priv fn written(move host_mode: host_header.HostMode, path: str, move headers: V
     http1.client.encode_request(request)?.to_str()?
 }
 
-test "an opening becomes an upgrade request with the offered subprotocols" {
+test "an opening becomes an upgrade request with the first offered subprotocol" {
     let headers: Vec<protocol.Header> = [header("sec-websocket-protocol", " chat , ,superchat")]
 
     let text = written(.Rewrite, "/live?x=1", move headers)?
 
-    assert text == "GET /live?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: chat, superchat\r\n\r\n"
+    assert text == "GET /live?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
 }
 
 test "the cookies and the Origin of the visitor reach the local site" {
@@ -82,32 +82,63 @@ test "a socket path that starts with two slashes stays a path on the target" {
     assert text == "GET //evil.test/secret HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
 }
 
-test "a local close becomes a tunnel close with its code and reason" {
-    let close: Option<LocalClose> = .Some(LocalClose { code: 4001u16, reason: "done" })
+test "an offer that the server could not accept offers no subprotocol" {
+    let offers: [str; 3] = ["", " ,chat", "bad name, chat"]
+    for offer in offers {
+        let headers: Vec<protocol.Header> = [header("sec-websocket-protocol", offer)]
 
-    let message = close_message(protocol.RequestId("s1"), close)
+        let request = upgrade(.Rewrite, "/", move headers)?
 
-    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .Some(4001i64), reason: .Some("done") }
-    assert message == expected
-}
-
-test "a lost local socket becomes a tunnel close without code or reason" {
-    let message = close_message(protocol.RequestId("s1"), .None)
-
-    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .None, reason: .None }
-    assert message == expected
-}
-
-test "a close survives the tunnel protocol" {
-    let message = close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
-    let encoded = protocol.encode_client_message(message)
-    let wire = std.bytes.of_str(encoded)
-
-    let decoded = protocol.decode_client_message(wire.view_of())
-
-    let .Accepted { message: back } = decoded else {
-        std.test.fail_msg("the message did not decode")
-        return
+        let .Websocket { protocols, .. } = request.form else {
+            std.test.fail_msg("not a WebSocket request")
+            return
+        }
+        assert protocols.len() == 0u64
     }
-    assert back == close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
+}
+
+test "the local site must take the offered subprotocol" {
+    let cases: Vec<(str, Vec<http1.Header>, bool)> = [
+        ("chat", [http1.Header { name: "Sec-WebSocket-Protocol", value: "chat" }], true),
+        ("chat", [], false),
+        ("chat", [http1.Header { name: "sec-websocket-protocol", value: "superchat" }], false),
+        ("", [], true),
+    ]
+    for (offer, answered, expected) in cases {
+        let headers: Vec<protocol.Header> = [header("sec-websocket-protocol", offer)]
+        let request = upgrade(.Rewrite, "/", move headers)?
+        let answer = http1.client.Received { status: 101u16, version: .Http11, headers: answered.clone(), body: [], content_length: .None }
+
+        let taken = offer_taken(request, answer)
+
+        assert taken == expected
+    }
+}
+
+test "an Origin of the public host follows the Host when the Host is replaced" {
+    let cases: Vec<(host_header.HostMode, str, str)> = [
+        (.Rewrite, "https://name.share.test", "origin: http://127.0.0.1:8000"),
+        (.Fixed { host: host_header.HostText("storage.internal:9000") }, "https://name.share.test", "origin: http://storage.internal:9000"),
+        (.Preserve, "https://name.share.test", "origin: https://name.share.test"),
+        (.Rewrite, "https://evil.test", "origin: https://evil.test"),
+        (.Rewrite, "null", "origin: null"),
+    ]
+    for (mode, origin, expected) in cases {
+        let headers: Vec<protocol.Header> = [header("origin", origin), header("x-forwarded-host", "name.share.test")]
+
+        let text = written(mode.clone(), "/", move headers)?
+
+        assert std.text.split(text, "\r\n")[2u64] == expected
+    }
+}
+
+test "the tunnel password does not reach the local site on a socket" {
+    let site = local_site.LocalSite { target: addresses.parse_target(":8000")?, host_mode: .Rewrite, tunnel_auth: .Protected }
+    let headers: Vec<protocol.Header> = [header("authorization", "Basic c2VjcmV0")]
+
+    let request = upgrade_request(site, Opening { path: "/", headers: move headers, key: KEY.clone() })
+
+    let names = [field.name.clone() for field in request.headers]
+    let expected: Vec<str> = ["Host", "Accept-Encoding"]
+    assert names == expected
 }

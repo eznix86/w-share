@@ -15,6 +15,7 @@ pub enum Outcome {
     AuthRateLimited,
     RegistrationFailed,
     Redirected,
+    WrongAddress,
     OtherProtocol,
 }
 
@@ -24,11 +25,14 @@ pub enum Trouble {
     NameNotFound,
     ConnectionLost,
     ServerSilent,
-    NameStillOpen,
+    NameInUse,
+    CertificateRefused,
+    OriginRefused,
     UpgradeRateLimited,
     AuthRateLimited,
     RegistrationFailed,
     Redirected,
+    WrongAddress,
     OtherProtocol,
 }
 
@@ -37,6 +41,8 @@ pub enum StopReason {
     TokenRefused,
     OriginRefused,
     CertificateRefused,
+    Redirected,
+    WrongAddress,
     NameInUse,
     InvalidName { refusal: protocol.NameRefusal },
 }

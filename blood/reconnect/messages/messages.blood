@@ -18,11 +18,14 @@ priv fn what_happened(trouble: reconnect.Trouble) -> str {
         .NameNotFound => "The server name was not found."
         .ConnectionLost => "The connection was lost."
         .ServerSilent => "The server stopped answering."
-        .NameStillOpen => "The server still holds your name from the last session."
+        .NameInUse => "This name is in use. If it was your last session, it is free again within 2 minutes."
+        .CertificateRefused => "The server certificate was refused. A hotel network or a proxy can cause this."
+        .OriginRefused => "The server refused the connection. A hotel network or a proxy can cause this."
         .UpgradeRateLimited => "The server refused the connection: too many attempts."
         .AuthRateLimited => "The server refused the token check: too many failed attempts."
         .RegistrationFailed => "The server could not register the tunnel."
         .Redirected => "The server sent a redirect. Check the server address."
+        .WrongAddress => "The server address does not answer as a w-share server. Check the server address."
         .OtherProtocol => "The server sent an answer that this client does not understand."
     }
 }
@@ -32,6 +35,8 @@ priv fn why_stopped(reason: reconnect.StopReason) -> str {
         .TokenRefused => "The server refused the token. Run w-share config to set the right one."
         .OriginRefused => "The server refused the origin of the connection. Check the server address."
         .CertificateRefused => "The server certificate was refused. Check the server address and its certificate."
+        .Redirected => "The server sent a redirect. Check the server address."
+        .WrongAddress => "The server address does not answer as a w-share server. Check the server address."
         .NameInUse => "This name is already in use. Choose another one with --name."
         .InvalidName { refusal } => "${refusal.text()}."
     }

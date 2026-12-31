@@ -1,0 +1,42 @@
+namespace local_origin
+
+priv fn replaced(public_host: str, scheme: addresses.Scheme, local_host: str) -> Replacement {
+    Replacement { public_host: public_host.clone(), scheme, local_host: local_host.clone() }
+}
+
+test "an Origin that names the public host follows the new Host" {
+    let cases: Vec<(str, str, addresses.Scheme, str, str)> = [
+        ("https://name.share.test", "name.share.test", .Http, "127.0.0.1:8000", "http://127.0.0.1:8000"),
+        ("http://name.share.test", "name.share.test", .Https, "my-app.test", "https://my-app.test"),
+        ("HTTPS://Name.Share.test", "name.share.TEST", .Http, "My-App.test", "http://my-app.test"),
+        ("https://name.share.test", "name.share.test:443", .Http, "localhost:3000", "http://localhost:3000"),
+        ("http://name.share.test:80", "name.share.test", .Http, "localhost:80", "http://localhost"),
+        ("https://name.share.test:4443", "name.share.test:4443", .Https, "[::1]:443", "https://[::1]"),
+        ("https://name.share.test", "name.share.test", .Http, "localhost:443", "http://localhost:443"),
+    ]
+    for (origin, public_host, scheme, local_host, expected) in cases {
+        let found = local_origin(origin, replaced(public_host, scheme, local_host))
+
+        assert found == expected
+    }
+}
+
+test "a foreign Origin stays as it is so that the site can refuse it" {
+    let origins: [str; 10] = [
+        "null",
+        "",
+        "https://evil.test",
+        "https://name.share.test.evil.test",
+        "https://evil.name.share.test",
+        "https://name.share.test:8443",
+        "https://name.share.test:80",
+        "https://name.share.test/",
+        "ftp://name.share.test",
+        "https://name.share.test, https://evil.test",
+    ]
+    for origin in origins {
+        let found = local_origin(origin, replaced("name.share.test", .Http, "127.0.0.1:8000"))
+
+        assert found == origin
+    }
+}

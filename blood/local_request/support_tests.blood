@@ -1,7 +1,7 @@
 namespace local_request
 
 fn site(target: str, move host_mode: host_header.HostMode) -> local_site.LocalSite fails { addresses.AddressError } {
-    local_site.LocalSite { target: addresses.parse_target(target)?, host_mode: move host_mode }
+    local_site.LocalSite { target: addresses.parse_target(target)?, host_mode: move host_mode, tunnel_auth: .Open }
 }
 
 fn get(path: str) -> Incoming {

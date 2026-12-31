@@ -1,0 +1,49 @@
+namespace header_join
+
+pub fn combined_headers(fields: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
+    let names: Vec<str> = []
+    for header in fields {
+        names.push(std.text.ascii_lower_str(header.name))
+    }
+    let leaders = first_appearances(names)
+    let slots: Vec<u64> = []
+    let combined: Vec<protocol.Header> = []
+    for index in 0u64..fields.len() {
+        let leader = leaders[index]
+        if leader == index {
+            slots.push(combined.len())
+            combined.push(protocol.Header { name: names[index].clone(), value: fields[index].value.clone() })
+        } else {
+            let slot = slots[leader]
+            slots.push(slot)
+            combined[slot].value.push(if names[index] == "cookie" { "; " } else { ", " })
+            combined[slot].value.push(fields[index].value)
+        }
+    }
+    combined
+}
+
+pub fn first_appearances(names: Vec<str>) -> Vec<u64> ensures { r => r.len() == names.len() } {
+    let order: Vec<u64> = []
+    for index in 0u64..names.len() {
+        order.push(index)
+    }
+    order.sort_by { (a: u64, b: u64) -> Ordering =>
+        match std.text.cmp(names[a], names[b]) {
+            .Less => .Less,
+            .Greater => .Greater,
+            .Equal => a.cmp(b),
+        }
+    }
+    let leaders: Vec<u64> = []
+    for _ in 0u64..names.len() {
+        leaders.push(0u64)
+    }
+    let leader: u64 = 0
+    for position in 0u64..order.len() {
+        let index = order[position]
+        if position == 0u64 || names[index] != names[leader] { leader = index }
+        leaders[index] = leader
+    }
+    leaders
+}

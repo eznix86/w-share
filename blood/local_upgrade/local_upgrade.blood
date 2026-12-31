@@ -1,0 +1,61 @@
+namespace local_upgrade
+
+pub struct Opening {
+    pub path: str,
+    pub headers: Vec<protocol.Header>,
+    pub key: str,
+}
+
+pub fn upgrade_request(site: local_site.LocalSite, opening: Opening) -> http1.client.ClientRequest {
+    let visitor = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in opening.headers if !is_handshake(header.name)]
+    let fields = local_site.request_headers(site, visitor)
+    if replaces_host(site.host_mode) && protocol.header_value(visitor, "x-forwarded-host") is .Some(public_host) {
+        move_origin(mut fields, site.target.scheme, public_host)
+    }
+    http1.client.ClientRequest {
+        method: "GET",
+        target: request_target.from_path(opening.path),
+        headers: move fields,
+        form: .Websocket { key: opening.key.clone(), protocols: offered_protocols(opening.headers) },
+    }
+}
+
+pub fn offer_taken(request: http1.client.ClientRequest, answer: http1.client.Received) -> bool {
+    let offered: Vec<str> = match request.form {
+        .Websocket { protocols, .. } => protocols.clone()
+        .Ordinary { .. } => []
+    }
+    if offered.len() == 0u64 { return true }
+    for header in answer.headers {
+        if headers.same_name(header.name, "sec-websocket-protocol") { return header.value == offered[0u64] }
+    }
+    false
+}
+
+priv fn is_handshake(name: str) -> bool {
+    std.text.starts_with(std.text.ascii_lower_str(name), "sec-websocket-")
+}
+
+priv fn replaces_host(mode: host_header.HostMode) -> bool {
+    match mode {
+        .Rewrite | .Fixed { .. } => true
+        .Preserve => false
+    }
+}
+
+priv fn move_origin(mut fields: Vec<http1.Header>, scheme: addresses.Scheme, public_host: str) {
+    let local_host = fields[0u64].value.clone()
+    for field in mut fields {
+        if headers.same_name(field.name, "origin") {
+            let replaced = local_origin.Replacement { public_host: public_host.clone(), scheme, local_host: local_host.clone() }
+            field.value = local_origin.local_origin(field.value, replaced)
+        }
+    }
+}
+
+priv fn offered_protocols(fields: Vec<protocol.Header>) -> Vec<str> {
+    let .Some(value) = protocol.header_value(fields, "sec-websocket-protocol") else { return [] }
+    let first = headers.list_items(value)[0u64].clone()
+    if !headers.is_token(first) { return [] }
+    [move first]
+}

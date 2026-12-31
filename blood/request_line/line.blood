@@ -4,6 +4,8 @@ priv const PATH_WIDTH: u64 = 48u64
 
 priv const METHOD_WIDTH: u64 = 6u64
 
+priv const LONGEST_METHOD: u64 = 7u64
+
 priv const STATUS_WIDTH: u64 = 3u64
 
 priv const DURATION_WIDTH: u64 = 4u64
@@ -20,7 +22,8 @@ pub struct Finished {
 pub fn write(finished: Finished, palette: style.Palette) -> str {
     let status: u16 = finished.status
     let time = palette.paint(.Dim, clock(finished.at))
-    let name = visible.text(finished.method)
+    let whole = visible.text(finished.method)
+    let name = if columns_of(whole) > LONGEST_METHOD { cut_to(finished.method, LONGEST_METHOD) } else { whole.clone() }
     let method = palette.paint(.Cyan, padded_end(name, columns_of(name), METHOD_WIDTH))
     let path = cut_to(finished.path, PATH_WIDTH)
     let code = palette.paint(status_tone(status), padded_start("$status", STATUS_WIDTH))
