@@ -1,0 +1,12 @@
+Package {
+    name: "local_frames"
+    caps: []
+    test_caps: [.Random]
+    deps: [
+        Dep { name: "local_close", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}

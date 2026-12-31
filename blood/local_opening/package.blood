@@ -1,0 +1,11 @@
+Package {
+    name: "local_opening"
+    caps: []
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_upgrade", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}

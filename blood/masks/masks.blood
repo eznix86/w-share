@@ -1,0 +1,5 @@
+namespace masks
+
+pub service Masks {
+    fn next_mask() -> Option<[u8; 4]>;
+}

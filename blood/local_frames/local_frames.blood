@@ -1,0 +1,206 @@
+namespace local_frames
+
+priv const MAX_REASON_BYTES: u64 = 123u64
+
+@derive(std.Eq, std.Show)
+pub enum FromVisitor {
+    Data { kind: protocol.PayloadKind, data: Vec<u8> },
+    Close { code: Option<i64>, reason: Option<str> },
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub max_message_bytes: u64,
+    pub max_queued_bytes: u64,
+    pub close_wait_ns: u64,
+}
+
+@derive(Copy)
+priv enum Phase {
+    Open,
+    AwaitingClose { until_ns: u64 },
+    Flushing { until_ns: u64 },
+    Over,
+}
+
+pub struct Outbound {
+    pub wire: send_queue.SendQueue,
+    pub messages: Vec<protocol.ClientMessage>,
+}
+
+pub fn Outbound.new() -> Outbound {
+    Outbound { wire: send_queue.SendQueue.new(), messages: [] }
+}
+
+pub struct Frames {
+    priv id: protocol.RequestId,
+    priv limits: Limits,
+    priv reader: websocket.Connection,
+    priv phase: Phase,
+}
+
+pub fn Frames.open(id: protocol.RequestId, limits: Limits) -> Frames {
+    let reader = websocket.Connection.new_client(websocket.Limits { max_frame_bytes: limits.max_message_bytes, max_message_bytes: limits.max_message_bytes })
+    Frames { id: id.clone(), limits, reader, phase: .Open }
+}
+
+pub fn Frames.is_over(frames: Frames) -> bool {
+    frames.phase is .Over
+}
+
+pub fn Frames.due_ns(frames: Frames) -> Option<u64> {
+    match frames.phase {
+        .AwaitingClose { until_ns } | .Flushing { until_ns } => .Some(until_ns)
+        .Open | .Over => .None
+    }
+}
+
+pub fn Frames.written(mut frames: Frames, mut out: Outbound) {
+    if frames.phase is .Flushing { .. } && out.wire.queued() == 0u64 { frames.finish(mut out) }
+}
+
+pub fn Frames.from_visitor(mut frames: Frames, move message: FromVisitor, now_ns: u64, mut out: Outbound) needs { masks.Masks } {
+    if !(frames.phase is .Open) { return }
+    let .Some(mask) = masks.Masks.next_mask() else {
+        frames.end_without_code(mut out)
+        return
+    }
+    match move message {
+        .Data { kind, data } => {
+            let frame = match kind {
+                .Text => websocket.encode_client_text(std.text.from_utf8_lossy(data.view_of()), mask)
+                .Binary => websocket.encode_client_binary(data.view_of(), mask)
+            }
+            frames.queue_within_limit(frame.view_of(), mut out)
+        }
+        .Close { code, reason } => {
+            let status = visitor_status(code, move reason)
+            let (frame, sent_status) = close_frame(move status, mask)
+            out.wire.push(frame.view_of())
+            frames.report_close(close_of(move sent_status), mut out)
+            frames.phase = .AwaitingClose { until_ns: now_ns.saturating_add(frames.limits.close_wait_ns) }
+        }
+    }
+}
+
+pub fn Frames.received(mut frames: Frames, bytes: [u8], now_ns: u64, mut out: Outbound) needs { masks.Masks } {
+    if frames.phase is .Open | .AwaitingClose { .. } {
+        let events = frames.reader.receive(bytes)
+        for event in move events {
+            frames.take_event(move event, now_ns, mut out)
+        }
+    }
+    frames.time_passed(now_ns, mut out)
+}
+
+pub fn Frames.input_ended(mut frames: Frames, mut out: Outbound) {
+    if frames.phase is .Open { frames.report_close(.None, mut out) }
+    frames.finish(mut out)
+}
+
+pub fn Frames.time_passed(mut frames: Frames, now_ns: u64, mut out: Outbound) {
+    if frames.due_ns() is .Some(until_ns) && now_ns >= until_ns { frames.finish(mut out) }
+}
+
+priv fn Frames.take_event(mut frames: Frames, move event: websocket.Event, now_ns: u64, mut out: Outbound) needs { masks.Masks } {
+    match frames.phase {
+        .Open => frames.take_open_event(move event, now_ns, mut out)
+        .AwaitingClose { until_ns } => {
+            if event is .Close(_) | .Failure { .. } {
+                frames.phase = .Flushing { until_ns }
+                frames.written(mut out)
+            }
+        }
+        .Flushing | .Over => {}
+    }
+}
+
+priv fn Frames.take_open_event(mut frames: Frames, move event: websocket.Event, now_ns: u64, mut out: Outbound) needs { masks.Masks } {
+    match move event {
+        .Text(text) => frames.forward(.Text, std.bytes.of_str(text), mut out)
+        .Binary(data) => frames.forward(.Binary, move data, mut out)
+        .Ping(payload) => frames.answer_ping(payload.view_of(), mut out)
+        .Pong(_) => {}
+        .Close(status) => frames.close_local(move status, now_ns, mut out)
+        .Failure { code } => frames.close_local(.Status { code, reason: "" }, now_ns, mut out)
+    }
+}
+
+priv fn Frames.forward(frames: Frames, kind: protocol.PayloadKind, move data: Vec<u8>, mut out: Outbound) {
+    out.messages.push(.ProxyData { id: frames.id.clone(), kind, data })
+}
+
+priv fn Frames.answer_ping(mut frames: Frames, payload: [u8], mut out: Outbound) needs { masks.Masks } {
+    let .Some(mask) = masks.Masks.next_mask() else {
+        frames.end_without_code(mut out)
+        return
+    }
+    let frame: Vec<u8> = try { websocket.encode_client_pong(payload, mask)? } catch {
+        websocket.ControlTooLong { .. } => []
+    }
+    frames.queue_within_limit(frame.view_of(), mut out)
+}
+
+priv fn Frames.close_local(mut frames: Frames, move status: websocket.CloseStatus, now_ns: u64, mut out: Outbound) needs { masks.Masks } {
+    let .Some(mask) = masks.Masks.next_mask() else {
+        frames.end_without_code(mut out)
+        return
+    }
+    let (frame, sent_status) = close_frame(move status, mask)
+    out.wire.push(frame.view_of())
+    frames.report_close(close_of(move sent_status), mut out)
+    frames.phase = .Flushing { until_ns: now_ns.saturating_add(frames.limits.close_wait_ns) }
+    frames.written(mut out)
+}
+
+priv fn Frames.queue_within_limit(mut frames: Frames, frame: [u8], mut out: Outbound) {
+    if out.wire.queued() + frame.len > frames.limits.max_queued_bytes {
+        frames.report_close(.Some(local_close.LocalClose { code: websocket.CLOSE_TOO_BIG, reason: "" }), mut out)
+        frames.finish(mut out)
+        return
+    }
+    out.wire.push(frame)
+}
+
+priv fn Frames.report_close(frames: Frames, close: Option<local_close.LocalClose>, mut out: Outbound) {
+    out.messages.push(local_close.close_message(frames.id, close))
+}
+
+priv fn Frames.end_without_code(mut frames: Frames, mut out: Outbound) {
+    frames.report_close(.None, mut out)
+    frames.finish(mut out)
+}
+
+priv fn Frames.finish(mut frames: Frames, mut out: Outbound) {
+    frames.phase = .Over
+    out.wire.clear()
+}
+
+priv fn visitor_status(code: Option<i64>, move reason: Option<str>) -> websocket.CloseStatus {
+    let .Some(asked) = code else { return .NoStatus }
+    if asked < 0i64 || asked > 65_535i64 { return .NoStatus }
+    let text = reason ?? ""
+    .Status { code: asked.to_u16(), reason: text[0u64..text.floor_char_boundary(MAX_REASON_BYTES)].clone() }
+}
+
+priv fn close_frame(move status: websocket.CloseStatus, mask: [u8; 4]) -> (Vec<u8>, websocket.CloseStatus) {
+    try {
+        let frame = websocket.encode_client_close(status, mask)?
+        (frame, status)
+    } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => (close_without_status(mask), .NoStatus)
+    }
+}
+
+priv fn close_without_status(mask: [u8; 4]) -> Vec<u8> {
+    try { websocket.encode_client_close(.NoStatus, mask)? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => []
+    }
+}
+
+priv fn close_of(move status: websocket.CloseStatus) -> Option<local_close.LocalClose> {
+    match move status {
+        .NoStatus => .None
+        .Status { code, reason } => .Some(local_close.LocalClose { code, reason })
+    }
+}

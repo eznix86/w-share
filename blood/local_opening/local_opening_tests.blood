@@ -1,0 +1,147 @@
+namespace local_opening
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const SWITCH: str = "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+
+priv fn request(protocols: Vec<str>) -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: "GET",
+        target: "/live",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Websocket { key: "dGhlIHNhbXBsZSBub25jZQ==", protocols: protocols.clone() },
+    }
+}
+
+priv fn opening(protocols: Vec<str>) -> Handshake {
+    let wire = send_queue.SendQueue.new()
+    Handshake.new(request(protocols), 0u64, 10u64 * SECOND, mut wire)
+}
+
+priv fn rest_of(outcome: Option<Outcome>) -> Option<str> {
+    if outcome is .Some(.Opened { rest }) { return .Some(std.text.from_utf8_lossy(rest.view_of())) }
+    .None
+}
+
+priv fn is_refusal(outcome: Option<Outcome>) -> bool {
+    outcome is .Some(.Refused)
+}
+
+test "the request of the upgrade is queued for the local site" {
+    let wire = send_queue.SendQueue.new()
+
+    let _ = Handshake.new(request([]), 0u64, SECOND, mut wire)
+
+    assert std.text.from_utf8_lossy(wire.unsent()) == "GET /live HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+}
+
+test "a switch opens and hands on the bytes behind it" {
+    let handshake = opening([])
+
+    handshake.received("$SWITCH\r\nframes", SECOND)
+
+    assert rest_of(handshake.take_outcome()) == .Some("frames")
+    assert handshake.take_outcome() is .None
+}
+
+test "a switch in any two pieces opens" {
+    let answer = "$SWITCH\r\n"
+    for cut in 0u64..answer.len() {
+        let handshake = opening([])
+
+        handshake.received(answer[0u64..cut], SECOND)
+        let early = handshake.take_outcome()
+        handshake.received(answer[cut..answer.len()], SECOND)
+
+        assert early is .None
+        assert rest_of(handshake.take_outcome()) == .Some("")
+    }
+}
+
+test "an answer that does not switch as asked is refused" {
+    let answers = [
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 404 \r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong\r\n\r\n",
+        "${SWITCH}Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n",
+        "${SWITCH}Sec-WebSocket-Protocol: chat\r\n\r\n",
+        "junk\r\n\r\n",
+    ]
+    for answer in answers {
+        let handshake = opening([])
+
+        handshake.received(answer, SECOND)
+
+        assert is_refusal(handshake.take_outcome())
+    }
+}
+
+test "the local site has to take the offered subprotocol" {
+    let taken = opening(["chat"])
+    let ignored = opening(["chat"])
+
+    taken.received("${SWITCH}Sec-WebSocket-Protocol: chat\r\n\r\n", SECOND)
+    ignored.received("$SWITCH\r\n", SECOND)
+
+    assert rest_of(taken.take_outcome()) == .Some("")
+    assert is_refusal(ignored.take_outcome())
+}
+
+test "an opening is refused ten seconds after its start, also when bytes drip in" {
+    let handshake = opening([])
+    for second in 1u64..10u64 {
+        handshake.received("H", second * SECOND)
+    }
+    let early = handshake.take_outcome()
+
+    handshake.received("T", 10u64 * SECOND)
+
+    assert early is .None
+    assert is_refusal(handshake.take_outcome())
+}
+
+test "a silent local site is refused when the time is up" {
+    let handshake = opening([])
+
+    handshake.time_passed(10u64 * SECOND)
+
+    assert is_refusal(handshake.take_outcome())
+    assert handshake.due_ns() == .None
+}
+
+test "a request that cannot be an upgrade is refused at once and sends nothing" {
+    let ordinary = http1.client.ClientRequest { method: "GET", target: "/", headers: [http1.Header { name: "Host", value: "a" }], form: .Ordinary { body: [] } }
+    let bad_key = http1.client.ClientRequest { method: "GET", target: "/", headers: [http1.Header { name: "Host", value: "a" }], form: .Websocket { key: "short", protocols: [] } }
+    let no_host = http1.client.ClientRequest { method: "GET", target: "/", headers: [], form: .Websocket { key: "dGhlIHNhbXBsZSBub25jZQ==", protocols: [] } }
+    let requests: Vec<http1.client.ClientRequest> = [move ordinary, move bad_key, move no_host]
+    for request in move requests {
+        let wire = send_queue.SendQueue.new()
+
+        let handshake = Handshake.new(move request, 0u64, SECOND, mut wire)
+
+        assert is_refusal(handshake.take_outcome())
+        assert wire.queued() == 0u64
+    }
+}
+
+test "an answer that is not a switch is refused at its head, before its body" {
+    let heads = [
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 404 \r\n\r\n",
+    ]
+    for head in heads {
+        let handshake = opening([])
+
+        handshake.received(head, SECOND)
+
+        assert is_refusal(handshake.take_outcome())
+    }
+}
+
+test "an interim answer before the switch is passed over" {
+    let handshake = opening([])
+
+    handshake.received("HTTP/1.1 100 Continue\r\n\r\n$SWITCH\r\nframes", SECOND)
+
+    assert rest_of(handshake.take_outcome()) == .Some("frames")
+}

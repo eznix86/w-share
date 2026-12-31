@@ -1,0 +1,5 @@
+Package {
+    name: "masks"
+    caps: []
+    test_caps: [.Random]
+}

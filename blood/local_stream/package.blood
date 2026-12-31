@@ -1,0 +1,15 @@
+Package {
+    name: "local_stream"
+    caps: []
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_close", caps: [] }
+        Dep { name: "local_frames", caps: [] }
+        Dep { name: "local_opening", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}

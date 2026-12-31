@@ -1,0 +1,132 @@
+namespace local_call
+
+@derive(Copy)
+pub struct Limits {
+    pub total_ns: u64 = protocol.REQUEST_TIMEOUT_NS,
+    pub max_head: u64 = 65_536u64,
+    pub max_body: u64 = protocol.MAX_HTTP_BODY_BYTES,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ConnectionFault { Unreachable, NameNotFound, CertificateRefused }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum InputEnd { Clean, Cut }
+
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    Received { response: http1.client.Received },
+    Failed { failure: local_answer.Failure },
+}
+
+priv enum Stage {
+    Running { reader: http1.client.ResponseReader, due_ns: u64 },
+    Ended { outcome: Outcome },
+    Taken,
+}
+
+pub struct LocalCall {
+    priv stage: Stage,
+    priv outgoing: send_queue.SendQueue,
+}
+
+pub fn LocalCall.new(request: http1.client.ClientRequest, now_ns: u64, limits: Limits) -> LocalCall {
+    let wire: Vec<u8> = try { http1.client.encode_request(request)? } catch {
+        http1.client.RequestError.BadMethod | http1.client.RequestError.BadTarget | http1.client.RequestError.BadHeaderName { .. } | http1.client.RequestError.BadHeaderValue { .. } | http1.client.RequestError.ReservedHeader { .. } | http1.client.RequestError.MissingHost | http1.client.RequestError.SecondHost { .. } | http1.client.RequestError.BadKey | http1.client.RequestError.BadProtocol { .. } => return LocalCall { stage: .Ended { outcome: .Failed { failure: .UnsendableRequest } }, outgoing: send_queue.SendQueue.new() }
+    }
+    let reader = http1.client.ResponseReader.new(request.method, http1.Limits { max_head: limits.max_head, max_body: limits.max_body })
+    LocalCall { stage: .Running { reader, due_ns: now_ns.saturating_add(limits.total_ns) }, outgoing: send_queue.SendQueue.of(move wire) }
+}
+
+pub fn LocalCall.unsent(call: LocalCall) -> [u8] {
+    call.outgoing.unsent()
+}
+
+pub fn LocalCall.sent(mut call: LocalCall, count: u64) requires count <= call.unsent().len {
+    call.outgoing.advance(count)
+}
+
+pub fn LocalCall.write_failed(mut call: LocalCall) {
+    call.outgoing.shut()
+}
+
+pub fn LocalCall.received(mut call: LocalCall, bytes: [u8], now_ns: u64) {
+    match move std.mem.replace(mut call.stage, .Taken) {
+        .Running { reader, due_ns } => {
+            reader.push(bytes)
+            match reader.next() {
+                .Some(event) => call.end(outcome_of(move event))
+                .None => call.stage = .Running { reader, due_ns }
+            }
+        }
+        .Ended { outcome } => call.stage = .Ended { outcome }
+        .Taken => {}
+    }
+    call.time_passed(now_ns)
+}
+
+pub fn LocalCall.input_ended(mut call: LocalCall, end: InputEnd) {
+    match move std.mem.replace(mut call.stage, .Taken) {
+        .Running { reader, .. } => match end {
+            .Cut => call.end(.Failed { failure: .BrokenAnswer })
+            .Clean => {
+                reader.ended()
+                match reader.next() {
+                    .Some(event) => call.end(outcome_of(move event))
+                    .None => call.end(.Failed { failure: .BrokenAnswer })
+                }
+            }
+        }
+        .Ended { outcome } => call.stage = .Ended { outcome }
+        .Taken => {}
+    }
+}
+
+pub fn LocalCall.connection_failed(mut call: LocalCall, fault: ConnectionFault) {
+    let failure: local_answer.Failure = match fault {
+        .Unreachable => .CannotConnect
+        .NameNotFound => .NameNotFound
+        .CertificateRefused => .CertificateRefused
+    }
+    call.fail_if_running(failure)
+}
+
+pub fn LocalCall.time_passed(mut call: LocalCall, now_ns: u64) {
+    if call.stage is .Running { due_ns, .. } && now_ns >= due_ns { call.fail_if_running(.TimedOut) }
+}
+
+pub fn LocalCall.due_ns(call: LocalCall) -> Option<u64> {
+    match call.stage {
+        .Running { due_ns, .. } => .Some(due_ns)
+        .Ended { .. } => .Some(0u64)
+        .Taken => .None
+    }
+}
+
+pub fn LocalCall.take_outcome(mut call: LocalCall) -> Option<Outcome> {
+    match move std.mem.replace(mut call.stage, .Taken) {
+        .Ended { outcome } => .Some(move outcome)
+        .Running { reader, due_ns } => {
+            call.stage = .Running { reader, due_ns }
+            .None
+        }
+        .Taken => .None
+    }
+}
+
+priv fn LocalCall.fail_if_running(mut call: LocalCall, failure: local_answer.Failure) {
+    if call.stage is .Running { .. } { call.end(.Failed { failure }) }
+}
+
+priv fn LocalCall.end(mut call: LocalCall, move outcome: Outcome) {
+    call.outgoing.clear()
+    call.stage = .Ended { outcome }
+}
+
+priv fn outcome_of(move event: http1.client.ResponseEvent) -> Outcome {
+    match move event {
+        .Complete { response } => .Received { response }
+        .Failed { error } => .Failed { failure: local_answer.failure_of(error) }
+        .Upgrade { .. } => .Failed { failure: .BrokenAnswer }
+    }
+}

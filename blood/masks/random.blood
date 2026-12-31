@@ -1,0 +1,13 @@
+namespace masks
+
+priv const MASK_BYTES: u64 = 4u64
+
+pub layer Masks.Random: Masks needs { std.sys.Random } {
+    fn next_mask() -> Option<[u8; 4]> {
+        let bytes = try { std.sys.Random.bytes(MASK_BYTES)? } catch {
+            std.os.Errno { .. } => []
+        }
+        if bytes.len() != MASK_BYTES { return .None }
+        .Some([bytes[0u64], bytes[1u64], bytes[2u64], bytes[3u64]])
+    }
+}

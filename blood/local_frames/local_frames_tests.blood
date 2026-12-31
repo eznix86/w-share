@@ -1,0 +1,330 @@
+namespace local_frames
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv fn id() -> protocol.RequestId { protocol.RequestId("7") }
+
+priv fn open_frames() -> Frames {
+    Frames.open(id(), Limits { max_message_bytes: 200u64, max_queued_bytes: 400u64, close_wait_ns: 5u64 * SECOND })
+}
+
+priv fn data(kind: protocol.PayloadKind, text: str) -> FromVisitor {
+    .Data { kind, data: std.bytes.of_str(text) }
+}
+
+priv fn closing(code: Option<i64>, reason: Option<str>) -> FromVisitor {
+    .Close { code, reason: reason.clone() }
+}
+
+priv fn seen_by_local(wire: [u8]) -> Vec<websocket.Event> {
+    let site = websocket.Connection.new(websocket.Limits { max_frame_bytes: 1_000u64, max_message_bytes: 1_000u64 })
+    site.receive(wire)
+}
+
+priv fn text_message(text: str) -> protocol.ClientMessage {
+    .ProxyData { id: id(), kind: .Text, data: std.bytes.of_str(text) }
+}
+
+priv fn close_message(code: Option<i64>, reason: Option<str>) -> protocol.ClientMessage {
+    .ProxyClose { id: id(), code, reason: reason.clone() }
+}
+
+priv fn frame(first: u8, payload: str) -> Vec<u8> {
+    let bytes: Vec<u8> = [first, payload.len().to_u8()]
+    bytes.append_move(std.bytes.of_str(payload))
+    bytes
+}
+
+priv fn closed_by_local(code: u16, reason: str) -> Vec<u8> {
+    let body: Vec<u8> = [0x88u8, (reason.len() + 2u64).to_u8(), (code >> 8u16).to_u8(), (code & 0xffu16).to_u8()]
+    body.append_move(std.bytes.of_str(reason))
+    body
+}
+
+test "text and binary of the visitor go to the local site with their kind, each frame with its own mask" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.from_visitor(data(.Text, "hi"), SECOND, mut out)
+        frames.from_visitor(data(.Binary, "hi"), SECOND, mut out)
+
+        let wire = out.wire.unsent()
+        let expected: Vec<websocket.Event> = [.Text("hi"), .Binary(std.bytes.of_str("hi"))]
+        assert seen_by_local(wire) == expected
+        assert wire[2u64..6u64] == [1u8, 1u8, 1u8, 1u8]
+        assert wire[10u64..14u64] == [2u8, 2u8, 2u8, 2u8]
+    }
+}
+
+test "text and binary of the local site go to the tunnel with their kind" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.received(frame(0x81u8, "a").view_of(), SECOND, mut out)
+        frames.received(frame(0x82u8, "b").view_of(), SECOND, mut out)
+
+        let binary: protocol.ClientMessage = .ProxyData { id: id(), kind: .Binary, data: std.bytes.of_str("b") }
+        assert out.messages == [text_message("a"), binary]
+    }
+}
+
+test "fragments are joined, with a ping between them answered" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        let wire = frame(0x01u8, "hel")
+        wire.append_move(frame(0x89u8, "p"))
+        wire.append_move(frame(0x80u8, "lo"))
+
+        for at in 0u64..wire.len() {
+            frames.received(wire.view_range(at, at + 1u64), SECOND, mut out)
+        }
+
+        let pong: Vec<websocket.Event> = [.Pong(std.bytes.of_str("p"))]
+        assert out.messages == [text_message("hello")]
+        assert seen_by_local(out.wire.unsent()) == pong
+    }
+}
+
+test "a message of the local site over the limit closes both sides with 1009" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        let fits = websocket.encode_server_binary(Vec.filled(200u64, 1u8).view_of())
+        frames.received(fits.view_of(), SECOND, mut out)
+        let passed = out.messages.len()
+
+        frames.received(websocket.encode_server_binary(Vec.filled(201u64, 1u8).view_of()).view_of(), SECOND, mut out)
+
+        let sent: Vec<websocket.Event> = [.Close(.Status { code: 1009u16, reason: "" })]
+        assert passed == 1u64
+        assert out.messages[1u64] == close_message(.Some(1009i64), .Some(""))
+        assert seen_by_local(out.wire.unsent()) == sent
+    }
+}
+
+test "a close of the visitor reaches the local site with code and reason" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.from_visitor(closing(.Some(4001i64), .Some("bye")), SECOND, mut out)
+
+        let sent: Vec<websocket.Event> = [.Close(.Status { code: 4001u16, reason: "bye" })]
+        assert seen_by_local(out.wire.unsent()) == sent
+        assert out.messages == [close_message(.Some(4001i64), .Some("bye"))]
+    }
+}
+
+test "a close code that may not be sent goes neither to the local site nor back to the tunnel" {
+    provide { masks.Masks.Counting } {
+        let codes: [Option<i64>; 9] = [.None, .Some(999i64), .Some(1004i64), .Some(1005i64), .Some(1006i64), .Some(1015i64), .Some(5000i64), .Some(-1i64), .Some(66_536i64)]
+        for code in codes {
+            let frames = open_frames()
+            let out = Outbound.new()
+
+            frames.from_visitor(closing(code, .Some("why")), SECOND, mut out)
+
+            let sent: Vec<websocket.Event> = [.Close(.NoStatus)]
+            assert seen_by_local(out.wire.unsent()) == sent
+            assert out.messages == [close_message(.None, .None)]
+        }
+    }
+}
+
+test "a reason over 123 bytes is cut at a character" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        let kept: str = ""
+        for _ in 0u64..61u64 {
+            kept.push("é")
+        }
+
+        frames.from_visitor(closing(.Some(1000i64), .Some("${kept}éé")), SECOND, mut out)
+
+        assert out.messages == [close_message(.Some(1000i64), .Some(kept.clone()))]
+    }
+}
+
+test "a close of the local site is echoed, told to the tunnel and ends once the echo is written" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.received(closed_by_local(4002u16, "done").view_of(), SECOND, mut out)
+        let before = frames.is_over()
+        out.wire.advance(out.wire.queued())
+        frames.written(mut out)
+
+        assert out.messages == [close_message(.Some(4002i64), .Some("done"))]
+        assert !before
+        assert frames.is_over()
+    }
+}
+
+test "a close of the local site without a status is passed on without one" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        let empty: Vec<u8> = [0x88u8, 0u8]
+
+        frames.received(empty.view_of(), SECOND, mut out)
+
+        let sent: Vec<websocket.Event> = [.Close(.NoStatus)]
+        assert seen_by_local(out.wire.unsent()) == sent
+        assert out.messages == [close_message(.None, .None)]
+    }
+}
+
+test "a code from the local site that may not be on the wire closes with 1002" {
+    provide { masks.Masks.Counting } {
+        for code in [1005u16, 1006u16, 1015u16] {
+            let frames = open_frames()
+            let out = Outbound.new()
+
+            frames.received(closed_by_local(code, "").view_of(), SECOND, mut out)
+
+            assert out.messages == [close_message(.Some(1002i64), .Some(""))]
+        }
+    }
+}
+
+test "the answer of the local site to a close ends the stream" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        frames.from_visitor(closing(.Some(1000i64), .None), SECOND, mut out)
+        out.wire.advance(out.wire.queued())
+        let late = frame(0x81u8, "late")
+        late.append_move(closed_by_local(1000u16, ""))
+
+        frames.received(late.view_of(), 2u64 * SECOND, mut out)
+
+        assert frames.is_over()
+        assert out.messages == [close_message(.Some(1000i64), .Some(""))]
+    }
+}
+
+test "a local site that does not answer a close gets five seconds" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        frames.from_visitor(closing(.None, .None), SECOND, mut out)
+
+        frames.received(frame(0x81u8, "a").view_of(), 6u64 * SECOND - 1u64, mut out)
+        let early = frames.is_over()
+        let due = frames.due_ns()
+        frames.time_passed(6u64 * SECOND, mut out)
+
+        assert !early
+        assert due == .Some(6u64 * SECOND)
+        assert frames.is_over()
+        assert out.wire.queued() == 0u64
+    }
+}
+
+test "an open stream to a silent local site asks for no wake up" {
+    let frames = open_frames()
+    let out = Outbound.new()
+
+    frames.time_passed(1_000_000u64 * SECOND, mut out)
+
+    assert frames.due_ns() == .None
+    assert !frames.is_over()
+}
+
+test "a local site that goes away is told to the tunnel without a code" {
+    let frames = open_frames()
+    let out = Outbound.new()
+
+    frames.input_ended(mut out)
+    frames.input_ended(mut out)
+
+    assert out.messages == [close_message(.None, .None)]
+    assert frames.is_over()
+}
+
+test "a local site that does not read ends the stream with 1009" {
+    provide { masks.Masks.Counting } {
+        let frames = open_frames()
+        let out = Outbound.new()
+        let large = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+
+        for _ in 0u64..5u64 {
+            frames.from_visitor(data(.Binary, large), SECOND, mut out)
+        }
+
+        assert out.messages == [close_message(.Some(1009i64), .Some(""))]
+        assert out.wire.queued() == 0u64
+        assert frames.is_over()
+    }
+}
+
+priv layer masks.Masks.Broken: masks.Masks {
+    fn next_mask() -> Option<[u8; 4]> { .None }
+}
+
+test "without random bytes no frame is sent and the stream ends" {
+    provide { masks.Masks.Broken } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.from_visitor(data(.Text, "a"), SECOND, mut out)
+
+        assert out.wire.queued() == 0u64
+        assert out.messages == [close_message(.None, .None)]
+        assert frames.is_over()
+    }
+}
+
+test "random input ends the stream with one close message, which is the last one" (seed: u64, mut tape: std.Tape) {
+    provide { masks.Masks.Counting } {
+        for _ in 0u64..30u64 {
+            let frames = open_frames()
+            let out = Outbound.new()
+            for _ in 0u64..tape.pick(30u64) {
+                let kind = tape.pick(10u64)
+                if kind == 0u64 { frames.from_visitor(data(.Text, "v"), SECOND, mut out) }
+                if kind == 1u64 { frames.from_visitor(closing(.Some(tape.pick(6000u64).to_i64()), .None), SECOND, mut out) }
+                if kind == 2u64 { frames.received(closed_by_local(tape.pick(6000u64).to_u16(), "x").view_of(), SECOND, mut out) }
+                if kind == 3u64 {
+                    let noise: Vec<u8> = [tape.pick(256u64).to_u8(), tape.pick(256u64).to_u8(), tape.pick(256u64).to_u8()]
+                    frames.received(noise.view_of(), SECOND, mut out)
+                }
+                if kind == 4u64 { frames.received(frame(0x81u8, "l").view_of(), SECOND, mut out) }
+                if kind == 5u64 {
+                    out.wire.advance(tape.pick(out.wire.queued() + 1u64))
+                    frames.written(mut out)
+                }
+                if kind == 6u64 { frames.time_passed(tape.pick(10u64) * SECOND, mut out) }
+                if kind > 6u64 { frames.received(frame(0x89u8, "p").view_of(), SECOND, mut out) }
+                assert out.wire.queued() <= 400u64 + 131u64
+            }
+            frames.input_ended(mut out)
+
+            let closes: u64 = 0u64
+            for message in out.messages {
+                if message is .ProxyClose { .. } { closes += 1u64 }
+            }
+            assert closes == 1u64
+            assert out.messages[out.messages.len() - 1u64] is .ProxyClose { .. }
+            assert frames.is_over()
+        }
+    }
+}
+
+test "two frames under the real mask layer carry different masks" {
+    provide { std.sys.Random.Live, masks.Masks.Random } {
+        let frames = open_frames()
+        let out = Outbound.new()
+
+        frames.from_visitor(data(.Text, "hi"), SECOND, mut out)
+        frames.from_visitor(data(.Text, "hi"), SECOND, mut out)
+
+        let wire = out.wire.unsent()
+        assert wire[2u64..6u64] != wire[10u64..14u64]
+    }
+}

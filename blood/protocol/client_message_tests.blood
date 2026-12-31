@@ -201,12 +201,30 @@ test "an empty, null or missing field makes a client message invalid" {
     let null_auth = decode_as_server(r#"{"type":"register","token":"t","basicAuth":null}"#)
     let empty_name = decode_as_server(r#"{"type":"register","token":"t","subdomain":""}"#)
     let empty_password = decode_as_server(r#"{"type":"register","token":"t","basicAuth":{"username":"u","password":""}}"#)
-    let empty_data = decode_as_server(r#"{"type":"ws-proxy-data","id":"w","dataBase64":"","isBinary":false}"#)
+    let no_data = decode_as_server(r#"{"type":"ws-proxy-data","id":"w","isBinary":false}"#)
+    let null_data = decode_as_server(r#"{"type":"ws-proxy-data","id":"w","dataBase64":null,"isBinary":false}"#)
     let empty_id = decode_as_server(r#"{"type":"ws-proxy-close","id":""}"#)
 
-    let results = [empty_token, no_token, null_auth, empty_name, empty_password, empty_data, empty_id]
+    let results = [empty_token, no_token, null_auth, empty_name, empty_password, no_data, null_data, empty_id]
 
     for result in results { assert result == Decoded.Invalid }
+}
+
+test "an empty data message is a message with no bytes, from either side" {
+    for is_binary in [false, true] {
+        let wire = "{\"type\":\"ws-proxy-data\",\"id\":\"w\",\"dataBase64\":\"\",\"isBinary\":$is_binary}"
+        let kind: PayloadKind = if is_binary { .Binary } else { .Text }
+        let id = RequestId("w")
+
+        let from_client = decode_client_message(std.bytes.of_str(wire).view_of())
+        let from_server = decode_server_message(std.bytes.of_str(wire).view_of())
+
+        let client_side: ClientMessage = .ProxyData { id: id.clone(), kind, data: [] }
+        let server_side: ServerMessage = .ProxyData { id: id.clone(), kind, data: [] }
+        assert from_client == .Accepted { message: move client_side }
+        assert from_server == .Accepted { message: move server_side }
+        assert encode_client_message(.ProxyData { id: id.clone(), kind, data: [] }) == wire
+    }
 }
 
 test "a response status outside 100 to 599 makes the message invalid" {

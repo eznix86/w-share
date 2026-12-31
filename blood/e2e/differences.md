@@ -140,6 +140,21 @@ What the Blood client's request, answer and address packages do differently from
 | Local `https` site with a trusted certificate and only TLS 1.2 | Reached and checked | Reached with the local rule, which does not check the certificate |
 | Server that speaks only TLS 1.2 | Accepted | Refused. The checked rule needs TLS 1.3 |
 | Local `https` or server connection that stops without a TLS end | Not verified | A cut connection, reported as reset |
+| Time limit of a local request | None of its own, the runtime decides | 30 seconds in total from the start, also while the answer still comes in |
+| Body limit of the local answer | Checked after the whole body is in memory | Checked while it is read |
+| Head of the local answer, interim answers included | The limit of the runtime | At most 64 KiB, else 502 |
+| Time limit to open a local WebSocket | None of its own | 10 seconds |
+| `Sec-WebSocket-Extensions` to the local site | `permessage-deflate` is offered | None is offered |
+| Visitor messages before the local WebSocket is open | Kept without limit | At most 1 MiB, then the socket is closed with 1009 |
+| Visitor closes before the local WebSocket is open | The local socket is not closed | The waiting messages go out, then the close |
+| Local WebSocket that does not read | Kept without limit | At most 16 MiB, then the socket is closed with 1009 |
+| Local WebSocket message too large for the tunnel | Sent to the server | That socket is closed with 1009 on both sides, the tunnel stays |
+| Local WebSocket that is lost without a close | Two `ws-proxy-close`: one without a code, one with 1006 | One, without a code |
+| Local close without a status | Sent to the server as 1005 | Sent without a code |
+| Visitor close code that may not be sent, such as 1006 | `close()` is called again without arguments | A close without a status, and none back to the server |
+| Empty WebSocket message | The server answers an empty `ws-proxy-data` from the client with `Invalid message`, and the client then drops the tunnel and connects again. The client ignores an empty one from the server, so the message is lost | Passed on in both directions. With a Bun server, an empty message of the local site still gets `Invalid message` from that server |
+| Data still queued for a local WebSocket 5 seconds into its closing | The runtime decides | Lost |
+| Connections for local requests | Reused: three requests in a row used one connection on Bun 1.5.0 | A new one for each request |
 
 ## Linux
 

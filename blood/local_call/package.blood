@@ -1,0 +1,11 @@
+Package {
+    name: "local_call"
+    caps: []
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_answer", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+    ]
+}

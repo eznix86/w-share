@@ -163,7 +163,7 @@ priv fn decode_response(root: std.json.Value) -> Option<ClientMessage> {
 
 priv fn proxy_data(root: std.json.Value) -> Option<(RequestId, PayloadKind, Vec<u8>)> {
     let .Some(id) = id_field(root) else { return .None }
-    let .Some(encoded) = filled_field(root, "dataBase64") else { return .None }
+    let .Some(encoded) = text_field(root, "dataBase64") else { return .None }
     let .Some(data) = decode_base64(encoded) else { return .None }
     let .Some(binary_value) = root.get_view("isBinary") else { return .None }
     let .Some(is_binary) = binary_value.as_bool() else { return .None }
