@@ -1,0 +1,39 @@
+namespace protocol
+
+test "a single character is a token only if it is a token character" {
+    let token_characters = "!#$$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+    for code in 0u32..256u32 {
+        let text = std.text.from_scalar(code)
+
+        let token = is_token(text)
+
+        assert token == std.text.contains(token_characters, text)
+    }
+}
+
+test "empty text is not a token" {
+    let text = ""
+
+    let token = is_token(text)
+
+    assert !token
+}
+
+test "one other character anywhere spoils a token" {
+    let texts = [":ab", "a:b", "ab:", "a b", "ab\r", "ab€"]
+
+    for text in texts {
+        let token = is_token(text)
+
+        assert !token
+    }
+}
+
+test "several token characters make a token" {
+    let text = "X-Real_IP.v2"
+
+    let token = is_token(text)
+
+    assert token
+}

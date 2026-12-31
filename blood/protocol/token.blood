@@ -1,0 +1,15 @@
+namespace protocol
+
+pub fn is_token(text: str) -> bool {
+    for index in 0u64..text.len() {
+        if !is_token_byte(text.byte(index)) { return false }
+    }
+    text.len() > 0u64
+}
+
+priv fn is_token_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte)
+        || byte == '!' || byte == '#' || byte == '$' || byte == '%' || byte == '&'
+        || byte == '\'' || byte == '*' || byte == '+' || byte == '-' || byte == '.'
+        || byte == '^' || byte == '_' || byte == '`' || byte == '|' || byte == '~'
+}

@@ -1,0 +1,64 @@
+namespace routing
+
+priv fn random_text(mut tape: std.Tape) -> str {
+    let pieces = [
+        "a", "B", "-", ".", ":", "[", "]", ",", " ", "\t", "\r", "\n", "\0", "é", "€", "😀", "\u{FF}", "\u{100}",
+        "example.com", "connection", "Cookie", "content-length", "0", "9", "65535", "99999999999999999999",
+    ]
+    let text = std.text.Builder.new()
+    for _ in 0u64..tape.pick(8u64) {
+        text.push_str(pieces[tape.pick(pieces.len)])
+    }
+    text.to_str()
+}
+
+test "random host and header text never traps" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..200 {
+        let host = random_text(mut tape)
+        let headers: Vec<protocol.Header> = []
+        for _ in 0u64..tape.pick(6u64) {
+            headers.push(protocol.Header { name: random_text(mut tape), value: random_text(mut tape) })
+        }
+
+        let _ = subdomain_of(host, random_text(mut tape))
+        let combined = combined_headers(headers)
+        let socket = socket_headers_for_tunnel(headers)
+        let request = request_headers_for_tunnel(headers)
+        append_forwarded_headers(mut request, host)
+        let _ = response_headers_for_browser(headers)
+
+        assert request[request.len() - 3u64].value == host
+        assert combined_headers(combined) == combined
+        assert socket.len() <= combined.len()
+    }
+}
+
+priv fn random_label(mut tape: std.Tape) -> str {
+    let pieces = ["a", "B", "z", "0", "-", ".", "_", "[", "]", " ", "é", "€"]
+    let text = std.text.Builder.new()
+    for _ in 0u64..1u64 + tape.pick(6u64) {
+        text.push_str(pieces[tape.pick(pieces.len)])
+    }
+    text.to_str()
+}
+
+test "a found label and the domain spell the host without its port and trailing dot" (seed: u64, mut tape: std.Tape) {
+    let suffixes = [".example.com", ".Example.COM"]
+    let endings = ["", ".", ":80", ".:8443", ":", ":x:y"]
+    let found: u64 = 0
+    for _ in 0..200 {
+        let name = random_label(mut tape)
+        name.push(suffixes[tape.pick(suffixes.len)])
+        let host = name.clone()
+        host.push(endings[tape.pick(endings.len)])
+
+        let label = subdomain_of(host, "example.com")
+
+        if label is .Some(text) {
+            assert "$text.example.com" == std.text.ascii_lower_str(name)
+            found += 1u64
+        }
+    }
+
+    assert found == 200u64
+}

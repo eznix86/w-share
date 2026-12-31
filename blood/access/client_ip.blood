@@ -7,10 +7,7 @@ pub enum ClientIpSource {
 }
 
 pub fn ClientIpSource.header(name: str) -> Option<ClientIpSource> {
-    if name.is_empty() { return .None }
-    for index in 0u64..name.len() {
-        if !is_token_byte(name.byte(index)) { return .None }
-    }
+    if !protocol.is_token(name) { return .None }
     .Some(ClientIpSource.Header { name: std.text.ascii_lower_str(name) })
 }
 
@@ -72,12 +69,4 @@ priv fn is_port(text: str) -> bool {
         port = port * 10u64 + (byte - 48u8).to_u64()
     }
     port <= 65_535u64
-}
-
-priv fn is_token_byte(byte: u8) -> bool {
-    (byte >= 48u8 && byte <= 57u8)
-        || (byte >= 65u8 && byte <= 90u8)
-        || (byte >= 97u8 && byte <= 122u8)
-        || byte == 33u8 || (byte >= 35u8 && byte <= 39u8) || byte == 42u8 || byte == 43u8
-        || byte == 45u8 || byte == 46u8 || (byte >= 94u8 && byte <= 96u8) || byte == 124u8 || byte == 126u8
 }
