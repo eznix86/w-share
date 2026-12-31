@@ -25,6 +25,23 @@ test "a head that trickles in is finished 60 seconds after its first byte" {
     assert finished(late, 1u64)
 }
 
+test "the head time of a pipelined request starts when the one before it is answered" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, "${visit("/")}GET / HT")
+    let _ = pass(mut d, 20u64)
+    let _ = reply(mut d, id, "one")
+    let _ = say(mut d, 1u64, .Ping)
+    let _ = pass(mut d, 30u64)
+    let _ = feed(mut d, 2u64, "TP/1.1\r\n")
+    let _ = say(mut d, 1u64, .Ping)
+
+    let early = pass(mut d, 29u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 2u64)
+    assert finished(late, 2u64)
+}
+
 test "a body that keeps coming is not limited by the head time" {
     let d = with_tunnel("alpha")
     connect(mut d, 2u64)

@@ -1,0 +1,231 @@
+namespace protocol
+
+priv const SERVER_AUTH_OK_JSON: str = r#"{
+  "type": "auth-ok"
+}"#
+
+priv const SERVER_ERROR_ALREADY_REGISTERED_JSON: str = r#"{
+  "type": "error",
+  "code": "ALREADY_REGISTERED",
+  "message": "Client already registered"
+}"#
+
+priv const SERVER_ERROR_AUTH_FAILED_JSON: str = r#"{
+  "type": "error",
+  "code": "AUTH_FAILED",
+  "message": "Invalid token"
+}"#
+
+priv const SERVER_ERROR_INVALID_MESSAGE_JSON: str = r#"{
+  "type": "error",
+  "message": "Invalid message"
+}"#
+
+priv const SERVER_ERROR_NOT_REGISTERED_JSON: str = r#"{
+  "type": "error",
+  "code": "NOT_REGISTERED",
+  "message": "Client is not registered"
+}"#
+
+priv const SERVER_ERROR_RATE_LIMITED_JSON: str = r#"{
+  "type": "error",
+  "code": "RATE_LIMITED",
+  "message": "Too many authentication failures"
+}"#
+
+priv const SERVER_ERROR_REGISTER_FAILED_JSON: str = r#"{
+  "type": "error",
+  "code": "REGISTER_FAILED",
+  "message": "Requested name is already in use"
+}"#
+
+priv const SERVER_PONG_JSON: str = r#"{
+  "type": "pong"
+}"#
+
+priv const SERVER_REGISTERED_JSON: str = r#"{
+  "type": "registered",
+  "subdomain": "fixed-name",
+  "url": "https://fixed-name.share.example"
+}"#
+
+priv const SERVER_REQUEST_JSON: str = r#"{
+  "type": "request",
+  "id": "0123456789ab",
+  "method": "GET",
+  "path": "/hello?q=1",
+  "headers": {
+    "authorization": "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=",
+    "x-forwarded-host": "fixed-name.share.example",
+    "x-forwarded-proto": "http",
+    "x-forwarded-port": "80"
+  }
+}"#
+
+priv const SERVER_REQUEST_WITH_BODYBASE64_JSON: str = r#"{
+  "type": "request",
+  "id": "0123456789ab",
+  "method": "POST",
+  "path": "/hello",
+  "headers": {
+    "authorization": "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=",
+    "x-forwarded-host": "fixed-name.share.example",
+    "x-forwarded-proto": "http",
+    "x-forwarded-port": "80"
+  },
+  "bodyBase64": "cGluZw=="
+}"#
+
+priv const SERVER_WS_PROXY_CLOSE_JSON: str = r#"{
+  "type": "ws-proxy-close",
+  "id": "0123456789ab"
+}"#
+
+priv const SERVER_WS_PROXY_DATA_BINARY_JSON: str = r#"{
+  "type": "ws-proxy-data",
+  "id": "0123456789ab",
+  "dataBase64": "AAEC/w==",
+  "isBinary": true
+}"#
+
+priv const SERVER_WS_PROXY_DATA_TEXT_JSON: str = r#"{
+  "type": "ws-proxy-data",
+  "id": "0123456789ab",
+  "dataBase64": "aGVsbG8=",
+  "isBinary": false
+}"#
+
+priv const SERVER_WS_PROXY_OPEN_JSON: str = r#"{
+  "type": "ws-proxy-open",
+  "id": "0123456789ab",
+  "path": "/echo",
+  "headers": {
+    "authorization": "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=",
+    "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+    "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+    "sec-websocket-version": "13",
+    "x-forwarded-host": "fixed-name.share.example",
+    "x-forwarded-proto": "http",
+    "x-forwarded-port": "80"
+  }
+}"#
+
+test "the server writes the recorded message auth-ok.json" {
+    let message = ServerMessage.AuthOk
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_AUTH_OK_JSON
+}
+
+test "the server writes the recorded message error-already-registered.json" {
+    let message = ServerMessage.failure(.AlreadyRegistered)
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_ALREADY_REGISTERED_JSON
+}
+
+test "the server writes the recorded message error-auth-failed.json" {
+    let message = ServerMessage.failure(.AuthFailed)
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_AUTH_FAILED_JSON
+}
+
+test "the server writes the recorded message error-invalid-message.json" {
+    let message = ServerMessage.failure(.InvalidMessage)
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_INVALID_MESSAGE_JSON
+}
+
+test "the server writes the recorded message error-not-registered.json" {
+    let message = ServerMessage.failure(.NotRegistered)
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_NOT_REGISTERED_JSON
+}
+
+test "the server writes the recorded message error-rate-limited.json" {
+    let message = ServerMessage.failure(.RateLimited)
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_RATE_LIMITED_JSON
+}
+
+test "the server writes the recorded message error-register-failed.json" {
+    let message = ServerMessage.failure(.RegisterFailed { reason: "Requested name is already in use" })
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_ERROR_REGISTER_FAILED_JSON
+}
+
+test "the server writes the recorded message pong.json" {
+    let message = ServerMessage.Pong
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_PONG_JSON
+}
+
+test "the server writes the recorded message registered.json" {
+    let message = ServerMessage.Registered { subdomain: "fixed-name", url: "https://fixed-name.share.example" }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_REGISTERED_JSON
+}
+
+test "the server writes the recorded message request.json" {
+    let message = ServerMessage.Request { id: RequestId("0123456789ab"), method: "GET", path: "/hello?q=1", headers: [Header { name: "authorization", value: "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=" }, Header { name: "x-forwarded-host", value: "fixed-name.share.example" }, Header { name: "x-forwarded-proto", value: "http" }, Header { name: "x-forwarded-port", value: "80" }], body: [] }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_REQUEST_JSON
+}
+
+test "the server writes the recorded message request-with-bodybase64.json" {
+    let message = ServerMessage.Request { id: RequestId("0123456789ab"), method: "POST", path: "/hello", headers: [Header { name: "authorization", value: "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=" }, Header { name: "x-forwarded-host", value: "fixed-name.share.example" }, Header { name: "x-forwarded-proto", value: "http" }, Header { name: "x-forwarded-port", value: "80" }], body: [112u8, 105u8, 110u8, 103u8] }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_REQUEST_WITH_BODYBASE64_JSON
+}
+
+test "the server writes the recorded message ws-proxy-close.json" {
+    let message = ServerMessage.ProxyClose { id: RequestId("0123456789ab"), code: .None, reason: .None }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_WS_PROXY_CLOSE_JSON
+}
+
+test "the server writes the recorded message ws-proxy-data-binary.json" {
+    let message = ServerMessage.ProxyData { id: RequestId("0123456789ab"), kind: .Binary, data: [0u8, 1u8, 2u8, 255u8] }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_WS_PROXY_DATA_BINARY_JSON
+}
+
+test "the server writes the recorded message ws-proxy-data-text.json" {
+    let message = ServerMessage.ProxyData { id: RequestId("0123456789ab"), kind: .Text, data: [104u8, 101u8, 108u8, 108u8, 111u8] }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_WS_PROXY_DATA_TEXT_JSON
+}
+
+test "the server writes the recorded message ws-proxy-open.json" {
+    let message = ServerMessage.ProxyOpen { id: RequestId("0123456789ab"), path: "/echo", headers: [Header { name: "authorization", value: "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=" }, Header { name: "sec-websocket-extensions", value: "permessage-deflate; client_max_window_bits" }, Header { name: "sec-websocket-key", value: "dGhlIHNhbXBsZSBub25jZQ==" }, Header { name: "sec-websocket-version", value: "13" }, Header { name: "x-forwarded-host", value: "fixed-name.share.example" }, Header { name: "x-forwarded-proto", value: "http" }, Header { name: "x-forwarded-port", value: "80" }] }
+
+    let encoded = std.json.format_pretty(encode_server_message(message))?
+
+    assert encoded == SERVER_WS_PROXY_OPEN_JSON
+}

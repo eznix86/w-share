@@ -53,6 +53,33 @@ test "more than 64 KiB buffered behind a waiting request finish the connection" 
     assert finished(outputs, 2u64)
 }
 
+test "more than 64 KiB behind a request in the same read finish the connection" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let bytes = std.bytes.of_str(visit("/"))
+    for _index in 0u64..65_537u64 {
+        bytes.push('a')
+    }
+
+    let outputs = feed_bytes(mut d, 2u64, bytes.view_of())
+
+    assert finished(outputs, 2u64)
+}
+
+test "a body over 64 KiB is not counted as bytes behind its request" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let bytes = std.bytes.of_str("POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 100000\r\n\r\n")
+    for _index in 0u64..100_000u64 {
+        bytes.push('a')
+    }
+
+    let outputs = feed_bytes(mut d, 2u64, bytes.view_of())
+
+    assert !finished(outputs, 2u64)
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+}
+
 test "a request with a body and the next request in one read are both forwarded" {
     let d = with_tunnel("alpha")
     let first = visiting(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc${visit("/two")}")

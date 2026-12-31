@@ -1,0 +1,209 @@
+namespace protocol
+
+priv const CLIENT_AUTH_CHECK_JSON: str = r#"{
+  "type": "auth-check",
+  "token": "fixture-token"
+}"#
+
+priv const CLIENT_PING_JSON: str = r#"{
+  "type": "ping"
+}"#
+
+priv const CLIENT_REGISTER_JSON: str = r#"{
+  "type": "register",
+  "token": "fixture-token"
+}"#
+
+priv const CLIENT_REGISTER_WITH_BASICAUTH_SUBDOMAIN_JSON: str = r#"{
+  "type": "register",
+  "token": "fixture-token",
+  "basicAuth": {
+    "username": "fixture-user",
+    "password": "fixture-password"
+  },
+  "subdomain": "fixed-name"
+}"#
+
+priv const CLIENT_REGISTER_WITH_SUBDOMAIN_JSON: str = r#"{
+  "type": "register",
+  "token": "fixture-token",
+  "subdomain": "fixed-name"
+}"#
+
+priv const CLIENT_RESPONSE_JSON: str = r#"{
+  "type": "response",
+  "id": "0123456789ab",
+  "status": 204,
+  "headers": {
+    "content-type": "text/plain",
+    "date": "Thu, 01 Jan 2026 00:00:00 GMT"
+  }
+}"#
+
+priv const CLIENT_RESPONSE_WITH_BODYBASE64_JSON: str = r#"{
+  "type": "response",
+  "id": "0123456789ab",
+  "status": 200,
+  "headers": {
+    "content-type": "text/plain",
+    "date": "Thu, 01 Jan 2026 00:00:00 GMT"
+  },
+  "bodyBase64": "aGVsbG8="
+}"#
+
+priv const CLIENT_RESPONSE_WITH_CONTENTLENGTH_JSON: str = r#"{
+  "type": "response",
+  "id": "0123456789ab",
+  "status": 200,
+  "headers": {
+    "content-type": "text/plain",
+    "date": "Thu, 01 Jan 2026 00:00:00 GMT"
+  },
+  "contentLength": 5
+}"#
+
+priv const CLIENT_WS_PROXY_CLOSE_JSON: str = r#"{
+  "type": "ws-proxy-close",
+  "id": "0123456789ab"
+}"#
+
+priv const CLIENT_WS_PROXY_CLOSE_WITH_CODE_REASON_JSON: str = r#"{
+  "type": "ws-proxy-close",
+  "id": "0123456789ab",
+  "code": 4001,
+  "reason": "upstream is done"
+}"#
+
+priv const CLIENT_WS_PROXY_DATA_BINARY_JSON: str = r#"{
+  "type": "ws-proxy-data",
+  "id": "0123456789ab",
+  "dataBase64": "AAEC/w==",
+  "isBinary": true
+}"#
+
+priv const CLIENT_WS_PROXY_DATA_TEXT_JSON: str = r#"{
+  "type": "ws-proxy-data",
+  "id": "0123456789ab",
+  "dataBase64": "aGVsbG8=",
+  "isBinary": false
+}"#
+
+test "the recorded client message auth-check.json decodes and encodes back" {
+    let message = ClientMessage.AuthCheck { token: "fixture-token" }
+
+    let decoded = decode_as_server(CLIENT_AUTH_CHECK_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_AUTH_CHECK_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message ping.json decodes and encodes back" {
+    let message = ClientMessage.Ping
+
+    let decoded = decode_as_server(CLIENT_PING_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_PING_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message register.json decodes and encodes back" {
+    let message = ClientMessage.Register { token: "fixture-token", auth: .None, name: .None }
+
+    let decoded = decode_as_server(CLIENT_REGISTER_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_REGISTER_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message register-with-basicauth-subdomain.json decodes and encodes back" {
+    let message = ClientMessage.Register { token: "fixture-token", auth: .Some(Credentials { username: "fixture-user", password: "fixture-password" }), name: .Some("fixed-name") }
+
+    let decoded = decode_as_server(CLIENT_REGISTER_WITH_BASICAUTH_SUBDOMAIN_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_REGISTER_WITH_BASICAUTH_SUBDOMAIN_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message register-with-subdomain.json decodes and encodes back" {
+    let message = ClientMessage.Register { token: "fixture-token", auth: .None, name: .Some("fixed-name") }
+
+    let decoded = decode_as_server(CLIENT_REGISTER_WITH_SUBDOMAIN_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_REGISTER_WITH_SUBDOMAIN_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message response.json decodes and encodes back" {
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("0123456789ab"), status: 204u16, headers: [Header { name: "content-type", value: "text/plain" }, Header { name: "date", value: "Thu, 01 Jan 2026 00:00:00 GMT" }], body: [], content_length: .None } }
+
+    let decoded = decode_as_server(CLIENT_RESPONSE_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_RESPONSE_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message response-with-bodybase64.json decodes and encodes back" {
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("0123456789ab"), status: 200u16, headers: [Header { name: "content-type", value: "text/plain" }, Header { name: "date", value: "Thu, 01 Jan 2026 00:00:00 GMT" }], body: [104u8, 101u8, 108u8, 108u8, 111u8], content_length: .None } }
+
+    let decoded = decode_as_server(CLIENT_RESPONSE_WITH_BODYBASE64_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_RESPONSE_WITH_BODYBASE64_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message response-with-contentlength.json decodes and encodes back" {
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("0123456789ab"), status: 200u16, headers: [Header { name: "content-type", value: "text/plain" }, Header { name: "date", value: "Thu, 01 Jan 2026 00:00:00 GMT" }], body: [], content_length: .Some(5u64) } }
+
+    let decoded = decode_as_server(CLIENT_RESPONSE_WITH_CONTENTLENGTH_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_RESPONSE_WITH_CONTENTLENGTH_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message ws-proxy-close.json decodes and encodes back" {
+    let message = ClientMessage.ProxyClose { id: RequestId("0123456789ab"), code: .None, reason: .None }
+
+    let decoded = decode_as_server(CLIENT_WS_PROXY_CLOSE_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_WS_PROXY_CLOSE_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message ws-proxy-close-with-code-reason.json decodes and encodes back" {
+    let message = ClientMessage.ProxyClose { id: RequestId("0123456789ab"), code: .Some(4001i64), reason: .Some("upstream is done") }
+
+    let decoded = decode_as_server(CLIENT_WS_PROXY_CLOSE_WITH_CODE_REASON_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_WS_PROXY_CLOSE_WITH_CODE_REASON_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message ws-proxy-data-binary.json decodes and encodes back" {
+    let message = ClientMessage.ProxyData { id: RequestId("0123456789ab"), kind: .Binary, data: [0u8, 1u8, 2u8, 255u8] }
+
+    let decoded = decode_as_server(CLIENT_WS_PROXY_DATA_BINARY_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_WS_PROXY_DATA_BINARY_JSON
+    assert decoded == accepted_from_client(move message)
+}
+
+test "the recorded client message ws-proxy-data-text.json decodes and encodes back" {
+    let message = ClientMessage.ProxyData { id: RequestId("0123456789ab"), kind: .Text, data: [104u8, 101u8, 108u8, 108u8, 111u8] }
+
+    let decoded = decode_as_server(CLIENT_WS_PROXY_DATA_TEXT_JSON)
+    let encoded = std.json.format_pretty(encode_client_message(message))?
+
+    assert encoded == CLIENT_WS_PROXY_DATA_TEXT_JSON
+    assert decoded == accepted_from_client(move message)
+}

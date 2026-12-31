@@ -90,6 +90,7 @@ priv fn read_on(mut engine: Engine, mut turn: Turn, serial: u64) {
         .Http { http } => {
             http.stage = .Reading
             http.progress_ns = turn.now_ns
+            http.head_since = .None
             .Http { http }
         }
         other => other

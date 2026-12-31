@@ -30,6 +30,14 @@ pub fn Conn.new(limits: Limits) -> Conn {
     Conn { limits, state: .Head { line: 0, seen: 0 }, buffer: [], at: 0 }
 }
 
+pub fn Conn.buffered(c: Conn) -> u64 ensures { r => r <= c.buffer.len() } {
+    c.buffer.len() - c.at
+}
+
+pub fn Conn.is_reading_head(c: Conn) -> bool {
+    c.state is .Head && c.buffered() > 0
+}
+
 pub fn Conn.push(mut c: Conn, bytes: [u8]) {
     if c.state is .Closed { return }
     c.buffer.consume(c.at)

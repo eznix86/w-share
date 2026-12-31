@@ -1,0 +1,78 @@
+namespace http1
+
+priv const NEXT: str = "GET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+priv fn fed(wire: str) -> Conn {
+    let conn = Conn.new(roomy())
+    conn.push(std.bytes.of_str(wire))
+    conn
+}
+
+test "bytes pushed and not yet read are buffered" {
+    let conn = fed(NEXT)
+
+    assert conn.buffered() == NEXT.len()
+}
+
+test "the bytes behind a complete request stay buffered" {
+    let conn = fed("GET /1 HTTP/1.1\r\nHost: a\r\n\r\n${NEXT}")
+
+    let _ = conn.next()
+
+    assert conn.buffered() == NEXT.len()
+}
+
+test "a body that is being read is not buffered" {
+    let conn = fed("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\nabc")
+
+    let _ = conn.next()
+
+    assert conn.buffered() == 0
+}
+
+test "a chunk that is being read is not buffered" {
+    let conn = fed("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc")
+
+    let _ = conn.next()
+
+    assert conn.buffered() == 0
+}
+
+test "a new connection is not reading a head" {
+    let conn = Conn.new(roomy())
+
+    assert !conn.is_reading_head()
+}
+
+test "a head that has started is being read" {
+    let conn = fed("GET / HTTP/1.1\r\nHo")
+
+    let _ = conn.next()
+
+    assert conn.is_reading_head()
+}
+
+test "a complete head with a body to come is no longer being read" {
+    let conn = fed("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n")
+
+    let _ = conn.next()
+
+    assert !conn.is_reading_head()
+}
+
+test "nothing is left to read after a complete request" {
+    let conn = fed(NEXT)
+
+    let _ = conn.next()
+
+    assert !conn.is_reading_head()
+}
+
+test "a closed connection holds nothing" {
+    let conn = fed("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n${NEXT}")
+
+    let _ = conn.next()
+
+    assert conn.buffered() == 0
+    assert !conn.is_reading_head()
+}

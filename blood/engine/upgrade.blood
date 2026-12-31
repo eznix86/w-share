@@ -66,12 +66,11 @@ priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, vis
     let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in visit.request.headers]
     let headers = routing.socket_headers_for_tunnel(raw)
     routing.append_forwarded_headers(mut headers, handshake.host)
-    let held = take_held(mut engine, serial, .Browser { link: new_link(turn.now_ns) })
+    switch_to(mut engine, serial, .Browser { link: new_link(turn.now_ns) })
     let actions = engine.lifecycle.apply(.BrowserSocketOpened { browser: lifecycle.BrowserId { serial }, tunnel, path: visit.request.target.clone(), headers: move headers })
     if opened_id(actions) is .Some(id) { log_proxy_upgraded(mut turn, visit, handshake.subdomain, id) }
     perform_all(mut engine, mut turn, move actions)
     accept_bytes(mut engine, mut turn, serial, rest)
-    accept_bytes(mut engine, mut turn, serial, held.view_of())
 }
 
 priv fn opened_id(actions: Vec<lifecycle.Action>) -> Option<str> {
@@ -81,19 +80,15 @@ priv fn opened_id(actions: Vec<lifecycle.Action>) -> Option<str> {
     .None
 }
 
-priv fn take_held(mut engine: Engine, serial: u64, move next: State) -> Vec<u8> {
-    let .Some(connection) = engine.connections.remove(serial) else { return [] }
-    let Connection { state, due } = move connection
-    let held: Vec<u8> = []
-    if state is .Http { http } { held = unread(http) }
+priv fn switch_to(mut engine: Engine, serial: u64, move next: State) {
+    let .Some(connection) = engine.connections.remove(serial) else { return }
+    let Connection { state: _, due } = move connection
     keep(mut engine, serial, Connection { state: move next, due })
-    held
 }
 
 priv fn become_socket(mut engine: Engine, mut turn: Turn, serial: u64, move next: State, rest: [u8]) {
-    let held = take_held(mut engine, serial, move next)
+    switch_to(mut engine, serial, move next)
     accept_bytes(mut engine, mut turn, serial, rest)
-    accept_bytes(mut engine, mut turn, serial, held.view_of())
 }
 
 priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8]) {
@@ -105,7 +100,7 @@ priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8
     let fed: State = match move state {
         .Http { http } => {
             http.progress_ns = turn.now_ns
-            hold(mut http, bytes)
+            http.reader.push(bytes)
             reading = true
             .Http { http }
         }
