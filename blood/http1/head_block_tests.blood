@@ -1,0 +1,50 @@
+namespace http1
+
+priv fn failure(mut inbox: Inbox, max_head: u64) -> Option<HeadError> {
+    match try inbox.next_head(max_head, .Crlf) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+test "a head arrives when its blank line does, split into its first line and its fields" {
+    let inbox = holding("one\r\ntwo\r\nthree\r\n")
+    let early = inbox.next_head(64, .Crlf)?
+
+    inbox.fill(b"\r\nrest")
+    let late = inbox.next_head(64, .Crlf)?
+
+    assert early is .None
+    assert late is .Some(head) && head.first == std.bytes.of_str("one")
+        && head.fields == [std.bytes.of_str("two"), std.bytes.of_str("three")] && head.length == 19
+    assert inbox.rest() == std.bytes.of_str("rest")
+}
+
+test "a head that starts with a blank line has an empty first line" {
+    let inbox = holding("\r\n")
+
+    let head = inbox.next_head(64, .Crlf)?
+
+    assert head is .Some(block) && block.first.len() == 0 && block.fields.len() == 0
+}
+
+test "a lower limit on a head already partly read is an error and not a trap" {
+    let inbox = holding("one\r\ntwo\r\n")
+    let _ = inbox.next_head(64, .Crlf)?
+
+    let error = failure(mut inbox, 3)
+
+    assert error == .Some(HeadError.TooLong)
+}
+
+test "a bare line feed ends a line only where the caller allows it" {
+    let strict = holding("one\n\n")
+    let lenient = holding("one\ntwo\r\n\n")
+
+    let refused = failure(mut strict, 64)
+    let head = lenient.next_head(64, .CrlfOrLf)?
+
+    assert refused == .Some(HeadError.Broken)
+    assert head is .Some(block) && block.first == std.bytes.of_str("one")
+        && block.fields == [std.bytes.of_str("two")] && block.length == 10
+}

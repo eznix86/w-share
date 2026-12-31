@@ -1,0 +1,9 @@
+Package {
+    name: "http1.server"
+    caps: []
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "headers", caps: [] }
+    ]
+    test_deps: [Dep { name: "http1.client", caps: [] }]
+}

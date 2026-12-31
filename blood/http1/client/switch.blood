@@ -1,0 +1,31 @@
+namespace http1.client
+
+priv fn check_switch(fields: Vec<http1.Header>, accept: str, offered: Vec<str>) fails { ResponseError } {
+    let upgrade = values_of(fields, "upgrade")
+    if upgrade.len() != 1 || !std.text.eq_ignore_ascii_case(upgrade[0], "websocket") { fail bad_upgrade(.NotWebsocket) }
+    let connection = http1.Connection.new()
+    for value in values_of(fields, "connection") {
+        connection.note(value)
+    }
+    if !connection.upgrade { fail bad_upgrade(.NotUpgradeConnection) }
+    let proof = values_of(fields, "sec-websocket-accept")
+    if proof.len() != 1 || proof[0] != accept { fail bad_upgrade(.WrongAccept) }
+    if values_of(fields, "sec-websocket-extensions").len() > 0 { fail bad_upgrade(.Extension) }
+    let chosen = values_of(fields, "sec-websocket-protocol")
+    if chosen.len() > 1 || (chosen.len() == 1 && !is_offered(chosen[0], offered)) { fail bad_upgrade(.Subprotocol) }
+}
+
+priv fn values_of(fields: Vec<http1.Header>, name: str) -> Vec<str> {
+    [field.value.clone() for field in fields if headers.same_name(field.name, name)]
+}
+
+priv fn is_offered(chosen: str, offered: Vec<str>) -> bool {
+    for protocol in offered {
+        if protocol == chosen { return true }
+    }
+    false
+}
+
+priv fn bad_upgrade(fault: UpgradeFault) -> ResponseError {
+    .BadUpgrade { fault }
+}

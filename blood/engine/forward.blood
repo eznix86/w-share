@@ -12,7 +12,7 @@ priv struct Exchange {
 
 priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Visit, tunnel: lifecycle.TunnelId, move subdomain: str, move host: str) {
     let Visit { request, headers: _, client_ip, path, framing } = move visit
-    let http1.Request { method, target, version: _, headers: raw, body, keep_alive: _ } = move request
+    let http1.server.Request { method, target, version: _, headers: raw, body, keep_alive: _ } = move request
     let received = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in raw]
     let headers = routing.request_headers_for_tunnel(received)
     routing.append_forwarded_headers(mut headers, host)
@@ -83,7 +83,7 @@ priv fn refuse(mut engine: Engine, mut turn: Turn, serial: u64, refusal: lifecyc
     complete(mut engine, mut turn, serial, move exchange, plain(refusal.status(), refusal.text()))
 }
 
-priv fn answer_of(framing: Framing, move response: protocol.TunnelResponse) -> http1.Response {
+priv fn answer_of(framing: Framing, move response: protocol.TunnelResponse) -> http1.server.Response {
     let protocol.TunnelResponse { id: _, status, headers, body, content_length } = move response
     let .Some(cleaned) = routing.response_headers_for_browser(headers) else { return plain(502u16, "Bad gateway") }
     let outgoing = [http1.Header { name: header.name.clone(), value: header.value.clone() } for header in cleaned]
@@ -92,10 +92,10 @@ priv fn answer_of(framing: Framing, move response: protocol.TunnelResponse) -> h
     }
     let sent: Vec<u8> = []
     if framing.reply is .Full { sent = move body }
-    http1.Response { status, headers: outgoing, body: move sent }
+    http1.server.Response { status, headers: outgoing, body: move sent }
 }
 
-priv fn complete(mut engine: Engine, mut turn: Turn, serial: u64, move exchange: Exchange, move response: http1.Response) {
+priv fn complete(mut engine: Engine, mut turn: Turn, serial: u64, move exchange: Exchange, move response: http1.server.Response) {
     let status = respond(mut engine, mut turn, serial, exchange.framing, move response)
     log_request_completed(mut turn, exchange, status)
     turn.resume.push(serial)

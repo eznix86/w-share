@@ -1,0 +1,22 @@
+namespace http1
+
+pub struct Field {
+    priv name: str,
+    priv value: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FieldError { BadName, BadValue }
+
+pub fn Field.new(name: str, value: str) -> Field fails { FieldError } {
+    if !headers.is_token(name) { fail FieldError.BadName }
+    let .Some(encoded) = headers.field_bytes(value) else { fail FieldError.BadValue }
+    Field { name: name.clone(), value: encoded }
+}
+
+pub fn Field.push(field: Field, mut out: Vec<u8>) {
+    out.push_str(field.name)
+    out.push_str(": ")
+    push_bytes(mut out, field.value.view_of())
+    out.push_str("\r\n")
+}

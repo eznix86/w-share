@@ -1,4 +1,4 @@
-namespace http1
+namespace http1.server
 
 priv const NEXT: str = "GET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
 

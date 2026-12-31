@@ -1,0 +1,16 @@
+namespace http1
+
+priv fn refused(name: str, value: str) -> Option<FieldError> {
+    match try Field.new(name, value) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+test "a field that would break the line it is written on cannot be made" {
+    let name = refused("a\r\nb", "1")
+    let value = refused("a", "1\r\nX: 2")
+
+    assert name == .Some(FieldError.BadName)
+    assert value == .Some(FieldError.BadValue)
+}

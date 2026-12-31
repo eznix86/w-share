@@ -1,7 +1,7 @@
 namespace http1
 
-priv fn parse_header(line: [u8]) -> Option<Header> {
-    let .Some(colon) = index_of(line, ':') else { return .None }
+pub fn parse_header(line: [u8]) -> Option<Header> {
+    let .Some(colon) = std.bytes.find_byte_opt(line, ':') else { return .None }
     let name = line[0..colon]
     let value = headers.trim_blanks(line[colon + 1..line.len])
     if !headers.is_token(name) || !headers.is_field_text(value) { return .None }

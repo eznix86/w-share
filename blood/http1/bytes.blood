@@ -1,0 +1,5 @@
+namespace http1
+
+pub fn push_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    let _ = out.write_spare_u8(bytes.len) { mut w: std.bytes.SpareWriter => w.push_bytes(bytes) }
+}

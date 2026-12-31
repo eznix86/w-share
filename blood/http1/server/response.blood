@@ -1,16 +1,13 @@
-namespace http1
+namespace http1.server
 
 pub struct Response {
     pub status: u16,
-    pub headers: Vec<Header>,
+    pub headers: Vec<http1.Header>,
     pub body: Vec<u8>,
 }
 
 @derive(Copy, Eq, Show)
 pub enum Reply { Full, HeadOnly }
-
-@derive(Copy, Eq, Show)
-pub enum Persistence { KeepAlive, Close }
 
 @derive(Copy, Eq, Show)
 pub enum EncodeError {
@@ -25,7 +22,7 @@ priv enum Payload { Forbidden, NotModified, Allowed }
 
 priv const MAX_CONNECTION_ITEMS: u64 = 16
 
-pub fn encode(response: Response, reply: Reply, persistence: Persistence) -> Vec<u8> fails { EncodeError } {
+pub fn encode(response: Response, reply: Reply, persistence: http1.Persistence) -> Vec<u8> fails { EncodeError } {
     let status = response.status
     if status < 200 || status > 599 { fail EncodeError.BadStatus { status } }
     let payload: Payload = if status == 204 {
@@ -56,11 +53,12 @@ pub fn encode(response: Response, reply: Reply, persistence: Persistence) -> Vec
             out.push_u64(response.body.len())
             out.push_str("\r\n")
             out.push_str("\r\n")
-            append(mut out, response.body.view_of())
+            http1.push_bytes(mut out, response.body.view_of())
         },
         (.Allowed, .HeadOnly) => {
             if declared is .Some(i) {
-                push_field(mut out, "Content-Length", std.bytes.of_str(response.headers[i].value))
+                let length = http1.Header { name: "Content-Length", value: response.headers[i].value.clone() }
+                field_at(i, length)?.push(mut out)
             }
             out.push_str("\r\n")
         },
@@ -75,40 +73,41 @@ pub fn encode_continue() -> Vec<u8> {
     out
 }
 
-pub fn encode_upgrade(accept_key: str, fields: Vec<Header>) -> Vec<u8> fails { EncodeError } {
-    let .Some(key) = headers.field_bytes(accept_key) else { fail EncodeError.BadAcceptKey }
+pub fn encode_upgrade(accept_key: str, fields: Vec<http1.Header>) -> Vec<u8> fails { EncodeError } {
+    let accept = try { http1.Field.new("Sec-WebSocket-Accept", accept_key)? } catch {
+        http1.FieldError.BadName | http1.FieldError.BadValue => fail EncodeError.BadAcceptKey,
+    }
     let out: Vec<u8> = []
     out.push_str("HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
-    push_field(mut out, "Sec-WebSocket-Accept", key.view_of())
+    accept.push(mut out)
     let _ = push_caller_headers(mut out, fields)?
     out.push_str("\r\n")
     out
 }
 
-priv fn push_caller_headers(mut out: Vec<u8>, fields: Vec<Header>) -> Vec<u64> fails { EncodeError } {
+priv fn push_caller_headers(mut out: Vec<u8>, fields: Vec<http1.Header>) -> Vec<u64> fails { EncodeError } {
     let named = connection_names(fields)?
     let lengths: Vec<u64> = []
     for i in 0..fields.len() {
         let name = fields[i].name
-        if !headers.is_token(name) { fail EncodeError.BadHeaderName { index: i } }
-        let .Some(value) = headers.field_bytes(fields[i].value) else { fail EncodeError.BadHeaderValue { index: i } }
+        let field = field_at(i, fields[i])?
         if headers.same_name(name, "content-length") {
             lengths.push(i)
         } else if !headers.is_hop_by_hop(name) && !is_named(name, named) {
-            push_field(mut out, name, value.view_of())
+            field.push(mut out)
         }
     }
     lengths
 }
 
-priv fn push_field(mut out: Vec<u8>, name: str, value: [u8]) {
-    out.push_str(name)
-    out.push_str(": ")
-    append(mut out, value)
-    out.push_str("\r\n")
+priv fn field_at(index: u64, header: http1.Header) -> http1.Field fails { EncodeError } {
+    try { http1.Field.new(header.name, header.value)? } catch {
+        http1.FieldError.BadName => fail EncodeError.BadHeaderName { index },
+        http1.FieldError.BadValue => fail EncodeError.BadHeaderValue { index },
+    }
 }
 
-priv fn connection_names(fields: Vec<Header>) -> Vec<str> fails { EncodeError } {
+priv fn connection_names(fields: Vec<http1.Header>) -> Vec<str> fails { EncodeError } {
     let names: Vec<str> = []
     for i in 0..fields.len() {
         if headers.same_name(fields[i].name, "connection") {

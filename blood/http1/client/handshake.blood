@@ -1,0 +1,30 @@
+namespace http1.client
+
+priv fn push_websocket(mut out: Vec<u8>, method: str, key: str, protocols: Vec<str>) fails { RequestError } {
+    if method != "GET" { fail RequestError.BadMethod }
+    if !is_websocket_key(key) { fail RequestError.BadKey }
+    out.push_str("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
+    out.push_str(key)
+    out.push_str("\r\n")
+    for index in 0..protocols.len() {
+        if !headers.is_token(protocols[index]) { fail RequestError.BadProtocol { index } }
+        out.push_str(if index == 0 { "Sec-WebSocket-Protocol: " } else { ", " })
+        out.push_str(protocols[index])
+    }
+    if protocols.len() > 0 { out.push_str("\r\n") }
+    out.push_str("\r\n")
+}
+
+priv fn is_websocket_key(key: str) -> bool {
+    let bytes = std.bytes.of_str(key)
+    let view = bytes.view_of()
+    if view.len != 24 || view[22] != '=' || view[23] != '=' { return false }
+    for i in 0..22u64 {
+        let byte = view[i]
+        let folded = byte | 32u8
+        if !(std.text.is_ascii_digit(byte) || (folded >= 'a' && folded <= 'z') || byte == '+' || byte == '/') {
+            return false
+        }
+    }
+    true
+}

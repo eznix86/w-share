@@ -9,26 +9,25 @@ pub struct Limits {
 @derive(Copy, Eq, Show)
 pub enum Version { Http10, Http11 }
 
+@derive(Copy, Eq, Show)
+pub enum LineEnd { Crlf, CrlfOrLf }
+
+@derive(Copy, Eq, Show)
+pub enum Persistence { KeepAlive, Close }
+
 @derive(Eq, Show)
 pub struct Header {
     pub name: str,
     pub value: str,
 }
 
-@derive(Eq, Show)
-pub struct Request {
-    pub method: str,
-    pub target: str,
-    pub version: Version,
-    pub headers: Vec<Header>,
-    pub body: Vec<u8>,
-    pub keep_alive: bool,
-}
-
-@derive(Eq, Show)
-pub enum Event {
-    Continue,
-    Complete { request: Request },
-    Upgrade { request: Request, rest: Vec<u8> },
-    Refused { status: u16 },
+pub fn parse_version(bytes: [u8]) -> Option<Version> {
+    let .Some(text) = ascii_or_utf8(bytes) else { return .None }
+    if text == "HTTP/1.1" {
+        .Some(.Http11)
+    } else if text == "HTTP/1.0" {
+        .Some(.Http10)
+    } else {
+        .None
+    }
 }

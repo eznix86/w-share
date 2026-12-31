@@ -1,0 +1,19 @@
+namespace http1.server
+
+@derive(Eq, Show)
+pub struct Request {
+    pub method: str,
+    pub target: str,
+    pub version: http1.Version,
+    pub headers: Vec<http1.Header>,
+    pub body: Vec<u8>,
+    pub keep_alive: bool,
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Continue,
+    Complete { request: Request },
+    Upgrade { request: Request, rest: Vec<u8> },
+    Refused { status: u16 },
+}

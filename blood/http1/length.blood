@@ -1,0 +1,25 @@
+namespace http1
+
+@derive(Copy, Eq, Show)
+pub enum LengthError { Malformed, TooLarge }
+
+pub fn agreed_length(seen: Option<u64>, value: str) -> u64 fails { LengthError } {
+    let next = parse_length(value)?
+    if seen is .Some(first) && first != next { fail LengthError.Malformed }
+    next
+}
+
+priv fn parse_length(value: str) -> u64 fails { LengthError } {
+    let bytes = std.bytes.of_str(value)
+    if bytes.len() == 0 { fail LengthError.Malformed }
+    for i in 0..bytes.len() {
+        if !std.text.is_ascii_digit(bytes[i]) { fail LengthError.Malformed }
+    }
+    let length: u64 = 0
+    for i in 0..bytes.len() {
+        let digit = (bytes[i] - '0').to_u64()
+        if length > (std.u64.MAX - digit) / 10 { fail LengthError.TooLarge }
+        length = length * 10 + digit
+    }
+    length
+}

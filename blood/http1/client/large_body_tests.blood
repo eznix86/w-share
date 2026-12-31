@@ -1,4 +1,4 @@
-namespace http1
+namespace http1.client
 
 priv const TEN_MB: u64 = 10_485_760
 
@@ -6,7 +6,7 @@ priv fn read_large(head: str, tail: str) -> (u64, bool) {
     let wire = std.bytes.of_str(head)
     wire.append_copy(Vec.filled(TEN_MB, 7u8))
     wire.push_str(tail)
-    let reader = ResponseReader.new("GET", Limits { max_head: 1024, max_body: TEN_MB })
+    let reader = ResponseReader.new("GET", http1.Limits { max_head: 1024, max_body: TEN_MB })
     let at: u64 = 0
     while at < wire.len() {
         let end = std.num.min<u64>(at + 65_536, wire.len())
@@ -27,7 +27,7 @@ test "a ten megabyte body goes out whole" {
     let request = ClientRequest {
         method: "POST",
         target: "/",
-        headers: [Header { name: "Host", value: "a" }],
+        headers: [http1.Header { name: "Host", value: "a" }],
         form: .Ordinary { body: Vec.filled(TEN_MB, 7u8) },
     }
 

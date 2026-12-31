@@ -1,14 +1,14 @@
 namespace engine
 
 priv struct Visit {
-    request: http1.Request,
+    request: http1.server.Request,
     headers: Vec<protocol.Header>,
     client_ip: str,
     path: str,
     framing: Framing,
 }
 
-priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>, move request: http1.Request, move upgrade: Option<Vec<u8>>) {
+priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>, move request: http1.server.Request, move upgrade: Option<Vec<u8>>) {
     let visit = visit_of(engine, peer, move request)
     if visit.path == protocol.WS_PATH {
         serve_tunnel_upgrade(mut engine, mut turn, serial, visit, move upgrade)
@@ -37,7 +37,7 @@ priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>
     forward(mut engine, mut turn, serial, move visit, route.tunnel, subdomain.clone(), host.clone())
 }
 
-priv fn visit_of(engine: Engine, peer: Option<u32>, move request: http1.Request) -> Visit {
+priv fn visit_of(engine: Engine, peer: Option<u32>, move request: http1.server.Request) -> Visit {
     let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in request.headers]
     let headers = routing.combined_headers(raw)
     let client_ip = access.client_ip(peer, headers, engine.settings.client_ip)

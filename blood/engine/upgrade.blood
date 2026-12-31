@@ -20,11 +20,11 @@ priv fn switching_protocols(accept: str, fields: Vec<protocol.Header>) -> Option
         let first = headers.list_items(list)[0u64].clone()
         if headers.is_token(first) { offered.push(http1.Header { name: "Sec-WebSocket-Protocol", value: move first }) }
     }
-    try { .Some(http1.encode_upgrade(accept, offered)?) } catch {
-        http1.EncodeError.BadStatus { .. }
-        | http1.EncodeError.BadHeaderName { .. }
-        | http1.EncodeError.BadHeaderValue { .. }
-        | http1.EncodeError.BadAcceptKey => .None
+    try { .Some(http1.server.encode_upgrade(accept, offered)?) } catch {
+        http1.server.EncodeError.BadStatus { .. }
+        | http1.server.EncodeError.BadHeaderName { .. }
+        | http1.server.EncodeError.BadHeaderValue { .. }
+        | http1.server.EncodeError.BadAcceptKey => .None
     }
 }
 

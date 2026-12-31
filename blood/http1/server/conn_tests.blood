@@ -1,6 +1,6 @@
-namespace http1
+namespace http1.server
 
-priv fn roomy() -> Limits { Limits { max_head: 1024, max_body: 64 } }
+priv fn roomy() -> http1.Limits { http1.Limits { max_head: 1024, max_body: 64 } }
 
 priv fn drain(mut conn: Conn, mut events: Vec<Event>) {
     while conn.next() is .Some(event) {
@@ -8,7 +8,7 @@ priv fn drain(mut conn: Conn, mut events: Vec<Event>) {
     }
 }
 
-priv fn receive(limits: Limits, wire: str) -> Vec<Event> {
+priv fn receive(limits: http1.Limits, wire: str) -> Vec<Event> {
     let conn = Conn.new(limits)
     conn.push(std.bytes.of_str(wire))
     let events: Vec<Event> = []
@@ -21,7 +21,7 @@ priv fn get(target: str, keep_alive: bool) -> Request {
         method: "GET",
         target: target.clone(),
         version: .Http11,
-        headers: [Header { name: "Host", value: "a" }],
+        headers: [http1.Header { name: "Host", value: "a" }],
         body: [],
         keep_alive,
     }
@@ -44,9 +44,9 @@ test "a request reports its method, raw target, version, headers in order and bo
         target: "/a/../b%2F?q=1&q=2",
         version: .Http11,
         headers: [
-            Header { name: "Host", value: "a" },
-            Header { name: "X-Two", value: "second value" },
-            Header { name: "Content-Length", value: "3" },
+            http1.Header { name: "Host", value: "a" },
+            http1.Header { name: "X-Two", value: "second value" },
+            http1.Header { name: "Content-Length", value: "3" },
         ],
         body: std.bytes.of_str("abc"),
         keep_alive: true,
@@ -187,7 +187,7 @@ test "an upgrade that carries a body is an ordinary request" {
 test "a head of exactly max head bytes is accepted" {
     let wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
 
-    let events = receive(Limits { max_head: 27, max_body: 0 }, wire)
+    let events = receive(http1.Limits { max_head: 27, max_body: 0 }, wire)
 
     assert events.len() == 1
     assert events[0] is .Complete { .. }
@@ -196,7 +196,7 @@ test "a head of exactly max head bytes is accepted" {
 test "a head one byte over max head is refused with 431" {
     let wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
 
-    let events = receive(Limits { max_head: 26, max_body: 0 }, wire)
+    let events = receive(http1.Limits { max_head: 26, max_body: 0 }, wire)
 
     assert events == [Event.Refused { status: 431 }]
 }
@@ -204,7 +204,7 @@ test "a head one byte over max head is refused with 431" {
 test "an unfinished head past max head is refused with 431" {
     let wire = "GET /aaaaaaaaaaaaaaaa"
 
-    let events = receive(Limits { max_head: 8, max_body: 0 }, wire)
+    let events = receive(http1.Limits { max_head: 8, max_body: 0 }, wire)
 
     assert events == [Event.Refused { status: 431 }]
 }
@@ -212,7 +212,7 @@ test "an unfinished head past max head is refused with 431" {
 test "a Content-Length equal to max body is accepted" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nabcd"
 
-    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 1024, max_body: 4 }, wire)
 
     assert completed_body(events) == "abcd"
 }
@@ -220,7 +220,7 @@ test "a Content-Length equal to max body is accepted" {
 test "a Content-Length over max body is refused with 413 before any body byte" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"
 
-    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 1024, max_body: 4 }, wire)
 
     assert events == [Event.Refused { status: 413 }]
 }
@@ -228,7 +228,7 @@ test "a Content-Length over max body is refused with 413 before any body byte" {
 test "a Content-Length too large for u64 is refused with 413" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551616\r\n\r\n"
 
-    let events = receive(Limits { max_head: 1024, max_body: 18_446_744_073_709_551_615 }, wire)
+    let events = receive(http1.Limits { max_head: 1024, max_body: 18_446_744_073_709_551_615 }, wire)
 
     assert events == [Event.Refused { status: 413 }]
 }
@@ -236,7 +236,7 @@ test "a Content-Length too large for u64 is refused with 413" {
 test "chunks adding up to max body are accepted" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
 
-    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 1024, max_body: 4 }, wire)
 
     assert completed_body(events) == "abcd"
 }
@@ -244,7 +244,7 @@ test "chunks adding up to max body are accepted" {
 test "a chunk that passes max body is refused with 413 before its data" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3\r\n"
 
-    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 1024, max_body: 4 }, wire)
 
     assert events == [Event.Refused { status: 413 }]
 }
@@ -260,7 +260,7 @@ test "a chunk size too large for u64 is refused with 413" {
 test "a trailer section of exactly max head bytes is accepted" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n"
 
-    let events = receive(Limits { max_head: 82, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 82, max_body: 4 }, wire)
 
     assert events.len() == 1
     assert events[0] is .Complete { .. }
@@ -269,7 +269,7 @@ test "a trailer section of exactly max head bytes is accepted" {
 test "a trailer section one byte over max head is refused with 431" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n"
 
-    let events = receive(Limits { max_head: 81, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 81, max_body: 4 }, wire)
 
     assert events == [Event.Refused { status: 431 }]
 }
@@ -277,7 +277,7 @@ test "a trailer section one byte over max head is refused with 431" {
 test "a chunk size line of exactly max head bytes is accepted" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1;eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\r\na\r\n0\r\n\r\n"
 
-    let events = receive(Limits { max_head: 82, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 82, max_body: 4 }, wire)
 
     assert completed_body(events) == "a"
 }
@@ -285,7 +285,7 @@ test "a chunk size line of exactly max head bytes is accepted" {
 test "a chunk size line one byte over max head is refused with 400" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1;eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\r\n"
 
-    let events = receive(Limits { max_head: 81, max_body: 4 }, wire)
+    let events = receive(http1.Limits { max_head: 81, max_body: 4 }, wire)
 
     assert events == [Event.Refused { status: 400 }]
 }
@@ -538,6 +538,22 @@ test "chunk data longer than its size is refused" {
     assert events == [Event.Refused { status: 400 }]
 }
 
+test "a request with a bare line feed where a chunked body or a head ends a line is refused" {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+    let wires = [
+        "GET / HTTP/1.1\r\nHost: a\r\n\n",
+        "${head}1\r\na\n0\r\n\r\n",
+        "${head}0\n\r\n",
+        "${head}0\r\nX: 1\n\r\n",
+        "${head}0\r\n\n",
+    ]
+    for wire in wires {
+        let events = receive(roomy(), wire)
+
+        assert events == [Event.Refused { status: 400 }]
+    }
+}
+
 test "a chunk closed by a carriage return alone is refused" {
     let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\rx"
 
@@ -612,7 +628,7 @@ test "header value bytes 0x80 to 0xFF survive a parse and an encode unchanged" {
     let conn = Conn.new(roomy())
     conn.push(wire.view_of())
     let .Some(.Complete { request }) = conn.next() else { assert false; return }
-    let headers = [Header { name: "X", value: request.headers[1].value.clone() }]
+    let headers = [http1.Header { name: "X", value: request.headers[1].value.clone() }]
     let written = encode(Response { status: 200, headers: headers.to_vec(), body: [] }, .Full, .KeepAlive)?
 
     assert written == expected
@@ -881,5 +897,5 @@ test "a chunked request keeps its other headers but not Transfer-Encoding" {
     let events = receive(roomy(), wire)
 
     let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
-    assert request.headers == [Header { name: "Host", value: "a" }, Header { name: "X", value: "1" }]
+    assert request.headers == [http1.Header { name: "Host", value: "a" }, http1.Header { name: "X", value: "1" }]
 }

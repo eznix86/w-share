@@ -1,0 +1,52 @@
+namespace http1
+
+priv fn small() -> Limits { Limits { max_head: 64, max_body: 8 } }
+
+priv fn holding(wire: str) -> Inbox {
+    let inbox = Inbox.new()
+    inbox.fill(std.bytes.of_str(wire))
+    inbox
+}
+
+test "a body announced longer than the limit is refused before a byte of it" {
+    let decoder: Option<BodyError> = match try BodyDecoder.sized(9, small()) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+
+    assert decoder == .Some(BodyError.TooLarge)
+}
+
+test "a sized body is done with its last byte and leaves what follows" {
+    let inbox = holding("abcdNEXT")
+    let decoder = BodyDecoder.sized(4, small())?
+
+    let progress = decoder.decode(mut inbox)?
+
+    assert progress is .Done { body } && body == std.bytes.of_str("abcd")
+    assert inbox.unread() == 4
+}
+
+test "a sized body cut short by the end of the connection is an error" {
+    let inbox = holding("ab")
+    let decoder = BodyDecoder.sized(4, small())?
+    let .Wait { decoder: waiting } = decoder.decode(mut inbox)? else { assert false; return }
+
+    let closed: Option<BodyError> = match try waiting.close() {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+
+    assert closed == .Some(BodyError.Cut)
+}
+
+test "a decoder that waits for a chunk line can be given another inbox without trapping" {
+    let first = holding("123456")
+    let decoder = BodyDecoder.chunked(small(), .Crlf)
+    let .Wait { decoder: waiting } = decoder.decode(mut first)? else { assert false; return }
+    let other = holding("1\r\nz\r\n0\r\n\r\n")
+
+    let progress = waiting.decode(mut other)?
+
+    assert progress is .Done { body } && body == std.bytes.of_str("z")
+}

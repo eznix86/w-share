@@ -1,0 +1,142 @@
+namespace http1.client
+
+priv struct Seen {
+    events: Vec<ResponseEvent>,
+    upgraded: Vec<u8>,
+    reusable: bool,
+}
+
+priv fn exchanges() -> Vec<(str, str)> {
+    [
+        ("GET", "HTTP/1.1 200 OK\r\nA: 1\r\nA: 2\r\nContent-Length: 5\r\n\r\nhello"),
+        ("GET", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201\r\nContent-Length: 0\r\n\r\n"),
+        ("GET", "HTTP/1.1 200 \r\nTransfer-Encoding: chunked\r\n\r\n4;x=y\r\nwiki\r\n0\r\nT: 1\r\n\r\n"),
+        ("GET", "HTTP/1.0 200 OK\r\n\r\nuntil the end"),
+        ("HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"),
+        ("GET", "HTTP/1.1 304 \r\nTransfer-Encoding: chunked\r\n\r\n"),
+        ("UPGRADE", "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\nframes"),
+        ("GET", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab"),
+        ("GET", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut"),
+        ("GET", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok?"),
+        ("GET", "junk\r\n\r\n"),
+    ]
+}
+
+priv fn reader_for(method: str, limits: http1.Limits) -> ResponseReader {
+    if method == "UPGRADE" { ResponseReader.upgrading("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", [], limits) } else { ResponseReader.new(method, limits) }
+}
+
+priv fn note(mut reader: ResponseReader, mut seen: Seen) {
+    while reader.next() is .Some(event) {
+        match move event {
+            .Upgrade { response, rest } => {
+                seen.upgraded.append_copy(rest)
+                seen.events.push(.Upgrade { response, rest: [] })
+            },
+            .Complete { response } => seen.events.push(.Complete { response }),
+            .Failed { error } => seen.events.push(.Failed { error }),
+        }
+    }
+}
+
+priv fn read_in_pieces(method: str, wire: str, ends: Vec<u64>) -> Seen {
+    let bytes = std.bytes.of_str(wire)
+    let reader = reader_for(method, http1.Limits { max_head: 256, max_body: 64 })
+    let seen = Seen { events: [], upgraded: [], reusable: false }
+    let at: u64 = 0
+    for end in ends {
+        let upgraded = seen.events.len() > 0 && seen.events[seen.events.len() - 1] is .Upgrade { .. }
+        if upgraded {
+            seen.upgraded.append_copy(bytes.view_range(at, end).to_vec())
+        } else {
+            reader.push(bytes.view_range(at, end))
+            note(mut reader, mut seen)
+        }
+        at = end
+    }
+    seen.reusable = reader.reusable()
+    reader.ended()
+    note(mut reader, mut seen)
+    seen
+}
+
+test "any two pieces of a response give the same result as the whole" {
+    for (method, wire) in exchanges() {
+        let whole = read_in_pieces(method, wire, [wire.len()])
+
+        for split in 0..=wire.len() {
+            let pieces = read_in_pieces(method, wire, [split, wire.len()])
+
+            assert pieces.events == whole.events
+            assert pieces.upgraded == whole.upgraded
+            assert pieces.reusable == whole.reusable
+        }
+    }
+}
+
+test "a response one byte at a time gives the same result as the whole" {
+    for (method, wire) in exchanges() {
+        let whole = read_in_pieces(method, wire, [wire.len()])
+        let ends: Vec<u64> = []
+        for end in 1..=wire.len() {
+            ends.push(end)
+        }
+
+        let single = read_in_pieces(method, wire, ends)
+
+        assert single.events == whole.events
+        assert single.upgraded == whole.upgraded
+        assert single.reusable == whole.reusable
+    }
+}
+
+priv fn reply_noise(mut tape: std.Tape) -> Vec<u8> {
+    let choices = exchanges()
+    let grammar = [
+        "HTTP/1.1 ", "HTTP/1.0 ", "200", "101", "100", "204", " ", "\r\n", "\r", "\n", ": ", "Content-Length",
+        "Transfer-Encoding", "Connection", "chunked", "close", ",", ";", "0", "5", "ffffffffffffffff",
+        "99999999999999999999", "\t", "é",
+    ]
+    let wire: Vec<u8> = []
+    for _ in 0..tape.pick(14) {
+        let kind = tape.pick(4)
+        if kind == 0 {
+            wire.push_str(choices[tape.pick(choices.len())].1)
+        } else if kind == 1 {
+            wire.push_byte(tape.pick(256).to_u8())
+        } else {
+            wire.push_str(grammar[tape.pick(grammar.len)])
+        }
+    }
+    for _ in 0..tape.pick(4) {
+        if wire.len() > 0 { wire[tape.pick(wire.len())] = tape.pick(256).to_u8() }
+    }
+    wire
+}
+
+test "random and mutated answers under random limits never trap" (seed: u64, mut tape: std.Tape) {
+    let sizes: [u64; 6] = [0, 1, 2, 40, 256, 18_446_744_073_709_551_615]
+    let methods = ["GET", "HEAD", "UPGRADE"]
+    for _ in 0..60 {
+        let wire = reply_noise(mut tape)
+        let limits = http1.Limits { max_head: sizes[tape.pick(sizes.len)], max_body: sizes[tape.pick(sizes.len)] }
+        let reader = reader_for(methods[tape.pick(methods.len)], limits)
+        let events: u64 = 0
+        let at: u64 = 0
+
+        while at < wire.len() {
+            let size = std.num.min<u64>(1 + tape.pick(16), wire.len() - at)
+            reader.push(wire.view_range(at, at + size))
+            while reader.next() is .Some(_) {
+                events += 1
+            }
+            at += size
+        }
+        reader.ended()
+        while reader.next() is .Some(_) {
+            events += 1
+        }
+
+        assert events <= 1
+    }
+}

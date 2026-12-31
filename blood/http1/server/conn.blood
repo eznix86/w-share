@@ -1,8 +1,8 @@
-namespace http1
+namespace http1.server
 
 priv enum State {
-    Head { line: u64, seen: u64 },
-    Body { request: Request, decoding: Decoding },
+    Head,
+    Body { request: Request, decoder: http1.BodyDecoder },
     Closed,
 }
 
@@ -13,17 +13,17 @@ priv enum Step {
 }
 
 pub struct Conn {
-    priv limits: Limits,
+    priv limits: http1.Limits,
     priv state: State,
-    priv inbox: Inbox,
+    priv inbox: http1.Inbox,
 }
 
-pub fn Conn.new(limits: Limits) -> Conn {
-    Conn { limits, state: .Head { line: 0, seen: 0 }, inbox: new_inbox() }
+pub fn Conn.new(limits: http1.Limits) -> Conn {
+    Conn { limits, state: .Head, inbox: http1.Inbox.new() }
 }
 
-pub fn Conn.buffered(c: Conn) -> u64 ensures { r => r <= c.inbox.buffer.len() } {
-    unread(c.inbox)
+pub fn Conn.buffered(c: Conn) -> u64 {
+    c.inbox.unread()
 }
 
 pub fn Conn.is_reading_head(c: Conn) -> bool {
@@ -32,7 +32,7 @@ pub fn Conn.is_reading_head(c: Conn) -> bool {
 
 pub fn Conn.push(mut c: Conn, bytes: [u8]) {
     if c.state is .Closed { return }
-    fill(mut c.inbox, bytes)
+    c.inbox.fill(bytes)
 }
 
 pub fn Conn.next(mut c: Conn) -> Option<Event> {
@@ -49,7 +49,7 @@ pub fn Conn.next(mut c: Conn) -> Option<Event> {
             .Advance { state } => c.state = state,
             .Emit { state, event } => {
                 c.state = state
-                if c.state is .Closed { forget(mut c.inbox) }
+                if c.state is .Closed { c.inbox.clear() }
                 return .Some(event)
             },
         }
@@ -59,19 +59,21 @@ pub fn Conn.next(mut c: Conn) -> Option<Event> {
 
 priv fn Conn.step(mut c: Conn, move state: State) -> Step fails { Refusal } {
     match move state {
-        .Head { line, seen } => c.read_head(line, seen)?,
-        .Body { request, decoding } => c.read_body(move request, decoding)?,
+        .Head => c.read_head()?,
+        .Body { request, decoder } => c.read_body(move request, move decoder)?,
         .Closed => .Wait { state: .Closed },
     }
 }
 
-priv fn Conn.read_head(mut c: Conn, line: u64, seen: u64) -> Step fails { Refusal } {
-    match scan_head(c.inbox, line, seen, c.limits.max_head)? {
-        .Wait { line: start, seen: scanned } => .Wait { state: .Head { line: start, seen: scanned } },
-        .More { line: start } => .Advance { state: .Head { line: start, seen: start } },
-        .Ready { length, end } => {
-            let head = parse_head(c.inbox.buffer.view_range(c.inbox.at, c.inbox.at + length))?
-            skip(mut c.inbox, end)
+priv fn Conn.read_head(mut c: Conn) -> Step fails { Refusal } {
+    let found = try { c.inbox.next_head(c.limits.max_head, .Crlf)? } catch {
+        http1.HeadError.Broken => fail Refusal { status: 400 },
+        http1.HeadError.TooLong => fail Refusal { status: 431 },
+    }
+    match move found {
+        .None => .Wait { state: .Head },
+        .Some(block) => {
+            let head = parse_head(block)?
             c.begin_body(move head)?
         },
     }
@@ -80,19 +82,20 @@ priv fn Conn.read_head(mut c: Conn, line: u64, seen: u64) -> Step fails { Refusa
 priv fn Conn.begin_body(mut c: Conn, move head: Head) -> Step fails { Refusal } {
     match move head {
         .Upgrading { request } => {
-            let rest = c.inbox.buffer.view_range(c.inbox.at, c.inbox.buffer.len()).to_vec()
+            let rest = c.inbox.rest()
             .Emit { state: .Closed, event: .Upgrade { request, rest } }
         },
         .Ordinary { request, framing, expects_continue } => {
-            let decoding: Decoding = match framing {
-                .Chunked => .ChunkSize { seen: 0 },
+            let decoder: http1.BodyDecoder = match framing {
+                .Chunked => http1.BodyDecoder.chunked(c.limits, .Crlf),
                 .Sized { length } => {
-                    if length > c.limits.max_body { fail Refusal { status: 413 } }
                     if length == 0 { return complete(move request) }
-                    .Sized { left: length }
+                    try { http1.BodyDecoder.sized(length, c.limits)? } catch {
+                        error => fail refusal_of(error),
+                    }
                 },
             }
-            let state: State = .Body { request, decoding }
+            let state: State = .Body { request, decoder }
             if expects_continue {
                 .Emit { state, event: .Continue }
             } else {
@@ -103,22 +106,24 @@ priv fn Conn.begin_body(mut c: Conn, move head: Head) -> Step fails { Refusal } 
 }
 
 priv fn complete(move request: Request) -> Step {
-    let state: State = if request.keep_alive { .Head { line: 0, seen: 0 } } else { .Closed }
+    let state: State = if request.keep_alive { .Head } else { .Closed }
     .Emit { state, event: .Complete { request } }
 }
 
-priv fn Conn.read_body(mut c: Conn, move request: Request, decoding: Decoding) -> Step fails { Refusal } {
-    let progress = try { decode_body(mut c.inbox, decoding, mut request.body, c.limits)? } catch {
+priv fn Conn.read_body(mut c: Conn, move request: Request, move decoder: http1.BodyDecoder) -> Step fails { Refusal } {
+    let progress = try { decoder.decode(mut c.inbox)? } catch {
         error => fail refusal_of(error),
     }
-    match progress {
-        .Wait { decoding: after } => .Wait { state: .Body { request, decoding: after } },
-        .Advance { decoding: after } => .Advance { state: .Body { request, decoding: after } },
-        .Done => complete(move request),
+    match move progress {
+        .Wait { decoder: after } => .Wait { state: .Body { request, decoder: after } },
+        .Done { body } => {
+            request.body = body
+            complete(move request)
+        },
     }
 }
 
-priv fn refusal_of(error: BodyError) -> Refusal {
+priv fn refusal_of(error: http1.BodyError) -> Refusal {
     match error {
         .TooLarge => Refusal { status: 413 },
         .TrailerTooLarge => Refusal { status: 431 },

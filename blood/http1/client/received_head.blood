@@ -1,0 +1,25 @@
+namespace http1.client
+
+priv fn parse_received_head(head: http1.HeadBlock) -> Received fails { ResponseError } {
+    let response = parse_status_line(head.first.view_of())?
+    for line in head.fields {
+        let .Some(header) = http1.parse_header(line.view_of()) else { fail ResponseError.BadHeader }
+        response.headers.push(move header)
+    }
+    response
+}
+
+priv fn parse_status_line(line: [u8]) -> Received fails { ResponseError }
+    ensures { r => r.status >= 100 && r.status <= 599 }
+{
+    if line.len < 12 || line[8] != ' ' { fail ResponseError.BadStatusLine }
+    let .Some(version) = http1.parse_version(line[0..8]) else { fail ResponseError.BadStatusLine }
+    let status: u16 = 0
+    for i in 9..12u64 {
+        if !std.text.is_ascii_digit(line[i]) { fail ResponseError.BadStatusLine }
+        status = status * 10 + (line[i] - '0').to_u16()
+    }
+    if status < 100 || status > 599 { fail ResponseError.BadStatusLine }
+    if line.len > 12 && (line[12] != ' ' || !headers.is_field_text(line[12..line.len])) { fail ResponseError.BadStatusLine }
+    Received { status, version, headers: [], body: [], content_length: .None }
+}

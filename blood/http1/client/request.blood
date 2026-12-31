@@ -1,9 +1,9 @@
-namespace http1
+namespace http1.client
 
 pub struct ClientRequest {
     pub method: str,
     pub target: str,
-    pub headers: Vec<Header>,
+    pub headers: Vec<http1.Header>,
     pub form: Form,
 }
 
@@ -45,22 +45,25 @@ pub fn encode_request(request: ClientRequest) -> Vec<u8> fails { RequestError } 
 priv fn is_origin_form(target: str) -> bool {
     let bytes = std.bytes.of_str(target)
     let view = bytes.view_of()
-    is_target(view) && view[0] == '/' && index_of(view, '#') is .None
+    http1.is_target(view) && view[0] == '/' && std.bytes.find_byte_opt(view, '#') is .None
 }
 
-priv fn push_request_headers(mut out: Vec<u8>, fields: Vec<Header>, websocket: bool) fails { RequestError } {
+priv fn push_request_headers(mut out: Vec<u8>, fields: Vec<http1.Header>, websocket: bool) fails { RequestError } {
     let hosts: u64 = 0
     for index in 0..fields.len() {
         let name = fields[index].name
         if !headers.is_token(name) { fail RequestError.BadHeaderName { index } }
         if is_reserved(name, websocket) { fail RequestError.ReservedHeader { index } }
-        let .Some(value) = headers.field_bytes(fields[index].value) else { fail RequestError.BadHeaderValue { index } }
+        let field = try { http1.Field.new(name, fields[index].value)? } catch {
+            http1.FieldError.BadName => fail RequestError.BadHeaderName { index },
+            http1.FieldError.BadValue => fail RequestError.BadHeaderValue { index },
+        }
         if headers.same_name(name, "host") {
             if hosts > 0 { fail RequestError.SecondHost { index } }
             if !is_authority(fields[index].value) { fail RequestError.BadHeaderValue { index } }
             hosts += 1
         }
-        push_field(mut out, name, value.view_of())
+        field.push(mut out)
     }
     if hosts == 0 { fail RequestError.MissingHost }
 }
@@ -71,7 +74,7 @@ priv fn is_reserved(name: str, websocket: bool) -> bool {
         if headers.same_name(name, other) { return true }
     }
     if !websocket { return false }
-    let handshake = ["connection", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol"]
+    let handshake = ["connection", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions"]
     for other in handshake {
         if headers.same_name(name, other) { return true }
     }
@@ -79,8 +82,10 @@ priv fn is_reserved(name: str, websocket: bool) -> bool {
 }
 
 priv fn is_authority(value: str) -> bool {
-    let .Some(host) = ascii_or_utf8(headers.trim_blanks(std.bytes.of_str(value).view_of())) else { return false }
-    (try parse_authority(host)) is .Ok { .. }
+    let bytes = std.bytes.of_str(value)
+    let trimmed: Option<str> = try std.bytes.to_str(headers.trim_blanks(bytes.view_of()))
+    let .Some(host) = trimmed else { return false }
+    http1.parse_authority(host) is .Some { .. }
 }
 
 priv fn push_body(mut out: Vec<u8>, method: str, body: [u8]) {
@@ -91,34 +96,5 @@ priv fn push_body(mut out: Vec<u8>, method: str, body: [u8]) {
         out.push_str("\r\n")
     }
     out.push_str("\r\n")
-    append(mut out, body)
-}
-
-priv fn push_websocket(mut out: Vec<u8>, method: str, key: str, protocols: Vec<str>) fails { RequestError } {
-    if method != "GET" { fail RequestError.BadMethod }
-    if !is_websocket_key(key) { fail RequestError.BadKey }
-    out.push_str("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
-    out.push_str(key)
-    out.push_str("\r\n")
-    for index in 0..protocols.len() {
-        if !headers.is_token(protocols[index]) { fail RequestError.BadProtocol { index } }
-        out.push_str(if index == 0 { "Sec-WebSocket-Protocol: " } else { ", " })
-        out.push_str(protocols[index])
-    }
-    if protocols.len() > 0 { out.push_str("\r\n") }
-    out.push_str("\r\n")
-}
-
-priv fn is_websocket_key(key: str) -> bool {
-    let bytes = std.bytes.of_str(key)
-    let view = bytes.view_of()
-    if view.len != 24 || view[22] != '=' || view[23] != '=' { return false }
-    for i in 0..22u64 {
-        let byte = view[i]
-        let folded = byte | 32u8
-        if !(std.text.is_ascii_digit(byte) || (folded >= 'a' && folded <= 'z') || byte == '+' || byte == '/') {
-            return false
-        }
-    }
-    true
+    http1.push_bytes(mut out, body)
 }

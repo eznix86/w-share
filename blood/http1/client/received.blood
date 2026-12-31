@@ -1,10 +1,10 @@
-namespace http1
+namespace http1.client
 
 @derive(Eq, Show)
 pub struct Received {
     pub status: u16,
-    pub version: Version,
-    pub headers: Vec<Header>,
+    pub version: http1.Version,
+    pub headers: Vec<http1.Header>,
     pub body: Vec<u8>,
     pub content_length: Option<u64>,
 }
@@ -31,4 +31,14 @@ pub enum ResponseError {
     HeadTooLarge { max: u64 },
     BodyTooLarge { max: u64 },
     UnexpectedUpgrade,
+    BadUpgrade { fault: UpgradeFault },
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpgradeFault {
+    NotWebsocket,
+    NotUpgradeConnection,
+    WrongAccept,
+    Extension,
+    Subprotocol,
 }

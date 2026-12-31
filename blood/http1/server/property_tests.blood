@@ -1,4 +1,4 @@
-namespace http1
+namespace http1.server
 
 priv fn fragments() -> Vec<str> {
     [
@@ -32,7 +32,7 @@ priv fn record(mut conn: Conn, mut outcome: Outcome) {
 }
 
 priv fn deliver(wire: Vec<u8>, mut tape: std.Tape, max_piece: u64) -> Outcome {
-    let conn = Conn.new(Limits { max_head: 256, max_body: 64 })
+    let conn = Conn.new(http1.Limits { max_head: 256, max_body: 64 })
     let outcome = Outcome { events: [], upgraded: [] }
     let at: u64 = 0
     while at < wire.len() {
@@ -50,7 +50,7 @@ priv fn deliver(wire: Vec<u8>, mut tape: std.Tape, max_piece: u64) -> Outcome {
 }
 
 priv fn deliver_whole(wire: Vec<u8>) -> Outcome {
-    let conn = Conn.new(Limits { max_head: 256, max_body: 64 })
+    let conn = Conn.new(http1.Limits { max_head: 256, max_body: 64 })
     let outcome = Outcome { events: [], upgraded: [] }
     conn.push(wire.view_of())
     record(mut conn, mut outcome)
@@ -101,7 +101,7 @@ test "random bytes under random limits never trap" (seed: u64, mut tape: std.Tap
     let sizes: [u64; 6] = [0, 1, 2, 40, 256, 18_446_744_073_709_551_615]
     for _ in 0..300 {
         let wire = noise(mut tape)
-        let conn = Conn.new(Limits { max_head: sizes[tape.pick(sizes.len)], max_body: sizes[tape.pick(sizes.len)] })
+        let conn = Conn.new(http1.Limits { max_head: sizes[tape.pick(sizes.len)], max_body: sizes[tape.pick(sizes.len)] })
         let refusals: u64 = 0
         let at: u64 = 0
 
