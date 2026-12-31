@@ -1,0 +1,6 @@
+{
+  "type": "ws-proxy-close",
+  "id": "0123456789ab",
+  "code": 4001,
+  "reason": "upstream is done"
+}

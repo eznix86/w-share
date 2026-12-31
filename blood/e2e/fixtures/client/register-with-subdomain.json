@@ -1,0 +1,5 @@
+{
+  "type": "register",
+  "token": "fixture-token",
+  "subdomain": "fixed-name"
+}

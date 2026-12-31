@@ -1,0 +1,12 @@
+{
+  "type": "request",
+  "id": "0123456789ab",
+  "method": "GET",
+  "path": "/hello?q=1",
+  "headers": {
+    "authorization": "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=",
+    "x-forwarded-host": "fixed-name.share.example",
+    "x-forwarded-proto": "http",
+    "x-forwarded-port": "80"
+  }
+}

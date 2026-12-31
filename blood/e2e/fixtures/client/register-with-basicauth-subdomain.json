@@ -1,0 +1,9 @@
+{
+  "type": "register",
+  "token": "fixture-token",
+  "basicAuth": {
+    "username": "fixture-user",
+    "password": "fixture-password"
+  },
+  "subdomain": "fixed-name"
+}

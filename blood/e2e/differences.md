@@ -1,0 +1,31 @@
+# Where the Blood server may differ from the Bun server
+
+Run the suite: `bun run blood/e2e/run.ts` (add `--slow` for the 30 second timeout). Set `W_SHARE_E2E_SERVER` to judge another server. The command is split on spaces and gets `--domain`, `--port` and `W_SHARE_TOKEN`.
+
+While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "required" are skipped and tests marked "Bun only" run. The suite assumes that the server trusts `X-Forwarded-For` from a loopback peer.
+
+## Differences and surprises
+
+| Point | Bun today | Blood | Suite |
+|---|---|---|---|
+| WebSocket data and close | Any `/ws` socket that knows the id is obeyed | Only the owning tunnel | required |
+| Client IP | `CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, then `X-Forwarded-For` from the left | `X-Forwarded-For` only, from the right | required |
+| Empty `Origin` | Accepted | Refused with 403 | required |
+| Malformed HTTP | Partly refused | Refused more strictly | survival only, plus 400 for cases Bun also refuses |
+| Tunnel response with a bad header name or value, or status 100 to 199 | The whole server process exits | Must survive | required: the server must survive |
+| Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | Not decided | asserts the last one |
+| Local path that starts with `//` | The client fetches that other host and returns its answer | Not decided | server passes the path unchanged, client bug not tested |
+| Close code and reason from the browser | Dropped, the upstream does not get them | Not decided | only that the upstream socket closes |
+| `ws-proxy-close` with no code | Browser gets 1000 | Not decided | not tested |
+| `ws-proxy-close` with code 999, 1015 or 70000 | 999 and 1015 are sent as given, 70000 becomes 4464 | Not decided | not tested |
+| Subprotocol | The first offered one is accepted before the upstream chooses | Not decided | Bun only |
+| `Origin` on a browser WebSocket to a tunnel | Not checked, passed to the upstream | Not decided | not tested |
+| Path with `.` or `..` segments | Normalised before the upstream sees it | Not decided | not tested |
+| `GET` with a body | The body is dropped | Not decided | not tested |
+| Host with a trailing dot | Treated as the root domain | Not decided | not tested |
+| `x-forwarded-port` | Taken from the `Host` header, 80 when it has none | Not decided | asserts the 80 case |
+| Headers named in `Connection` | Still forwarded | Not decided | not tested |
+| Tunnel response headers such as `Connection` or `Content-Encoding` | Passed to the browser unchecked | Not decided | only `Content-Length` |
+| `ws-proxy-data` with bad base64 or bad UTF-8 text | An empty frame, or U+FFFD | Not decided | not tested |
+| Unknown method such as `BREW` | 501 from Bun itself | Not decided | not tested |
+| Bare LF line ends | 505 | Not decided | not tested |
