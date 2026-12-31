@@ -1,0 +1,68 @@
+namespace protocol
+
+pub type Port = u16 where self > 0u16
+
+pub type BodyLength = u64 where self <= MAX_HTTP_BODY_BYTES
+
+pub type HttpStatus = u16 where self >= 100u16 && self <= 599u16
+
+pub type RequestId = str where self.len() > 0u64
+
+pub fn parse_request_id(text: str) -> Option<RequestId> {
+    if text.len() == 0u64 { return .None }
+    .Some(RequestId(text.clone()))
+}
+
+pub type RequestedName = str where name_refusal(self) is .None
+
+@derive(std.Eq, std.Show, Copy)
+pub enum NameRefusal {
+    Length,
+    Characters,
+    EdgeHyphen,
+}
+
+pub fn NameRefusal.text(refusal: NameRefusal) -> str {
+    match refusal {
+        .Length => "--name must be between 3 and 63 characters"
+        .Characters => "--name must contain only lowercase letters, numbers, and hyphens"
+        .EdgeHyphen => "--name cannot start or end with a hyphen"
+    }
+}
+
+pub fn name_refusal(name: str) -> Option<NameRefusal> {
+    let length = name.len()
+    if length < 3u64 || length > 63u64 { return .Some(NameRefusal.Length) }
+    for index in 0u64..length {
+        if !is_name_byte(name.byte(index)) { return .Some(NameRefusal.Characters) }
+    }
+    if name.byte(0u64) == 45u8 || name.byte(length - 1u64) == 45u8 { return .Some(NameRefusal.EdgeHyphen) }
+    .None
+}
+
+pub fn parse_requested_name(text: str) -> Option<RequestedName> {
+    if name_refusal(text) is .Some(_) { return .None }
+    .Some(RequestedName(text.clone()))
+}
+
+priv fn is_name_byte(byte: u8) -> bool {
+    (byte >= 97u8 && byte <= 122u8) || (byte >= 48u8 && byte <= 57u8) || byte == 45u8
+}
+
+@derive(std.Eq, std.Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(std.Eq)
+pub struct Credentials {
+    pub username: str,
+    pub password: str,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum PayloadKind {
+    Text,
+    Binary,
+}

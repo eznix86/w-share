@@ -1,0 +1,158 @@
+namespace protocol
+
+priv fn decode_as_client(text: str) -> Decoded<ServerMessage> {
+    let bytes = std.bytes.of_str(text)
+    decode_server_message(bytes.view_of())
+}
+
+priv fn accepted_decode_as_client(move message: ServerMessage) -> Decoded<ServerMessage> {
+    Decoded.Accepted { message: move message }
+}
+
+test "auth-ok decodes and encodes" {
+    let wire = r#"{"type":"auth-ok"}"#
+    let message = ServerMessage.AuthOk
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "registered decodes and encodes" {
+    let wire = r#"{"type":"registered","subdomain":"probe","url":"https://probe.test.local"}"#
+    let message = ServerMessage.Registered { subdomain: "probe", url: "https://probe.test.local" }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "a registered url without a scheme is invalid" {
+    let wire = r#"{"type":"registered","subdomain":"probe","url":"probe.test.local"}"#
+
+    let decoded = decode_as_client(wire)
+
+    assert decoded == Decoded.Invalid
+}
+
+test "request with a body decodes and encodes with escaped header text" {
+    let wire = r#"{"type":"request","id":"r1","method":"POST","path":"/a?b=1","headers":{"x":"\"q\"\n"},"bodyBase64":"aGk="}"#
+    let message = ServerMessage.Request { id: RequestId("r1"), method: "POST", path: "/a?b=1", headers: [Header { name: "x", value: "\"q\"\n" }], body: [104u8, 105u8] }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "request without a body omits it" {
+    let wire = r#"{"type":"request","id":"r2","method":"GET","path":"/","headers":{}}"#
+    let message = ServerMessage.Request { id: RequestId("r2"), method: "GET", path: "/", headers: [], body: [] }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "proxy open decodes and encodes" {
+    let wire = r#"{"type":"ws-proxy-open","id":"w1","path":"/hmr","headers":{"sec-websocket-protocol":"vite-hmr"}}"#
+    let message = ServerMessage.ProxyOpen { id: RequestId("w1"), path: "/hmr", headers: [Header { name: "sec-websocket-protocol", value: "vite-hmr" }] }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "proxy data from the server decodes and encodes" {
+    let wire = r#"{"type":"ws-proxy-data","id":"w1","dataBase64":"aGk=","isBinary":false}"#
+    let message = ServerMessage.ProxyData { id: RequestId("w1"), kind: .Text, data: [104u8, 105u8] }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "proxy close from the server carries only the id" {
+    let wire = r#"{"type":"ws-proxy-close","id":"w1"}"#
+    let message = ServerMessage.ProxyClose { id: RequestId("w1"), code: .None, reason: .None }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "a proxy close may carry a code and reason" {
+    let wire = r#"{"type":"ws-proxy-close","id":"w1","code":1011,"reason":"gone"}"#
+    let message = ServerMessage.ProxyClose { id: RequestId("w1"), code: .Some(1011i64), reason: .Some("gone") }
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "every tunnel error encodes with the Bun code and text" {
+    let errors = [
+        ServerMessage.failure(TunnelError.RateLimited),
+        ServerMessage.failure(TunnelError.AuthFailed),
+        ServerMessage.failure(TunnelError.AlreadyRegistered),
+        ServerMessage.failure(TunnelError.RegisterFailed { reason: "Requested name is already in use" }),
+        ServerMessage.failure(TunnelError.NotRegistered),
+    ]
+
+    let encoded = [encode_server_message(error) for error in errors]
+
+    assert encoded[0] == r#"{"type":"error","code":"RATE_LIMITED","message":"Too many authentication failures"}"#
+    assert encoded[1] == r#"{"type":"error","code":"AUTH_FAILED","message":"Invalid token"}"#
+    assert encoded[2] == r#"{"type":"error","code":"ALREADY_REGISTERED","message":"Client already registered"}"#
+    assert encoded[3] == r#"{"type":"error","code":"REGISTER_FAILED","message":"Requested name is already in use"}"#
+    assert encoded[4] == r#"{"type":"error","code":"NOT_REGISTERED","message":"Client is not registered"}"#
+}
+
+test "an error without a code decodes and encodes" {
+    let wire = r#"{"type":"error","message":"Invalid message"}"#
+    let message = ServerMessage.failure(TunnelError.InvalidMessage)
+
+    let decoded = decode_as_client(wire)
+    let encoded = encode_server_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_decode_as_client(move message)
+}
+
+test "ping and pong from the server decode and encode" {
+    let ping = r#"{"type":"ping"}"#
+    let pong = r#"{"type":"pong"}"#
+
+    let decoded_ping = decode_as_client(ping)
+    let decoded_pong = decode_as_client(pong)
+    let encoded_ping = encode_server_message(ServerMessage.Ping)
+    let encoded_pong = encode_server_message(ServerMessage.Pong)
+
+    assert decoded_ping == accepted_decode_as_client(ServerMessage.Ping)
+    assert decoded_pong == accepted_decode_as_client(ServerMessage.Pong)
+    assert encoded_ping == ping
+    assert encoded_pong == pong
+}
+
+test "a well formed client message sent by a server is ignored" {
+    let wire = r#"{"type":"auth-check","token":"test-token"}"#
+
+    let decoded = decode_as_client(wire)
+
+    assert decoded == Decoded.Ignored
+}

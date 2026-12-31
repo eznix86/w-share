@@ -1,0 +1,4 @@
+Workspace {
+    members: ["protocol", "access", "routing", "lifecycle", "server"]
+    toolchain: "0.0.28"
+}

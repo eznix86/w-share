@@ -1,0 +1,11 @@
+Package {
+    name: "server"
+    entry: "server.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "access", caps: [] }
+        Dep { name: "routing", caps: [] }
+        Dep { name: "lifecycle", caps: [] }
+    ]
+}

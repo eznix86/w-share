@@ -1,0 +1,6 @@
+namespace server
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("wshare-server: the poll loop is not written yet")
+    1u8
+}

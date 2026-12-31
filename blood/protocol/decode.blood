@@ -1,0 +1,203 @@
+namespace protocol
+
+priv const MAX_JSON_DEPTH: u64 = 32u64
+
+pub fn decode_client_message(bytes: [u8]) -> Decoded<ClientMessage> {
+    let .Some(root) = parse_object(bytes) else { return Decoded.Invalid }
+    if client_message(root) is .Some(message) { return Decoded.Accepted { message: message.clone() } }
+    if server_message(root) is .Some(_) { Decoded.Ignored } else { Decoded.Invalid }
+}
+
+pub fn decode_server_message(bytes: [u8]) -> Decoded<ServerMessage> {
+    let .Some(root) = parse_object(bytes) else { return Decoded.Invalid }
+    if server_message(root) is .Some(message) { return Decoded.Accepted { message: message.clone() } }
+    if client_message(root) is .Some(_) { Decoded.Ignored } else { Decoded.Invalid }
+}
+
+priv fn parse_object(bytes: [u8]) -> Option<std.json.Value> {
+    try {
+        .Some(std.json.decode_value_bytes(bytes, MAX_JSON_DEPTH)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn client_message(root: std.json.Value) -> Option<ClientMessage> {
+    let .Some(kind) = text_field(root, "type") else { return .None }
+    match kind {
+        "register" => decode_register(root)
+        "auth-check" => decode_auth_check(root)
+        "response" => decode_response(root)
+        "ws-proxy-data" => {
+            let .Some((id, payload_kind, data)) = proxy_data(root) else { return .None }
+            .Some(ClientMessage.ProxyData { id: id.clone(), kind: payload_kind, data: data.clone() })
+        }
+        "ws-proxy-close" => {
+            let .Some((id, code, reason)) = proxy_close(root) else { return .None }
+            .Some(ClientMessage.ProxyClose { id: id.clone(), code, reason: reason.clone() })
+        }
+        "ping" => .Some(ClientMessage.Ping)
+        "pong" => .Some(ClientMessage.Pong)
+        _ => .None
+    }
+}
+
+priv fn server_message(root: std.json.Value) -> Option<ServerMessage> {
+    let .Some(kind) = text_field(root, "type") else { return .None }
+    match kind {
+        "auth-ok" => .Some(ServerMessage.AuthOk)
+        "registered" => decode_registered(root)
+        "request" => decode_request(root)
+        "ws-proxy-open" => decode_proxy_open(root)
+        "ws-proxy-data" => {
+            let .Some((id, payload_kind, data)) = proxy_data(root) else { return .None }
+            .Some(ServerMessage.ProxyData { id: id.clone(), kind: payload_kind, data: data.clone() })
+        }
+        "ws-proxy-close" => {
+            let .Some((id, code, reason)) = proxy_close(root) else { return .None }
+            .Some(ServerMessage.ProxyClose { id: id.clone(), code, reason: reason.clone() })
+        }
+        "error" => decode_failure(root)
+        "ping" => .Some(ServerMessage.Ping)
+        "pong" => .Some(ServerMessage.Pong)
+        _ => .None
+    }
+}
+
+priv fn text_field(object: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = object.get_view(key) else { return .None }
+    value.as_str()
+}
+
+priv fn filled_field(object: std.json.Value, key: str) -> Option<str> {
+    let .Some(text) = text_field(object, key) else { return .None }
+    if text.len() == 0u64 { .None } else { .Some(text.clone()) }
+}
+
+priv fn optional_text(object: std.json.Value, key: str) -> Option<Option<str>> {
+    let .Some(value) = object.get_view(key) else { return .Some(.None) }
+    let .Some(text) = value.as_str() else { return .None }
+    .Some(.Some(text.clone()))
+}
+
+priv fn optional_filled(object: std.json.Value, key: str) -> Option<Option<str>> {
+    if object.get_view(key) is .None { return .Some(.None) }
+    let .Some(text) = filled_field(object, key) else { return .None }
+    .Some(.Some(text.clone()))
+}
+
+priv fn optional_body(object: std.json.Value) -> Option<Vec<u8>> {
+    let .Some(encoded) = optional_text(object, "bodyBase64") else { return .None }
+    match encoded {
+        .Some(text) => decode_base64(text)
+        .None => .Some([])
+    }
+}
+
+priv fn id_field(object: std.json.Value) -> Option<RequestId> {
+    let .Some(text) = text_field(object, "id") else { return .None }
+    parse_request_id(text)
+}
+
+priv fn headers_field(object: std.json.Value) -> Option<Vec<Header>> {
+    let .Some(value) = object.get_view("headers") else { return .None }
+    let headers: Vec<Header> = []
+    if value is .Object { keys, values } {
+        for index in 0u64..keys.len() {
+            let .Some(text) = values[index].as_str() else { return .None }
+            headers.push(Header { name: std.text.ascii_lower_str(keys[index]), value: text.clone() })
+        }
+        return .Some(headers)
+    }
+    .None
+}
+
+priv fn decode_register(root: std.json.Value) -> Option<ClientMessage> {
+    let .Some(token) = filled_field(root, "token") else { return .None }
+    let auth: Option<Credentials> = .None
+    if root.get_view("basicAuth") is .Some(value) {
+        let .Some(username) = filled_field(value, "username") else { return .None }
+        let .Some(password) = filled_field(value, "password") else { return .None }
+        auth = .Some(Credentials { username: username.clone(), password: password.clone() })
+    }
+    let .Some(name) = optional_filled(root, "subdomain") else { return .None }
+    .Some(ClientMessage.Register { token: token.clone(), auth: move auth, name: name.clone() })
+}
+
+priv fn decode_auth_check(root: std.json.Value) -> Option<ClientMessage> {
+    let .Some(token) = filled_field(root, "token") else { return .None }
+    .Some(ClientMessage.AuthCheck { token: token.clone() })
+}
+
+priv fn decode_response(root: std.json.Value) -> Option<ClientMessage> {
+    let .Some(id) = id_field(root) else { return .None }
+    let .Some(status_value) = root.get_view("status") else { return .None }
+    let .Some(number) = status_value.as_u64() else { return .None }
+    if number > 599u64 { return .None }
+    let .Some(status) = HttpStatus.check(number.to_u16()) else { return .None }
+    let .Some(headers) = headers_field(root) else { return .None }
+    let .Some(body) = optional_body(root) else { return .None }
+    let content_length: Option<u64> = .None
+    if root.get_view("contentLength") is .Some(value) {
+        let .Some(length) = value.as_u64() else { return .None }
+        content_length = .Some(length)
+    }
+    .Some(ClientMessage.Response { response: TunnelResponse { id: id.clone(), status, headers: headers.clone(), body: body.clone(), content_length } })
+}
+
+priv fn proxy_data(root: std.json.Value) -> Option<(RequestId, PayloadKind, Vec<u8>)> {
+    let .Some(id) = id_field(root) else { return .None }
+    let .Some(encoded) = filled_field(root, "dataBase64") else { return .None }
+    let .Some(data) = decode_base64(encoded) else { return .None }
+    let .Some(binary_value) = root.get_view("isBinary") else { return .None }
+    let .Some(is_binary) = binary_value.as_bool() else { return .None }
+    let kind: PayloadKind = if is_binary { .Binary } else { .Text }
+    .Some((id.clone(), kind, data.clone()))
+}
+
+priv fn proxy_close(root: std.json.Value) -> Option<(RequestId, Option<i64>, Option<str>)> {
+    let .Some(id) = id_field(root) else { return .None }
+    let code: Option<i64> = .None
+    if root.get_view("code") is .Some(value) {
+        let .Some(number) = value.as_i64() else { return .None }
+        code = .Some(number)
+    }
+    let .Some(reason) = optional_text(root, "reason") else { return .None }
+    .Some((id.clone(), code, reason.clone()))
+}
+
+priv fn decode_registered(root: std.json.Value) -> Option<ServerMessage> {
+    let .Some(subdomain) = filled_field(root, "subdomain") else { return .None }
+    let .Some(url) = filled_field(root, "url") else { return .None }
+    if !has_scheme(url) { return .None }
+    .Some(ServerMessage.Registered { subdomain: subdomain.clone(), url: url.clone() })
+}
+
+priv fn has_scheme(url: str) -> bool {
+    let parts = url.split(":")
+    if parts.len() < 2u64 || parts[0].len() == 0u64 { return false }
+    let scheme = std.bytes.of_str(parts[0])
+    std.text.is_ascii_alpha(scheme.view_of()[0])
+}
+
+priv fn decode_request(root: std.json.Value) -> Option<ServerMessage> {
+    let .Some(id) = id_field(root) else { return .None }
+    let .Some(method) = filled_field(root, "method") else { return .None }
+    let .Some(path) = filled_field(root, "path") else { return .None }
+    let .Some(headers) = headers_field(root) else { return .None }
+    let .Some(body) = optional_body(root) else { return .None }
+    .Some(ServerMessage.Request { id: id.clone(), method: method.clone(), path: path.clone(), headers: headers.clone(), body: body.clone() })
+}
+
+priv fn decode_proxy_open(root: std.json.Value) -> Option<ServerMessage> {
+    let .Some(id) = id_field(root) else { return .None }
+    let .Some(path) = filled_field(root, "path") else { return .None }
+    let .Some(headers) = headers_field(root) else { return .None }
+    .Some(ServerMessage.ProxyOpen { id: id.clone(), path: path.clone(), headers: headers.clone() })
+}
+
+priv fn decode_failure(root: std.json.Value) -> Option<ServerMessage> {
+    let .Some(message) = filled_field(root, "message") else { return .None }
+    let .Some(code) = optional_filled(root, "code") else { return .None }
+    .Some(ServerMessage.Failure { code: code.clone(), message: message.clone() })
+}

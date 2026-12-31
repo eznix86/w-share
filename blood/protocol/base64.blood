@@ -1,0 +1,15 @@
+namespace protocol
+
+pub fn decode_base64(text: str) -> Option<Vec<u8>> {
+    let source = std.bytes.of_str(text)
+    let alphabet: std.enc.Base64 = if text.len() % 4u64 == 0u64 { .Standard } else { .StandardNoPad }
+    try {
+        .Some(std.enc.base64_decode_vec(source.view_of(), alphabet)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+pub fn encode_base64(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.Standard)
+}

@@ -1,0 +1,5 @@
+namespace access
+
+pub fn basic_auth_accepts(required: protocol.Credentials, authorization: Option<str>) -> bool {
+    assert false
+}

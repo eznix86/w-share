@@ -1,0 +1,22 @@
+namespace lifecycle
+
+pub struct Lifecycle {
+    priv key: std.crypto.SipKey,
+    priv domain: str,
+}
+
+pub fn Lifecycle.new(move key: std.crypto.SipKey, domain: str) -> Lifecycle requires domain.len() > 0u64 {
+    assert false
+}
+
+pub fn Lifecycle.apply(mut state: Lifecycle, move event: Event) -> Vec<Action> {
+    assert false
+}
+
+pub fn Lifecycle.route(state: Lifecycle, subdomain: str) -> Option<Route> {
+    assert false
+}
+
+pub fn Lifecycle.pending_count(state: Lifecycle) -> u64 ensures { r => r <= protocol.MAX_PENDING_REQUESTS } {
+    assert false
+}

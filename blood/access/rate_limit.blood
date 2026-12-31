@@ -1,0 +1,33 @@
+namespace access
+
+@derive(Copy)
+priv struct Window {
+    priv count: u64,
+    priv reset_at_ns: u64,
+}
+
+pub struct RateLimiter {
+    priv windows: std.SecureMap<str, Window>,
+    priv limit: u64,
+    priv window_ns: u64,
+}
+
+pub fn RateLimiter.new(move key: std.crypto.SipKey, limit: u64, window_ns: u64) -> RateLimiter requires limit > 0u64 && window_ns > 0u64 {
+    assert false
+}
+
+pub fn RateLimiter.allow(mut limiter: RateLimiter, client: str, now_ns: u64) -> bool {
+    assert false
+}
+
+pub fn RateLimiter.reset(mut limiter: RateLimiter, client: str) {
+    assert false
+}
+
+pub fn RateLimiter.prune(mut limiter: RateLimiter, now_ns: u64) {
+    assert false
+}
+
+pub fn RateLimiter.tracked(limiter: RateLimiter) -> u64 {
+    assert false
+}

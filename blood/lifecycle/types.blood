@@ -1,0 +1,48 @@
+namespace lifecycle
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ConnectionId {
+    pub serial: u64,
+}
+
+pub struct Route {
+    pub tunnel: ConnectionId,
+    pub auth: Option<protocol.Credentials>,
+}
+
+pub enum Event {
+    TunnelRegister { tunnel: ConnectionId, requested: Option<str>, auth: Option<protocol.Credentials>, generated: str },
+    TunnelResponded { tunnel: ConnectionId, response: protocol.TunnelResponse },
+    TunnelProxyData { tunnel: ConnectionId, id: protocol.RequestId, kind: protocol.PayloadKind, data: Vec<u8> },
+    TunnelProxyClose { tunnel: ConnectionId, id: protocol.RequestId, code: Option<i64>, reason: Option<str> },
+    TunnelLeft { tunnel: ConnectionId },
+    RequestReady { browser: ConnectionId, tunnel: ConnectionId, id: protocol.RequestId, method: str, path: str, headers: Vec<protocol.Header>, body: Vec<u8>, now_ns: u64 },
+    BrowserSocketOpened { browser: ConnectionId, tunnel: ConnectionId, id: protocol.RequestId, path: str, headers: Vec<protocol.Header> },
+    BrowserSocketData { browser: ConnectionId, kind: protocol.PayloadKind, data: Vec<u8> },
+    BrowserLeft { browser: ConnectionId },
+    TimePassed { now_ns: u64 },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Refusal {
+    Busy,
+    TimedOut,
+    TunnelDisconnected,
+}
+
+pub enum Action {
+    SendToTunnel { tunnel: ConnectionId, message: protocol.ServerMessage },
+    CloseTunnel { tunnel: ConnectionId },
+    Deliver { browser: ConnectionId, response: protocol.TunnelResponse },
+    Refuse { browser: ConnectionId, refusal: Refusal },
+    SendToBrowser { browser: ConnectionId, kind: protocol.PayloadKind, data: Vec<u8> },
+    CloseBrowser { browser: ConnectionId, code: Option<i64>, reason: str },
+}
+
+pub fn Refusal.status(refusal: Refusal) -> protocol.HttpStatus {
+    assert false
+}
+
+pub fn Refusal.text(refusal: Refusal) -> str {
+    assert false
+}

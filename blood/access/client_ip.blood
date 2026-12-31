@@ -1,0 +1,9 @@
+namespace access
+
+pub fn client_ip(peer: Option<u32>, headers: Vec<protocol.Header>) -> str ensures { r => r.len() > 0u64 } {
+    assert false
+}
+
+pub fn is_trusted_proxy(ip: str) -> bool {
+    assert false
+}

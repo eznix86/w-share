@@ -1,0 +1,21 @@
+namespace routing
+
+pub fn combined_headers(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
+    assert false
+}
+
+pub fn request_headers_for_tunnel(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
+    assert false
+}
+
+pub fn socket_headers_for_tunnel(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
+    assert false
+}
+
+pub fn append_forwarded_headers(mut headers: Vec<protocol.Header>, host: str) {
+    assert false
+}
+
+pub fn response_headers_for_browser(headers: Vec<protocol.Header>) -> Option<Vec<protocol.Header>> {
+    assert false
+}

@@ -1,0 +1,5 @@
+namespace access
+
+pub fn origin_allowed(origin: Option<str>, domain: str) -> bool {
+    assert false
+}

@@ -1,0 +1,8 @@
+namespace protocol
+
+pub fn header_value(headers: Vec<Header>, name: str) -> Option<str> {
+    for header in headers {
+        if header.name == name { return .Some(header.value.clone()) }
+    }
+    .None
+}

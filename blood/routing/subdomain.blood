@@ -1,0 +1,5 @@
+namespace routing
+
+pub fn subdomain_of(host: str, domain: str) -> Option<str> ensures { r => !(r is .Some(label)) || label.len() > 0u64 } {
+    assert false
+}
