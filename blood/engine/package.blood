@@ -1,0 +1,12 @@
+Package {
+    name: "engine"
+    caps: [.Random]
+    deps: [
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "access", caps: [] }
+        Dep { name: "routing", caps: [] }
+        Dep { name: "lifecycle", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}
