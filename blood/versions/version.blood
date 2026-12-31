@@ -1,0 +1,25 @@
+namespace versions
+
+priv const MAX_TEXT_BYTES: u64 = 64
+
+@derive(Eq)
+pub struct Version {
+    priv text: str
+    priv number: semver.Version
+}
+
+pub fn parse_version(text: str) -> Option<Version> {
+    if text.len() > MAX_TEXT_BYTES { return .None }
+    let digits = if text.starts_with("v") { text[1..text.len()].clone() } else { text.clone() }
+    let number = try { semver.Version.parse(digits)? } catch { semver.Error { .. } => return .None }
+    .Some(Version { text: text.clone(), number })
+}
+
+pub fn Version.text(version: Version) -> str {
+    version.text.clone()
+}
+
+pub fn Version.is_update_for(offered: Version, installed: Version) -> bool {
+    if offered.number.is_prerelease() && !installed.number.is_prerelease() { return false }
+    semver.Version.cmp_precedence(offered.number, installed.number) == .Greater
+}

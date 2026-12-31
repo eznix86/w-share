@@ -1,0 +1,50 @@
+namespace releases_probe
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn number(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+priv fn ask_latest() needs { releases.Releases, std.sys.Stdio } fails { std.sys.IoError } {
+    let answer: Result<versions.Version, releases.Failure> = try releases.Releases.latest()
+    match answer {
+        .Ok(latest) => say("latest ${latest.text()}")?
+        .Err(failure) => say("failed $failure")?
+    }
+}
+
+priv fn ask_installer() needs { releases.Releases, std.sys.Stdio } fails { std.sys.IoError } {
+    let answer: Result<str, releases.Failure> = try releases.Releases.installer()
+    match answer {
+        .Ok(script) => {
+            say("installer bytes=${script.len()}")?
+            std.sys.Stdio.write_out(script)?
+        }
+        .Err(failure) => say("failed $failure")?
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let extra_arguments: Vec<str> = []
+        for i in 2..args.len() { extra_arguments.push(args[i].clone()) }
+        let limit_ms = number(args[1])
+        let settings = if limit_ms == 0 {
+            releases.Settings { extra_arguments }
+        } else {
+            releases.Settings { latest_ms: limit_ms, installer_ms: limit_ms, extra_arguments }
+        }
+        provide { releases.Releases.Curl(settings) } {
+            if args[0] == "installer" { ask_installer()? } else { ask_latest()? }
+        }
+        0
+    }
+}

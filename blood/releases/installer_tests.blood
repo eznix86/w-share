@@ -1,0 +1,118 @@
+namespace releases
+
+test "the installer is the text of install.sh" {
+    let runs: Vec<Ran> = [script(INSTALLER, SCRIPT)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Ok(SCRIPT)
+}
+
+test "a script with a blank CRLF line stays whole" {
+    let windows = "#!/bin/sh\r\n\r\necho installed\r\n"
+    let runs: Vec<Ran> = [script(INSTALLER, windows)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Ok(windows)
+}
+
+test "an interim answer before the real one is not part of the script" {
+    let runs: Vec<Ran> = [
+        Ran { url: INSTALLER.clone(), code: 0, printed: "${head(103, [])}${head(200, ["content-length: ${SCRIPT.len()}"])}$SCRIPT\n200 " },
+    ]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Ok(SCRIPT)
+}
+
+test "a chunked installer states its end and is taken" {
+    let runs: Vec<Ran> = [answered(INSTALLER, 200, ["Transfer-Encoding: chunked"], SCRIPT)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Ok(SCRIPT)
+}
+
+test "a redirect that stays on raw.githubusercontent.com is followed" {
+    let moved = "https://raw.githubusercontent.com/eznix86/w-share/trunk/install.sh"
+    let runs: Vec<Ran> = [redirect(INSTALLER, moved), script(moved, SCRIPT)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Ok(SCRIPT)
+}
+
+test "a redirect that leaves https://raw.githubusercontent.com is refused" {
+    let elsewhere = [
+        "http://raw.githubusercontent.com/eznix86/w-share/main/install.sh",
+        "https://github.com/eznix86/w-share/main/install.sh",
+        "https://evil.example/install.sh",
+    ]
+
+    for location in elsewhere {
+        let runs: Vec<Ran> = [redirect(INSTALLER, location), script(location, SCRIPT)]
+
+        let fetched = installer_from(move runs)
+
+        assert fetched == .Err(.UnexpectedAnswer)
+    }
+}
+
+test "an endless redirect of the installer is given up" {
+    let runs: Vec<Ran> = [redirect(INSTALLER, INSTALLER)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Err(.UnexpectedAnswer)
+}
+
+test "an installer whose answer does not say where it ends is refused" {
+    let runs: Vec<Ran> = [answered(INSTALLER, 200, [], SCRIPT)]
+
+    let fetched = installer_from(move runs)
+
+    assert fetched == .Err(.UnexpectedAnswer)
+}
+
+test "an answer that is not a whole plain script is refused" {
+    let length = "Content-Length: ${SCRIPT.len()}"
+    let refused = [
+        answered(INSTALLER, 206, [length.clone()], SCRIPT),
+        answered(INSTALLER, 200, [length.clone(), "Content-Encoding: gzip"], SCRIPT),
+        answered(INSTALLER, 200, ["Content-Length: 0"], ""),
+        answered(INSTALLER, 200, [length.clone()], "#!/bin/sh\n\u{FFFD}\n"),
+        Ran { url: INSTALLER.clone(), code: 0, printed: SCRIPT.clone() },
+    ]
+
+    for run in move refused {
+        let runs: Vec<Ran> = [run]
+
+        let fetched = installer_from(move runs)
+
+        assert fetched == .Err(.UnexpectedAnswer)
+    }
+}
+
+test "what curl printed before it failed is never a script" {
+    let length = "Content-Length: ${SCRIPT.len()}"
+    let printed = "${head(200, [length])}$SCRIPT\n200 "
+    let codes: [u8] = [18, 63, 56, 28, 1]
+
+    for code in codes {
+        let runs: Vec<Ran> = [Ran { url: INSTALLER.clone(), code, printed: printed.clone() }]
+
+        let fetched = installer_from(move runs)
+
+        assert fetched is .Err(_)
+    }
+}
+
+test "an installer over the size limit is refused even when curl lets it through" {
+    let runs: Vec<Ran> = [script(INSTALLER, SCRIPT)]
+
+    let fetched = installer_from(move runs, SCRIPT.len() - 1)
+
+    assert fetched == .Err(.UnexpectedAnswer)
+}

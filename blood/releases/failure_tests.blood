@@ -1,0 +1,51 @@
+namespace releases
+
+priv fn failure_when_curl_exits(code: u8) -> Result<str, Failure> {
+    let runs: Vec<Ran> = [Ran { url: LATEST.clone(), code, printed: "" }]
+    latest_from(move runs)
+}
+
+test "each exit code of curl has its reason" {
+    let reasons: [(u8, Failure)] = [
+        (5, .NameNotFound),
+        (6, .NameNotFound),
+        (7, .NoNetwork),
+        (18, .NoNetwork),
+        (52, .NoNetwork),
+        (56, .NoNetwork),
+        (28, .TimedOut),
+        (51, .CertificateRefused),
+        (60, .CertificateRefused),
+        (77, .CertificateRefused),
+        (22, .UnexpectedAnswer),
+        (35, .UnexpectedAnswer),
+        (63, .UnexpectedAnswer),
+        (200, .UnexpectedAnswer),
+    ]
+
+    for reason in reasons {
+        let found = failure_when_curl_exits(reason.0)
+
+        assert found == .Err(reason.1)
+    }
+}
+
+test "a curl that cannot be started is missing, one that hangs has timed out" {
+    let reasons: [(std.sys.IoKind, Failure)] = [(.NotFound, .CurlMissing), (.Denied, .CurlMissing), (.TimedOut, .TimedOut)]
+
+    for reason in reasons {
+        provide { UnstartableCurl(reason.0), std.sys.Env.Empty, std.sys.Clock.Test, Releases.Curl(Settings {}) } {
+            let found: Result<str, Failure> = try Releases.installer()
+
+            assert found == .Err(reason.1)
+        }
+    }
+}
+
+test "curl is not started when the time limit is already used up" {
+    provide { UnstartableCurl(.NotFound), std.sys.Env.Empty, std.sys.Clock.Test, Releases.Curl(Settings { latest_ms: 0 }) } {
+        let found: Result<versions.Version, Failure> = try Releases.latest()
+
+        assert found == .Err(.TimedOut)
+    }
+}

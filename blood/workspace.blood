@@ -1,4 +1,4 @@
 Workspace {
-    members: ["headers", "protocol", "access", "routing", "http1", "http1/server", "http1/client", "websocket", "heartbeat", "lifecycle", "engine", "server", "completion", "places", "replace_file", "saved_settings", "zsh_setup", "removal_plan", "uninstall", "cli", "localtls", "localtls/probe"]
+    members: ["headers", "protocol", "access", "routing", "http1", "http1/server", "http1/client", "websocket", "heartbeat", "lifecycle", "engine", "server", "completion", "places", "replace_file", "saved_settings", "zsh_setup", "removal_plan", "uninstall", "cli", "localtls", "localtls/probe", "versions", "releases", "releases/probe"]
     toolchain: "0.0.28"
 }

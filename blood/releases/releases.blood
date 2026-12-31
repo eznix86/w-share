@@ -1,0 +1,6 @@
+namespace releases
+
+pub service Releases {
+    fn latest() -> versions.Version fails { Failure };
+    fn installer() -> str fails { Failure };
+}

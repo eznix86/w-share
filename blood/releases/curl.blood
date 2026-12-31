@@ -1,0 +1,70 @@
+namespace releases
+
+priv const LATEST_HOST: str = "github.com"
+priv const LATEST_PATH: str = "/eznix86/w-share/releases/latest"
+priv const TAG_PATH: str = "/eznix86/w-share/releases/tag/"
+priv const INSTALLER_HOST: str = "raw.githubusercontent.com"
+priv const INSTALLER_PATH: str = "/eznix86/w-share/main/install.sh"
+priv const MAX_REDIRECTS: u64 = 3
+priv const MAX_ANSWER_BYTES: u64 = 65_536
+priv const NANOS_PER_MS: u64 = 1_000_000
+
+pub struct Settings {
+    pub latest_ms: u64 = 3_000
+    pub installer_ms: u64 = 30_000
+    pub installer_bytes: u64 = 262_144
+    pub extra_arguments: Vec<str> = []
+}
+
+pub layer Releases.Curl(settings: Settings): Releases needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    fn latest() -> versions.Version fails { Failure } {
+        fetch_latest(settings)?
+    }
+    fn installer() -> str fails { Failure } {
+        fetch_installer(settings)?
+    }
+}
+
+priv fn fetch_latest(settings: Settings) -> versions.Version needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let deadline = std.sys.Clock.now() + settings.latest_ms * NANOS_PER_MS
+    loop (url: str = "https://$LATEST_HOST$LATEST_PATH", redirects: u64 = 0) {
+        let answer = ask(url, deadline, MAX_ANSWER_BYTES, settings.extra_arguments)?
+        let .Some(next) = redirect_address(LATEST_HOST, answer)? else { fail .UnexpectedAnswer }
+        let path = path_of(next)
+        if path.starts_with(TAG_PATH) {
+            let tag = path[TAG_PATH.len()..path.len()].clone()
+            let .Some(version) = versions.parse_version(tag) else { fail .UnexpectedAnswer }
+            break version
+        }
+        if redirects == MAX_REDIRECTS { fail .UnexpectedAnswer }
+        continue(next, redirects + 1)
+    }
+}
+
+priv fn fetch_installer(settings: Settings) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let deadline = std.sys.Clock.now() + settings.installer_ms * NANOS_PER_MS
+    loop (url: str = "https://$INSTALLER_HOST$INSTALLER_PATH", redirects: u64 = 0) {
+        let answer = ask(url, deadline, settings.installer_bytes, settings.extra_arguments)?
+        let .Some(next) = redirect_address(INSTALLER_HOST, answer)? else {
+            break script_of(answer, settings.installer_bytes)?
+        }
+        if redirects == MAX_REDIRECTS { fail .UnexpectedAnswer }
+        continue(next, redirects + 1)
+    }
+}
+
+priv fn ask(url: str, deadline: u64, max_bytes: u64, extra: Vec<str>) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TimedOut }
+    let ran = try { std.sys.Process.run_status(curl_command(url, max_bytes, deadline - now, extra))? } catch {
+        std.sys.IoError { kind, .. } => fail failure_of_launch(kind)
+    }
+    match ran.status {
+        .Code { code } => {
+            if code != 0 { fail failure_of_exit(code) }
+        }
+        .Signal { .. } | .Unknown => fail .UnexpectedAnswer
+    }
+    let .Some(answer) = parse_answer(ran.stdout) else { fail .UnexpectedAnswer }
+    answer
+}

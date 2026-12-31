@@ -1,0 +1,20 @@
+namespace releases
+
+pub layer Releases.Fixed(tag: str, script: str): Releases {
+    fn latest() -> versions.Version fails { Failure } {
+        let .Some(version) = versions.parse_version(tag) else { fail .UnexpectedAnswer }
+        version
+    }
+    fn installer() -> str {
+        script.clone()
+    }
+}
+
+pub layer Releases.Failing(failure: Failure): Releases {
+    fn latest() -> versions.Version fails { Failure } {
+        fail failure
+    }
+    fn installer() -> str fails { Failure } {
+        fail failure
+    }
+}

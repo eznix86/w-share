@@ -1,0 +1,35 @@
+namespace releases
+
+priv struct Answer {
+    priv status: u64
+    priv redirect: str
+    priv headers: Vec<str>
+    priv body: str
+}
+
+priv fn parse_answer(printed: str) -> Option<Answer> {
+    let trailer_at = try { std.text.rfind(printed, "\n")? } catch { NotFound { .. } => return .None }
+    let trailer = printed[trailer_at + 1..printed.len()].clone()
+    let space = try { std.text.find(trailer, " ")? } catch { NotFound { .. } => return .None }
+    let status = std.num.parse_u64(trailer[0..space].clone()) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    let redirect = trailer[space + 1..trailer.len()].clone()
+    loop (rest: str = printed[0..trailer_at].clone()) {
+        let head_end = try { std.text.find(rest, "\r\n\r\n")? } catch { NotFound { .. } => break .None }
+        let head = rest[0..head_end].clone()
+        let lines = head.split("\r\n")
+        let body = rest[head_end + 4..rest.len()].clone()
+        if lines[0].starts_with("HTTP/1.1 1") { continue(body) }
+        break .Some(Answer { status, redirect, headers: lines, body })
+    }
+}
+
+priv fn header_count(answer: Answer, name: str) -> u64 {
+    let found: u64 = 0
+    for line in answer.headers {
+        if std.text.ascii_lower_str(line).starts_with("${std.text.ascii_lower_str(name)}:") { found += 1 }
+    }
+    found
+}

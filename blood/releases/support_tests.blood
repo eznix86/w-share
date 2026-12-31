@@ -1,0 +1,76 @@
+namespace releases
+
+priv const LATEST: str = "https://github.com/eznix86/w-share/releases/latest"
+priv const TAGS: str = "https://github.com/eznix86/w-share/releases/tag/"
+priv const INSTALLER: str = "https://raw.githubusercontent.com/eznix86/w-share/main/install.sh"
+priv const SCRIPT: str = "#!/usr/bin/env sh\necho installed\n"
+
+priv struct Ran {
+    priv url: str
+    priv code: u8
+    priv printed: str
+}
+
+priv layer ScriptedCurl(runs: Vec<Ran>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let url = cmd.args[cmd.args.len() - 1].clone()
+        for run in runs {
+            if run.url == url {
+                return std.sys.Output { status: std.sys.Exit.Code { code: run.code }, stdout: run.printed.clone(), stderr: "" }
+            }
+        }
+        std.sys.Output { status: std.sys.Exit.Code { code: 7 }, stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+priv layer UnstartableCurl(kind: std.sys.IoKind): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(kind, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+priv fn head(status: u64, lines: [str]) -> str {
+    let text = "HTTP/1.1 $status Answer\r\n"
+    for line in lines { text.push("$line\r\n") }
+    text.push("\r\n")
+    text
+}
+
+priv fn redirect(url: str, location: str) -> Ran {
+    Ran { url: url.clone(), code: 0, printed: "${head(302, ["Location: $location"])}\n302 $location" }
+}
+
+priv fn answered(url: str, status: u64, lines: [str], body: str) -> Ran {
+    Ran { url: url.clone(), code: 0, printed: "${head(status, lines)}$body\n$status " }
+}
+
+priv fn script(url: str, body: str) -> Ran {
+    answered(url, 200, ["Content-Length: ${body.len()}"], body)
+}
+
+priv fn latest_from(move runs: Vec<Ran>) -> Result<str, Failure> {
+    provide { ScriptedCurl(runs), std.sys.Env.Empty, std.sys.Clock.Test } {
+        let found: Result<versions.Version, Failure> = try fetch_latest(Settings {})
+        match found {
+            .Ok(version) => .Ok(version.text())
+            .Err(failure) => .Err(failure)
+        }
+    }
+}
+
+priv fn installer_from(move runs: Vec<Ran>, installer_bytes: u64 = 262_144) -> Result<str, Failure> {
+    provide { ScriptedCurl(runs), std.sys.Env.Empty, std.sys.Clock.Test } {
+        let fetched: Result<str, Failure> = try fetch_installer(Settings { installer_bytes })
+        fetched
+    }
+}

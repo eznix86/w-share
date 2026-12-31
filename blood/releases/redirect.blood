@@ -1,0 +1,18 @@
+namespace releases
+
+priv fn redirect_address(host: str, answer: Answer) -> Option<str> fails { Failure } {
+    if answer.status != 301 && answer.status != 302 && answer.status != 303 && answer.status != 307 && answer.status != 308 {
+        return .None
+    }
+    if header_count(answer, "Location") != 1 { fail .UnexpectedAnswer }
+    if !answer.redirect.starts_with("https://$host/") && !answer.redirect.starts_with("https://$host:443/") {
+        fail .UnexpectedAnswer
+    }
+    .Some(answer.redirect.clone())
+}
+
+priv fn path_of(url: str) -> str {
+    let after_scheme = url["https://".len()..url.len()].clone()
+    let slash = try { std.text.find(after_scheme, "/")? } catch { NotFound { .. } => return "" }
+    after_scheme[slash..after_scheme.len()].clone()
+}

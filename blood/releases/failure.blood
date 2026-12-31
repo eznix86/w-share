@@ -1,0 +1,29 @@
+namespace releases
+
+@derive(Copy, Eq, Show)
+pub enum Failure {
+    NoNetwork
+    NameNotFound
+    CertificateRefused
+    TimedOut
+    UnexpectedAnswer
+    CurlMissing
+}
+
+priv fn failure_of_exit(code: u8) -> Failure {
+    match code {
+        5 | 6 => .NameNotFound
+        7 | 18 | 52 | 55 | 56 => .NoNetwork
+        28 => .TimedOut
+        51 | 60 | 77 | 83 | 90 | 91 => .CertificateRefused
+        _ => .UnexpectedAnswer
+    }
+}
+
+priv fn failure_of_launch(kind: std.sys.IoKind) -> Failure {
+    match kind {
+        .NotFound | .Denied => .CurlMissing
+        .TimedOut => .TimedOut
+        _ => .UnexpectedAnswer
+    }
+}

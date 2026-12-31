@@ -1,0 +1,9 @@
+Package {
+    name: "releases-probe"
+    entry: "releases_probe.main"
+    caps: [.Clock, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "releases", caps: [.Clock, .Env, .Process] }
+        Dep { name: "versions", caps: [] }
+    ]
+}
