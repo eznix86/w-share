@@ -30,3 +30,9 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | `ws-proxy-data` with bad base64 or bad UTF-8 text | An empty frame, or U+FFFD | Not decided | not tested |
 | Unknown method such as `BREW` | 501 from Bun itself | Not decided | not tested |
 | Bare LF line ends | 505 | Not decided | not tested |
+
+## Linux
+
+Run `blood/e2e/linux/run.sh` (needs Docker). It builds with the pinned Blood release, runs the gates, this suite, checks of the native process and a stop as process 1. The last line starts with `LINUX OK` or `LINUX FAILED`.
+
+The Bun suite runs for comparison only, on the Bun version of the repository `Dockerfile` (1.4.5). That version accepts two `Host` headers with 200, so one test fails there. Bun 1.5.0 refuses them with 400. It is not a Linux difference.
