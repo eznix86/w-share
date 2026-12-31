@@ -5,7 +5,7 @@ import { CLIENT_RECONNECT_DELAY_MS, MAX_HTTP_BODY_BYTES, PING_INTERVAL_MS, WS_PA
 import { decodeMessage, encodeMessage } from "../shared/protocol.ts";
 import { httpUrlPattern, websocketUrlPattern } from "../shared/regexp.ts";
 import type { RegisteredMessage, RequestMessage, WsProxyCloseMessage, WsProxyDataMessage, WsProxyOpenMessage } from "../shared/types.ts";
-import { base64ToUint8Array, bodyToBase64, normalizeTarget, resolveForwardHost, sanitizeResponseHeaders, validateRequestedSubdomain, type HostHeaderMode } from "../shared/utils.ts";
+import { base64ToUint8Array, bodyToBase64, normalizeTarget, resolveForwardHost, sanitizeResponseHeaders, upstreamUrl, validateRequestedSubdomain, type HostHeaderMode } from "../shared/utils.ts";
 
 type StartClientOptions = {
   basicAuth?: {
@@ -278,7 +278,7 @@ function truncatePath(path: string, maxLength: number): string {
 }
 
 async function forwardRequest(targetUrl: URL, message: RequestMessage, hostHeader: HostHeaderMode) {
-  const requestUrl = new URL(message.path, targetUrl);
+  const requestUrl = upstreamUrl(targetUrl, message.path);
   const headers = new Headers(message.headers);
   headers.set("host", resolveForwardHost(hostHeader, targetUrl, headers.get("x-forwarded-host")));
 
@@ -401,7 +401,7 @@ function handleWsProxyOpen(
   targetUrl: URL,
   wsProxyConnections: Map<string, WsProxyEntry>,
 ): void {
-  const wsUrl = new URL(message.path, targetUrl);
+  const wsUrl = upstreamUrl(targetUrl, message.path);
   wsUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
 
   const protocolsHeader = message.headers["sec-websocket-protocol"];
