@@ -1,25 +1,49 @@
 namespace lifecycle
 
 @derive(Copy, std.Eq, std.Show)
-pub struct ConnectionId {
+pub struct TunnelId {
     pub serial: u64,
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub struct BrowserId {
+    pub serial: u64,
+}
+
+pub const MAX_CLOSE_REASON_BYTES: u64 = 123u64
+
+pub type CloseCode = u16 where is_sendable_close_code(self)
+
+pub type CloseReason = str where self.len() <= MAX_CLOSE_REASON_BYTES
+
+@derive(std.Eq)
+pub enum BrowserClose {
+    NoStatus,
+    Status { code: CloseCode, reason: CloseReason },
+}
+
+priv fn is_sendable_close_code(code: u16) -> bool {
+    (code >= 1000u16 && code <= 1003u16)
+        || (code >= 1007u16 && code <= 1009u16)
+        || (code >= 1011u16 && code <= 1014u16)
+        || (code >= 3000u16 && code <= 4999u16)
+}
+
 pub struct Route {
-    pub tunnel: ConnectionId,
+    pub tunnel: TunnelId,
     pub auth: Option<protocol.Credentials>,
 }
 
 pub enum Event {
-    TunnelRegister { tunnel: ConnectionId, requested: Option<str>, auth: Option<protocol.Credentials>, generated: str },
-    TunnelResponded { tunnel: ConnectionId, response: protocol.TunnelResponse },
-    TunnelProxyData { tunnel: ConnectionId, id: protocol.RequestId, kind: protocol.PayloadKind, data: Vec<u8> },
-    TunnelProxyClose { tunnel: ConnectionId, id: protocol.RequestId, code: Option<i64>, reason: Option<str> },
-    TunnelLeft { tunnel: ConnectionId },
-    RequestReady { browser: ConnectionId, tunnel: ConnectionId, id: protocol.RequestId, method: str, path: str, headers: Vec<protocol.Header>, body: Vec<u8>, now_ns: u64 },
-    BrowserSocketOpened { browser: ConnectionId, tunnel: ConnectionId, id: protocol.RequestId, path: str, headers: Vec<protocol.Header> },
-    BrowserSocketData { browser: ConnectionId, kind: protocol.PayloadKind, data: Vec<u8> },
-    BrowserLeft { browser: ConnectionId },
+    TunnelRegister { tunnel: TunnelId, requested: Option<str>, auth: Option<protocol.Credentials>, generated: protocol.RequestedName },
+    TunnelResponded { tunnel: TunnelId, response: protocol.TunnelResponse },
+    TunnelProxyData { tunnel: TunnelId, id: protocol.RequestId, kind: protocol.PayloadKind, data: Vec<u8> },
+    TunnelProxyClose { tunnel: TunnelId, id: protocol.RequestId, code: Option<i64>, reason: Option<str> },
+    TunnelLeft { tunnel: TunnelId },
+    RequestReady { browser: BrowserId, tunnel: TunnelId, method: str, path: str, headers: Vec<protocol.Header>, body: Vec<u8>, now_ns: u64 },
+    BrowserSocketOpened { browser: BrowserId, tunnel: TunnelId, path: str, headers: Vec<protocol.Header> },
+    BrowserSocketData { browser: BrowserId, kind: protocol.PayloadKind, data: Vec<u8> },
+    BrowserLeft { browser: BrowserId },
     TimePassed { now_ns: u64 },
 }
 
@@ -30,19 +54,28 @@ pub enum Refusal {
     TunnelDisconnected,
 }
 
+@derive(std.Eq)
 pub enum Action {
-    SendToTunnel { tunnel: ConnectionId, message: protocol.ServerMessage },
-    CloseTunnel { tunnel: ConnectionId },
-    Deliver { browser: ConnectionId, response: protocol.TunnelResponse },
-    Refuse { browser: ConnectionId, refusal: Refusal },
-    SendToBrowser { browser: ConnectionId, kind: protocol.PayloadKind, data: Vec<u8> },
-    CloseBrowser { browser: ConnectionId, code: Option<i64>, reason: str },
+    SendToTunnel { tunnel: TunnelId, message: protocol.ServerMessage },
+    CloseTunnel { tunnel: TunnelId },
+    Deliver { browser: BrowserId, response: protocol.TunnelResponse },
+    Refuse { browser: BrowserId, refusal: Refusal },
+    SendToBrowser { browser: BrowserId, kind: protocol.PayloadKind, data: Vec<u8> },
+    CloseBrowser { browser: BrowserId, close: BrowserClose },
 }
 
 pub fn Refusal.status(refusal: Refusal) -> protocol.HttpStatus {
-    assert false
+    match refusal {
+        .Busy => 503u16
+        .TimedOut => 504u16
+        .TunnelDisconnected => 502u16
+    }
 }
 
 pub fn Refusal.text(refusal: Refusal) -> str {
-    assert false
+    match refusal {
+        .Busy => "Server is busy"
+        .TimedOut => "Upstream timeout"
+        .TunnelDisconnected => "Tunnel disconnected"
+    }
 }

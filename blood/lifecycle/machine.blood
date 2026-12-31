@@ -1,22 +1,288 @@
 namespace lifecycle
 
 pub struct Lifecycle {
-    priv key: std.crypto.SipKey,
     priv domain: str,
+    priv next_id: u64,
+    priv tunnels: std.SecureMap<u64, Tunnel>,
+    priv names: std.SecureMap<str, u64>,
+    priv exchanges: std.SecureMap<u64, Exchange>,
+    priv request_ids: std.SecureMap<str, u64>,
+    priv tunnel_browsers: std.BTreeSet<(u64, u64)>,
+    priv deadlines: std.BTreeSet<(u64, u64)>,
+}
+
+priv struct Tunnel {
+    name: str,
+    auth: Option<protocol.Credentials>,
+}
+
+priv struct Exchange {
+    tunnel: TunnelId,
+    id: protocol.RequestId,
+    stage: Stage,
+}
+
+@derive(Copy)
+priv enum Stage {
+    Awaiting { deadline: u64 },
+    Socket,
+}
+
+priv struct Registration {
+    requested: Option<str>,
+    auth: Option<protocol.Credentials>,
+    generated: protocol.RequestedName,
+}
+
+priv struct Opening {
+    path: str,
+    headers: Vec<protocol.Header>,
+}
+
+priv struct Forwarded {
+    method: str,
+    path: str,
+    headers: Vec<protocol.Header>,
+    body: Vec<u8>,
+    now_ns: u64,
 }
 
 pub fn Lifecycle.new(move key: std.crypto.SipKey, domain: str) -> Lifecycle requires domain.len() > 0u64 {
-    assert false
+    Lifecycle {
+        domain: domain.clone(),
+        next_id: 0u64,
+        tunnels: std.SecureMap.with_key(key),
+        names: std.SecureMap.with_key(key),
+        exchanges: std.SecureMap.with_key(key),
+        request_ids: std.SecureMap.with_key(key),
+        tunnel_browsers: std.BTreeSet.new(),
+        deadlines: std.BTreeSet.new(),
+    }
 }
 
 pub fn Lifecycle.apply(mut state: Lifecycle, move event: Event) -> Vec<Action> {
-    assert false
+    let actions: Vec<Action> = []
+    match move event {
+        .TunnelRegister { tunnel, requested, auth, generated } =>
+            state.register(tunnel, Registration { requested, auth, generated }, mut actions),
+        .TunnelResponded { tunnel, response } => state.respond(tunnel, move response, mut actions),
+        .TunnelProxyData { tunnel, id, kind, data } => {
+            if state.socket_of(tunnel, id) is .Some(browser) {
+                actions.push(Action.SendToBrowser { browser, kind, data })
+            }
+        }
+        .TunnelProxyClose { tunnel, id, code, reason } => {
+            if state.socket_of(tunnel, id) is .Some(browser) {
+                let close = browser_close(code, move reason)
+                let _ = state.forget(browser.serial)
+                actions.push(Action.CloseBrowser { browser, close })
+            }
+        }
+        .TunnelLeft { tunnel } => state.drop_tunnel(tunnel, mut actions),
+        .RequestReady { browser, tunnel, method, path, headers, body, now_ns } =>
+            state.forward(browser, tunnel, Forwarded { method, path, headers, body, now_ns }, mut actions),
+        .BrowserSocketOpened { browser, tunnel, path, headers } =>
+            state.open_socket(browser, tunnel, Opening { path, headers }, mut actions),
+        .BrowserSocketData { browser, kind, data } => {
+            if state.exchanges.get_view(browser.serial) is .Some(exchange) && exchange.stage is .Socket {
+                actions.push(Action.SendToTunnel { tunnel: exchange.tunnel, message: protocol.ServerMessage.ProxyData { id: exchange.id.clone(), kind, data } })
+            }
+        }
+        .BrowserLeft { browser } => state.drop_browser(browser, mut actions),
+        .TimePassed { now_ns } => state.expire(now_ns, mut actions),
+    }
+    actions
 }
 
 pub fn Lifecycle.route(state: Lifecycle, subdomain: str) -> Option<Route> {
-    assert false
+    let .Some(serial) = state.names.get_view_str(subdomain) else { return .None }
+    let .Some(tunnel) = state.tunnels.get_view(serial) else { return .None }
+    .Some(Route { tunnel: TunnelId { serial }, auth: tunnel.auth.clone() })
+}
+
+pub fn Lifecycle.is_busy(state: Lifecycle, browser: BrowserId) -> bool {
+    state.exchanges.contains(browser.serial)
 }
 
 pub fn Lifecycle.pending_count(state: Lifecycle) -> u64 ensures { r => r <= protocol.MAX_PENDING_REQUESTS } {
-    assert false
+    state.deadlines.len()
+}
+
+priv fn Lifecycle.register(mut state: Lifecycle, tunnel: TunnelId, move registration: Registration, mut actions: Vec<Action>) {
+    if state.tunnels.contains(tunnel.serial) {
+        actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.failure(.AlreadyRegistered) })
+        return
+    }
+    let Registration { requested, auth, generated } = move registration
+    match state.choose_name(move requested, move generated) {
+        .Ok(name) => {
+            let url = "https://${name}.${state.domain}"
+            state.names.insert(name.clone(), tunnel.serial)
+            state.tunnels.insert(tunnel.serial, Tunnel { name: name.clone(), auth })
+            actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.Registered { subdomain: name, url } })
+        }
+        .Err(reason) => actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.failure(.RegisterFailed { reason }) })
+    }
+}
+
+priv fn Lifecycle.choose_name(state: Lifecycle, move requested: Option<str>, move generated: protocol.RequestedName) -> Result<str, str> {
+    let wanted = match move requested {
+        .Some(text) => std.text.ascii_lower_str(text.trim())
+        .None => ""
+    }
+    if wanted.is_empty() {
+        if state.names.contains_str(generated) { return .Err("Unable to register tunnel") }
+        return .Ok(generated)
+    }
+    if protocol.name_refusal(wanted) is .Some(refusal) { return .Err(refusal.text()) }
+    if state.names.contains_str(wanted) { return .Err("Requested name is already in use") }
+    .Ok(wanted)
+}
+
+priv fn Lifecycle.respond(mut state: Lifecycle, tunnel: TunnelId, move response: protocol.TunnelResponse, mut actions: Vec<Action>) {
+    if !state.tunnels.contains(tunnel.serial) {
+        actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.failure(.NotRegistered) })
+        actions.push(Action.CloseTunnel { tunnel })
+        return
+    }
+    let .Some(serial) = state.request_ids.get_view_str(response.id) else { return }
+    let .Some(exchange) = state.exchanges.get_view(serial) else { return }
+    if exchange.tunnel.serial != tunnel.serial { return }
+    match exchange.stage {
+        .Awaiting { deadline: _ } => {
+            let browser = BrowserId { serial }
+            let _ = state.forget(browser.serial)
+            actions.push(Action.Deliver { browser, response })
+        }
+        .Socket => {}
+    }
+}
+
+priv fn Lifecycle.socket_of(state: Lifecycle, tunnel: TunnelId, id: str) -> Option<BrowserId> {
+    let .Some(serial) = state.request_ids.get_view_str(id) else { return .None }
+    let .Some(exchange) = state.exchanges.get_view(serial) else { return .None }
+    if exchange.tunnel.serial != tunnel.serial { return .None }
+    match exchange.stage {
+        .Awaiting { deadline: _ } => .None
+        .Socket => .Some(BrowserId { serial })
+    }
+}
+
+priv fn Lifecycle.mint(mut state: Lifecycle) -> Option<protocol.RequestId> {
+    if state.next_id == std.u64.MAX { return .None }
+    state.next_id += 1u64
+    protocol.parse_request_id("r${state.next_id}")
+}
+
+priv fn Lifecycle.forward(mut state: Lifecycle, browser: BrowserId, tunnel: TunnelId, move request: Forwarded, mut actions: Vec<Action>) {
+    if state.is_busy(browser) { return }
+    if !state.tunnels.contains(tunnel.serial) {
+        actions.push(Action.Refuse { browser, refusal: .TunnelDisconnected })
+        return
+    }
+    if state.pending_count() >= protocol.MAX_PENDING_REQUESTS {
+        actions.push(Action.Refuse { browser, refusal: .Busy })
+        return
+    }
+    let .Some(id) = state.mint() else {
+        actions.push(Action.Refuse { browser, refusal: .Busy })
+        return
+    }
+    let Forwarded { method, path, headers, body, now_ns } = move request
+    let deadline = now_ns.saturating_add(protocol.REQUEST_TIMEOUT_NS)
+    state.remember(browser.serial, Exchange { tunnel, id: id.clone(), stage: .Awaiting { deadline } })
+    actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.Request { id, method, path, headers, body } })
+}
+
+priv fn Lifecycle.open_socket(mut state: Lifecycle, browser: BrowserId, tunnel: TunnelId, move opening: Opening, mut actions: Vec<Action>) {
+    if state.is_busy(browser) { return }
+    if !state.tunnels.contains(tunnel.serial) {
+        actions.push(closed_socket(browser, .TunnelDisconnected))
+        return
+    }
+    let .Some(id) = state.mint() else {
+        actions.push(closed_socket(browser, .Busy))
+        return
+    }
+    state.remember(browser.serial, Exchange { tunnel, id: id.clone(), stage: .Socket })
+    let Opening { path, headers } = move opening
+    actions.push(Action.SendToTunnel { tunnel, message: protocol.ServerMessage.ProxyOpen { id, path, headers } })
+}
+
+priv fn closed_socket(browser: BrowserId, refusal: Refusal) -> Action {
+    Action.CloseBrowser { browser, close: .Status { code: CloseCode(1011u16), reason: CloseReason(refusal.text()) } }
+}
+
+priv fn browser_close(code: Option<i64>, move reason: Option<str>) -> BrowserClose {
+    let .Some(asked) = code else { return .NoStatus }
+    if asked == 1005i64 { return .NoStatus }
+    .Status { code: sendable_code(asked), reason: cut_reason(reason ?? "") }
+}
+
+priv fn sendable_code(asked: i64) -> CloseCode {
+    if asked < 0i64 || asked > 65_535i64 { return CloseCode(1011u16) }
+    CloseCode.check(asked.to_u16()) ?? CloseCode(1011u16)
+}
+
+priv fn cut_reason(move text: str) -> CloseReason {
+    if text.len() <= MAX_CLOSE_REASON_BYTES { return CloseReason(text) }
+    CloseReason(text[0u64..text.floor_char_boundary(MAX_CLOSE_REASON_BYTES)].clone())
+}
+
+priv fn Lifecycle.drop_browser(mut state: Lifecycle, browser: BrowserId, mut actions: Vec<Action>) {
+    let .Some(exchange) = state.forget(browser.serial) else { return }
+    match exchange.stage {
+        .Awaiting { deadline: _ } => {}
+        .Socket => actions.push(Action.SendToTunnel {
+            tunnel: exchange.tunnel,
+            message: protocol.ServerMessage.ProxyClose { id: exchange.id.clone(), code: .None, reason: .None },
+        })
+    }
+}
+
+priv fn Lifecycle.drop_tunnel(mut state: Lifecycle, tunnel: TunnelId, mut actions: Vec<Action>) {
+    let .Some(left) = state.tunnels.remove(tunnel.serial) else { return }
+    let _ = state.names.remove(left.name)
+    let owned = state.tunnel_browsers.range_cloned(.Included((tunnel.serial, 0u64)), .Included((tunnel.serial, std.u64.MAX)))
+    for entry in owned {
+        let browser = BrowserId { serial: entry.1 }
+        let .Some(exchange) = state.forget(browser.serial) else { continue }
+        match exchange.stage {
+            .Awaiting { deadline: _ } => actions.push(Action.Refuse { browser, refusal: .TunnelDisconnected })
+            .Socket => actions.push(closed_socket(browser, .TunnelDisconnected))
+        }
+    }
+}
+
+priv fn Lifecycle.expire(mut state: Lifecycle, now_ns: u64, mut actions: Vec<Action>) {
+    while state.deadlines.first_cloned() is .Some(first) {
+        if first.0 > now_ns { break }
+        let _ = state.deadlines.pop_first()
+        let _ = state.forget(first.1)
+        actions.push(Action.Refuse { browser: BrowserId { serial: first.1 }, refusal: .TimedOut })
+    }
+}
+
+priv fn Lifecycle.remember(mut state: Lifecycle, serial: u64, move exchange: Exchange) {
+    assert !state.exchanges.contains(serial)
+    assert !state.request_ids.contains_str(exchange.id)
+    let key: str = exchange.id.clone()
+    state.request_ids.insert(key, serial)
+    state.tunnel_browsers.insert((exchange.tunnel.serial, serial))
+    match exchange.stage {
+        .Awaiting { deadline } => { let _ = state.deadlines.insert((deadline, serial)) }
+        .Socket => {}
+    }
+    state.exchanges.insert(serial, move exchange)
+}
+
+priv fn Lifecycle.forget(mut state: Lifecycle, serial: u64) -> Option<Exchange> {
+    let .Some(exchange) = state.exchanges.remove(serial) else { return .None }
+    let _ = state.request_ids.remove(exchange.id)
+    let _ = state.tunnel_browsers.remove((exchange.tunnel.serial, serial))
+    match exchange.stage {
+        .Awaiting { deadline } => { let _ = state.deadlines.remove((deadline, serial)) }
+        .Socket => {}
+    }
+    .Some(move exchange)
 }

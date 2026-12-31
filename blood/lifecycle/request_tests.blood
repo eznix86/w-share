@@ -1,0 +1,294 @@
+namespace lifecycle
+
+test "an accepted request is sent to the tunnel with its body" {
+    let state = server_with_tunnel()
+
+    let actions = request(mut state, 10u64, 1u64, "payload", 0u64)
+
+    assert actions == [Action.SendToTunnel {
+        tunnel: tunnel_id(1u64),
+        message: protocol.ServerMessage.Request { id: protocol.RequestId("r1"), method: "GET", path: "/", headers: [], body: std.bytes.of_str("payload") },
+    }]
+    assert state.pending_count() == 1u64
+}
+
+test "requests and sockets draw their ids from one counter that never repeats" {
+    let state = server_with_tunnel()
+
+    let first = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = respond(mut state, 1u64, first)
+    let socket = accept_socket(mut state, 10u64, 1u64)
+    let _ = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+    let third = accept(mut state, 10u64, 1u64, 0u64)
+
+    assert first != socket
+    assert third != first && third != socket
+}
+
+test "a late answer to a timed out request never reaches another browser" {
+    let state = server_with_tunnel()
+    let old = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = state.apply(.TimePassed { now_ns: protocol.REQUEST_TIMEOUT_NS })
+    let fresh = accept(mut state, 11u64, 1u64, protocol.REQUEST_TIMEOUT_NS)
+
+    let late = respond(mut state, 1u64, old)
+    let answered = respond(mut state, 1u64, fresh)
+
+    assert late.is_empty()
+    assert answered == delivered(11u64, fresh)
+}
+
+test "when the id counter is used up a request is busy and a socket is closed" {
+    let state = server_with_tunnel()
+    state.next_id = std.u64.MAX - 1u64
+
+    let last = request(mut state, 10u64, 1u64, "token", 0u64)
+    let over = request(mut state, 11u64, 1u64, "token", 0u64)
+    let socket = open_browser_socket(mut state, 12u64, 1u64)
+
+    assert sent_id(last) == "r18446744073709551615"
+    assert over == refused(11u64, .Busy)
+    assert socket == [closed(12u64, 1011u16, "Server is busy")]
+}
+
+test "a browser is busy from its request until the answer" {
+    let state = server_with_tunnel()
+
+    let before = state.is_busy(browser_id(10u64))
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let waiting = state.is_busy(browser_id(10u64))
+    let _ = respond(mut state, 1u64, id)
+    let after = state.is_busy(browser_id(10u64))
+
+    assert !before
+    assert waiting
+    assert !after
+}
+
+test "a browser is busy while its socket is open" {
+    let state = server_with_tunnel()
+
+    let _ = accept_socket(mut state, 10u64, 1u64)
+    let open = state.is_busy(browser_id(10u64))
+    let _ = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+    let after = state.is_busy(browser_id(10u64))
+
+    assert open
+    assert !after
+}
+
+test "a response from the owning tunnel is delivered to the browser that asked" {
+    let state = server_with_tunnel()
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let second = accept(mut state, 11u64, 1u64, 0u64)
+
+    let actions = respond(mut state, 1u64, second)
+
+    assert actions == delivered(11u64, second)
+    assert state.pending_count() == 1u64
+}
+
+test "a second response to one request is ignored" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = respond(mut state, 1u64, id)
+
+    let actions = respond(mut state, 1u64, id)
+
+    assert actions.is_empty()
+}
+
+test "a response with an unknown id is ignored" {
+    let state = server_with_tunnel()
+
+    let actions = respond(mut state, 1u64, "nope")
+
+    assert actions.is_empty()
+}
+
+test "a response from another tunnel is ignored and the request keeps waiting" {
+    let state = server_with_tunnel()
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+
+    let actions = respond(mut state, 2u64, id)
+
+    assert actions.is_empty()
+    assert state.pending_count() == 1u64
+}
+
+test "a response from an unregistered tunnel is an error and closes it" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+
+    let actions = respond(mut state, 2u64, id)
+
+    assert actions == [failed(2u64, .NotRegistered), Action.CloseTunnel { tunnel: tunnel_id(2u64) }]
+    assert state.pending_count() == 1u64
+}
+
+test "a request for a tunnel that left is refused as disconnected" {
+    let state = server_with_tunnel()
+    let _ = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
+
+    let actions = request(mut state, 10u64, 1u64, "token", 0u64)
+
+    assert actions == refused(10u64, .TunnelDisconnected)
+    assert state.pending_count() == 0u64
+}
+
+test "the last free pending place is taken and the next request is busy" {
+    let state = server_with_tunnel()
+    for index in 1u64..protocol.MAX_PENDING_REQUESTS {
+        let _ = accept(mut state, 100u64 + index, 1u64, 0u64)
+    }
+
+    let at_limit = request(mut state, 10u64, 1u64, "token", 0u64)
+    let past_limit = request(mut state, 11u64, 1u64, "token", 0u64)
+
+    assert !sent_id(at_limit).is_empty()
+    assert past_limit == refused(11u64, .Busy)
+    assert state.pending_count() == protocol.MAX_PENDING_REQUESTS
+}
+
+test "a request waits until just before the timeout and is refused at it" {
+    let state = server_with_tunnel()
+    let _ = accept(mut state, 10u64, 1u64, 5u64)
+
+    let before = state.apply(.TimePassed { now_ns: 4u64 + protocol.REQUEST_TIMEOUT_NS })
+    let at = state.apply(.TimePassed { now_ns: 5u64 + protocol.REQUEST_TIMEOUT_NS })
+
+    assert before.is_empty()
+    assert at == refused(10u64, .TimedOut)
+    assert state.pending_count() == 0u64
+}
+
+test "only the requests that are due time out" {
+    let state = server_with_tunnel()
+    let _ = accept(mut state, 10u64, 1u64, 100u64)
+    let _ = accept(mut state, 11u64, 1u64, 0u64)
+
+    let actions = state.apply(.TimePassed { now_ns: protocol.REQUEST_TIMEOUT_NS })
+
+    assert actions == refused(11u64, .TimedOut)
+    assert state.pending_count() == 1u64
+}
+
+test "a response after the timeout is ignored" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = state.apply(.TimePassed { now_ns: protocol.REQUEST_TIMEOUT_NS })
+
+    let actions = respond(mut state, 1u64, id)
+
+    assert actions.is_empty()
+}
+
+test "a request made near the largest clock value times out at that value" {
+    let state = server_with_tunnel()
+    let _ = accept(mut state, 10u64, 1u64, std.u64.MAX - 1u64)
+
+    let before = state.apply(.TimePassed { now_ns: std.u64.MAX - 1u64 })
+    let at = state.apply(.TimePassed { now_ns: std.u64.MAX })
+
+    assert before.is_empty()
+    assert at == refused(10u64, .TimedOut)
+}
+
+test "a browser that leaves drops its request without an action" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+
+    let on_leave = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+    let on_response = respond(mut state, 1u64, id)
+    let on_timeout = state.apply(.TimePassed { now_ns: std.u64.MAX })
+
+    assert on_leave.is_empty()
+    assert on_response.is_empty()
+    assert on_timeout.is_empty()
+    assert state.pending_count() == 0u64
+}
+
+test "a tunnel that leaves refuses its own waiting requests only" {
+    let state = server_with_tunnel()
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = accept(mut state, 11u64, 2u64, 0u64)
+
+    let actions = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
+
+    assert actions == refused(10u64, .TunnelDisconnected)
+    assert state.pending_count() == 1u64
+}
+
+test "a second request from a waiting browser is ignored" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+
+    let second = request(mut state, 10u64, 1u64, "token", 0u64)
+    let response = respond(mut state, 1u64, id)
+
+    assert second.is_empty()
+    assert response == delivered(10u64, id)
+}
+
+test "a browser can send a new request after its response" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = respond(mut state, 1u64, id)
+    let second = accept(mut state, 10u64, 1u64, 0u64)
+
+    let actions = respond(mut state, 1u64, second)
+
+    assert actions == delivered(10u64, second)
+}
+
+test "events for unknown connections do nothing" {
+    let state = server_with_tunnel()
+
+    let tunnel_left = state.apply(.TunnelLeft { tunnel: tunnel_id(9u64) })
+    let browser_left = state.apply(.BrowserLeft { browser: browser_id(9u64) })
+    let data = state.apply(.BrowserSocketData { browser: browser_id(9u64), kind: .Text, data: [] })
+
+    assert tunnel_left.is_empty()
+    assert browser_left.is_empty()
+    assert data.is_empty()
+}
+
+test "a tunnel that leaves with many requests and sockets answers its own browsers only" {
+    let state = server_with_tunnel()
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let leaving: Vec<Action> = []
+    let staying_requests: Vec<(u64, str)> = []
+    let staying_sockets: Vec<u64> = []
+    for index in 0u64..240u64 {
+        let browser = 1_000u64 + index
+        let tunnel = 1u64 + index % 2u64
+        if index / 2u64 % 2u64 == 0u64 {
+            let id = accept(mut state, browser, tunnel, 0u64)
+            if tunnel == 1u64 {
+                leaving.push(Action.Refuse { browser: browser_id(browser), refusal: .TunnelDisconnected })
+            } else {
+                staying_requests.push((browser, id))
+            }
+        } else {
+            let _ = accept_socket(mut state, browser, tunnel)
+            if tunnel == 1u64 {
+                leaving.push(closed(browser, 1011u16, "Tunnel disconnected"))
+            } else {
+                staying_sockets.push(browser)
+            }
+        }
+    }
+
+    let actions = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
+
+    assert leaving.len() == 120u64 && actions == leaving
+    assert state.pending_count() == staying_requests.len()
+    for staying in staying_requests {
+        assert respond(mut state, 2u64, staying.1) == delivered(staying.0, staying.1)
+    }
+    for browser in staying_sockets {
+        assert state.apply(.BrowserSocketData { browser: browser_id(browser), kind: .Text, data: [] }).len() == 1u64
+    }
+}
