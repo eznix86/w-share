@@ -1,0 +1,45 @@
+namespace websocket
+
+test "the accept key matches the RFC 6455 example" {
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+
+    let accept = accept_key(key)?
+
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "space and tab around the client key are ignored" {
+    let key = " \tdGhlIHNhbXBsZSBub25jZQ== \t"
+
+    let accept = accept_key(key)?
+
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "a client key of the wrong length is refused" {
+    let keys: [str; 4] = ["", "   ", "dGhlIHNhbXBsZSBub25jZQ=", "dGhlIHNhbXBsZSBub25jZQ==="]
+    let refused: u64 = 0
+
+    for key in keys {
+        if (try accept_key(key)) is .Err(_) { refused += 1 }
+    }
+
+    assert refused == 4
+}
+
+test "a client key that is not the base64 of 16 bytes is refused" {
+    let keys: [str; 5] = [
+        "dGhlIHNhbXBsZSBub25jZQ!=",
+        "AAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAA=",
+        "dGhlIHNhbXBsZSBub25jZR==",
+        "éééééééééééé",
+    ]
+    let refused: u64 = 0
+
+    for key in keys {
+        if (try accept_key(key)) is .Err(_) { refused += 1 }
+    }
+
+    assert refused == 5
+}

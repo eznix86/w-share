@@ -1,0 +1,141 @@
+namespace websocket
+
+test "a text message is encoded as one unmasked frame" {
+    let text = "Hello"
+
+    let frame = encode_text(text)
+
+    assert frame == [0x81u8, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+}
+
+test "a binary message is encoded with the binary opcode" {
+    let payload: [u8; 2] = [0x00, 0xff]
+
+    let frame = encode_binary(payload)
+
+    assert frame == [0x82u8, 0x02, 0x00, 0xff]
+}
+
+test "125 bytes are encoded with a 7 bit length" {
+    let payload = filled(125)
+
+    let frame = encode_binary(payload)
+
+    assert frame.len() == 127
+    assert frame[0..2] == b"\x82\x7d"
+}
+
+test "126 bytes are encoded with a 16 bit length" {
+    let payload = filled(126)
+
+    let frame = encode_binary(payload)
+
+    assert frame.len() == 130
+    assert frame[0..4] == b"\x82\x7e\x00\x7e"
+}
+
+test "65535 bytes are encoded with a 16 bit length" {
+    let payload = filled(65_535)
+
+    let frame = encode_binary(payload)
+
+    assert frame.len() == 65_539
+    assert frame[0..4] == b"\x82\x7e\xff\xff"
+}
+
+test "65536 bytes are encoded with a 64 bit length" {
+    let payload = filled(65_536)
+
+    let frame = encode_binary(payload)
+
+    assert frame.len() == 65_546
+    assert frame[0..10] == b"\x82\x7f\x00\x00\x00\x00\x00\x01\x00\x00"
+}
+
+test "a pong of 125 bytes is encoded" {
+    let payload = filled(125)
+
+    let frame = encode_pong(payload)?
+
+    assert frame[0..2] == b"\x8a\x7d"
+}
+
+test "a pong of 126 bytes is refused" {
+    let payload = filled(126)
+
+    let result = try encode_pong(payload)
+
+    assert result == .Err(ControlTooLong { len: 126 })
+}
+
+test "a close without status is encoded as an empty frame" {
+    let status = CloseStatus.NoStatus
+
+    let frame = encode_close(status)?
+
+    assert frame == [0x88u8, 0x00]
+}
+
+test "a close is encoded with its code and reason" {
+    let status = CloseStatus.Status { code: 1000, reason: "ok" }
+
+    let frame = encode_close(status)?
+
+    assert frame == [0x88u8, 0x04, 0x03, 0xe8, 0x6f, 0x6b]
+}
+
+test "a close reason of 123 bytes is encoded" {
+    let status = CloseStatus.Status { code: 1000, reason: std.bytes.to_str(filled(123))?.clone() }
+
+    let frame = encode_close(status)?
+
+    assert frame[0..2] == b"\x88\x7d"
+}
+
+test "a close reason of 124 bytes is refused" {
+    let status = CloseStatus.Status { code: 1000, reason: std.bytes.to_str(filled(124))?.clone() }
+
+    let result = try encode_close(status)
+
+    assert result == .Err(CloseRefused.ReasonTooLong { len: 124 })
+}
+
+test "a close code that must not be sent is refused" {
+    let status = CloseStatus.Status { code: 1005, reason: "" }
+
+    let result = try encode_close(status)
+
+    assert result == .Err(CloseRefused.InvalidCode { code: 1005 })
+}
+
+test "a ping is encoded with the ping opcode" {
+    let payload = b"hi"
+
+    let frame = encode_ping(payload)?
+
+    assert frame == [0x89u8, 0x02, 0x68, 0x69]
+}
+
+test "a ping of 125 bytes is encoded" {
+    let payload = filled(125)
+
+    let frame = encode_ping(payload)?
+
+    assert frame[0..2] == b"\x89\x7d"
+}
+
+test "a ping of 126 bytes is refused" {
+    let payload = filled(126)
+
+    let result = try encode_ping(payload)
+
+    assert result == .Err(ControlTooLong { len: 126 })
+}
+
+test "a server does not send close code 1010" {
+    let status = CloseStatus.Status { code: 1010, reason: "" }
+
+    let result = try encode_close(status)
+
+    assert result == .Err(CloseRefused.InvalidCode { code: 1010 })
+}

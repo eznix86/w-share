@@ -1,0 +1,76 @@
+namespace websocket
+
+priv const MAX_CONTROL_BYTES: u64 = 125
+
+@derive(Copy, std.Eq)
+priv enum Opcode { Continuation, Text, Binary, Close, Ping, Pong }
+
+priv fn opcode_from_bits(bits: u8) -> Option<Opcode> {
+    match bits {
+        0x0 => .Some(.Continuation),
+        0x1 => .Some(.Text),
+        0x2 => .Some(.Binary),
+        0x8 => .Some(.Close),
+        0x9 => .Some(.Ping),
+        0xa => .Some(.Pong),
+        _ => .None,
+    }
+}
+
+priv fn opcode_bits(opcode: Opcode) -> u8 {
+    match opcode {
+        .Continuation => 0x0,
+        .Text => 0x1,
+        .Binary => 0x2,
+        .Close => 0x8,
+        .Ping => 0x9,
+        .Pong => 0xa,
+    }
+}
+
+priv fn is_control(opcode: Opcode) -> bool {
+    match opcode {
+        .Close | .Ping | .Pong => true,
+        .Continuation | .Text | .Binary => false,
+    }
+}
+
+@derive(Copy)
+priv struct Header {
+    fin: bool,
+    opcode: Opcode,
+    len: u64,
+    key: [u8; 4],
+}
+
+@derive(Copy)
+priv enum HeaderRead {
+    Incomplete,
+    Invalid,
+    Complete(Header),
+}
+
+priv fn read_client_header(head: [u8]) -> HeaderRead {
+    if head.len < 2 { return .Incomplete }
+    let fin = (head[0] & 0x80) != 0
+    if (head[0] & 0x70) != 0 { return .Invalid }
+    let .Some(opcode) = opcode_from_bits(head[0] & 0x0f) else { return .Invalid }
+    if (head[1] & 0x80) == 0 { return .Invalid }
+    let short = (head[1] & 0x7f).to_u64()
+    if is_control(opcode) && (!fin || short > MAX_CONTROL_BYTES) { return .Invalid }
+    if opcode == .Close && short == 1 { return .Invalid }
+    let extended: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
+    let key_at = 2 + extended
+    if head.len < key_at + 4 { return .Incomplete }
+    let len: u64 = 0
+    for i in 2..key_at { len = (len << 8) | head[i].to_u64() }
+    if extended == 0 { len = short }
+    if extended == 2 && len < 126 { return .Invalid }
+    if extended == 8 && (len <= 0xffff || (len >> 63) != 0) { return .Invalid }
+    .Complete(Header {
+        fin,
+        opcode,
+        len,
+        key: [head[key_at], head[key_at + 1], head[key_at + 2], head[key_at + 3]],
+    })
+}

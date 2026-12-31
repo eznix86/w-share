@@ -1,0 +1,53 @@
+namespace websocket
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ControlTooLong { pub len: u64 }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CloseRefused {
+    InvalidCode { code: u16 },
+    ReasonTooLong { len: u64 },
+}
+
+pub fn encode_text(text: str) -> Vec<u8> { encode_frame(.Text, text) }
+
+pub fn encode_binary(payload: [u8]) -> Vec<u8> { encode_frame(.Binary, payload) }
+
+pub fn encode_ping(payload: [u8]) -> Vec<u8> fails { ControlTooLong } { encode_control(.Ping, payload)? }
+
+pub fn encode_pong(payload: [u8]) -> Vec<u8> fails { ControlTooLong } { encode_control(.Pong, payload)? }
+
+pub fn encode_close(status: CloseStatus) -> Vec<u8> fails { CloseRefused } {
+    match status {
+        .NoStatus => encode_frame(.Close, b""),
+        .Status { code, reason } => {
+            if !is_server_close_code(code) { fail .InvalidCode { code } }
+            if reason.len() > MAX_CONTROL_BYTES - 2 { fail .ReasonTooLong { len: reason.len() } }
+            let payload = std.bytes.Bytes.with_capacity(2 + reason.len())
+            payload.push_u16_be(code)
+            payload.push_str(reason)
+            encode_frame(.Close, payload.view_of())
+        },
+    }
+}
+
+priv fn encode_control(opcode: Opcode, payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
+    if payload.len > MAX_CONTROL_BYTES { fail ControlTooLong { len: payload.len } }
+    encode_frame(opcode, payload)
+}
+
+priv fn encode_frame(opcode: Opcode, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 10)
+    out.push_byte(0x80 | opcode_bits(opcode))
+    if payload.len <= MAX_CONTROL_BYTES {
+        out.push_byte(payload.len.to_u8())
+    } else if payload.len <= 0xffff {
+        out.push_byte(126)
+        out.push_u16_be(payload.len.to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(payload.len)
+    }
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,92 @@
+namespace websocket
+
+test "a frame of exactly the frame limit is accepted" {
+    let c = limited(200, 1000)
+    let frame = client_frame(0x82, filled(200))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Binary(filled(200))]
+}
+
+test "a frame one byte over the frame limit is refused from its header" {
+    let c = limited(200, 1000)
+    let header = client_header(0x82, 201)
+
+    let events = c.receive(header)
+
+    assert events == failure(1009)
+}
+
+test "a fragmented message of exactly the message limit is accepted" {
+    let c = limited(100, 150)
+    let input = stream([client_frame(0x02, filled(100)), client_frame(0x80, filled(50))])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Binary(filled(150))]
+}
+
+test "a fragment that passes the message limit is refused from its header" {
+    let c = limited(100, 150)
+    let input = stream([client_frame(0x02, filled(100)), client_header(0x80, 51)])
+
+    let events = c.receive(input)
+
+    assert events == failure(1009)
+}
+
+test "the message limit starts again after each message" {
+    let c = limited(10, 10)
+    let input = stream([client_frame(0x82, filled(10)), client_frame(0x82, filled(10))])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Binary(filled(10)), Event.Binary(filled(10))]
+}
+
+test "control frames are not held to the data limits" {
+    let c = limited(1, 1)
+    let frame = client_frame(0x8a, b"long enough")
+
+    let events = c.receive(frame)
+
+    assert events.len() == 1
+    assert events[0] is .Pong(_)
+}
+
+test "the largest declared length is refused without a trap" {
+    let c = limited(1000, 1000)
+    let header = client_header(0x82, std.u64.MAX >> 1)
+
+    let events = c.receive(header)
+
+    assert events == failure(1009)
+}
+
+test "the largest limits accept the largest declared length and wait for it" {
+    let c = limited(std.u64.MAX, std.u64.MAX)
+    let header = client_header(0x82, std.u64.MAX >> 1)
+
+    let events = c.receive(header)
+
+    assert events.len() == 0
+}
+
+test "a payload that needs a 16 bit length is received" {
+    let c = connection()
+    let frame = client_frame(0x82, filled(126))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Binary(filled(126))]
+}
+
+test "a payload that needs a 64 bit length is received" {
+    let c = connection()
+    let frame = client_frame(0x82, filled(65_536))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Binary(filled(65_536))]
+}
