@@ -1,0 +1,41 @@
+namespace prompts
+
+priv fn is_hidden(held: view std.sync.Shared<std.sync.Mutex<bool>>) -> bool {
+    let hidden = false
+    std.sync.Shared.with_mutex<bool, ()>(held, |mut state: bool| {
+        hidden = state
+    })
+    hidden
+}
+
+priv fn remember(held: view std.sync.Shared<std.sync.Mutex<bool>>, hidden: bool) {
+    std.sync.Shared.with_mutex<bool, ()>(held, |mut state: bool| {
+        state = hidden
+    })
+}
+
+priv fn hide(held: view std.sync.Shared<std.sync.Mutex<bool>>) -> bool needs { std.sys.Process, std.sys.Tty, std.os.Libc } {
+    if is_hidden(held) { return true }
+    try {
+        hidden_typing.begin()?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    remember(held, true)
+    true
+}
+
+priv fn show(held: view std.sync.Shared<std.sync.Mutex<bool>>) needs { std.sys.Tty, std.os.Libc } {
+    if !is_hidden(held) { return }
+    hidden_typing.end()
+    remember(held, false)
+}
+
+priv fn ask_hidden_secret(held: view std.sync.Shared<std.sync.Mutex<bool>>, question: str) -> SecretAnswer needs { std.sys.Stdio, std.sys.Tty, std.sys.Process, std.os.Libc } {
+    if !std.sys.Stdio.is_tty(INPUT) { return .NoTerminal }
+    let held_already = is_hidden(held)
+    if !hide(held) { return .Unreadable }
+    let answer = ask_secret(question)
+    if !held_already { show(held) }
+    answer
+}

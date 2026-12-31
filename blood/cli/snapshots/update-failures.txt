@@ -8,3 +8,4 @@ error: could not download the installer: curl was not found
 error: the installer exited with code 2
 error: the installer was interrupted
 error: could not start the installer
+error: could not give the whole script to the installer

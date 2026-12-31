@@ -48,9 +48,11 @@ test "the order is server, check, token, check" {
 
     assert result.shown == """
         ? Your w-share server URL (https://share.domain.tld) [https://old.example]
+        <hidden>
         Checking server reachability
         Server is reachable
         ? Your Auth token
+        <shown>
         Checking token authentication
         Token is valid
 
@@ -100,4 +102,26 @@ test "the token shows in no text" {
     let refused = ran(typed("https://share.example", MARKER), .Reached, .TimedOut)?
 
     assert !"${saved.shown}${saved.outcome}${refused.shown}${refused.outcome}".contains(MARKER)
+}
+
+test "typing is shown again when the server is not reached" {
+    let replies = typed("https://share.example", MARKER)
+
+    let result = ran(move replies, .Unreachable)?
+
+    assert result.shown.ends_with("<shown>\n")
+}
+
+test "a token with a control character is asked again and never sent" {
+    let replies: Vec<prompts.Reply> = [
+        .Typed { text: "https://share.example" },
+        .Typed { text: "\u{1b}[A$MARKER" },
+        .Typed { text: "$MARKER\u{1a}" },
+    ]
+
+    let result = ran(move replies)?
+
+    assert result.shown.contains("The token must not hold control characters\n")
+    assert result.checks == "reach share.example:443\n"
+    assert result.outcome == "Cancelled"
 }

@@ -14,6 +14,7 @@ pub enum Failure {
     InstallerFailed { code: u8 },
     InstallerInterrupted,
     InstallerNotStarted,
+    InstallerNotFed,
 }
 
 pub fn update(tag: Option<str>, running: str) -> Outcome needs { releases.Releases, installed_version.InstalledVersion, installer.Installer } fails { Failure } {
@@ -47,6 +48,7 @@ priv fn install(tag: Option<str>) needs { releases.Releases, installer.Installer
         .Failed { code } => fail .InstallerFailed { code }
         .Interrupted => fail .InstallerInterrupted
         .NotStarted => fail .InstallerNotStarted
+        .NotDelivered => fail .InstallerNotFed
     }
 }
 

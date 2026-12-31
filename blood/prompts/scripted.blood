@@ -32,6 +32,13 @@ pub layer Prompts.Scripted(replies: Vec<Reply>): Prompts, PromptsShown {
     fn tell(line: str) {
         note(shown, line)
     }
+    fn hide_typing() -> bool {
+        note(shown, "<hidden>")
+        true
+    }
+    fn show_typing() {
+        note(shown, "<shown>")
+    }
     fn seen() -> str {
         let all: str = ""
         std.sync.Shared.with_mutex<Vec<str>, ()>(shown, |mut lines: Vec<str>| {

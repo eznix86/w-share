@@ -3,15 +3,22 @@ namespace prompts
 priv const INPUT: i32 = 0
 priv const LONGEST_ANSWER: u64 = 32_768
 
-pub layer Prompts.Terminal: Prompts needs { std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.os.Libc } {
+pub layer Prompts.Terminal: Prompts needs { std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.sys.Process, std.os.Libc } {
+    let held: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
     fn text(question: str, placeholder: str, current: Option<str>) -> Answer {
         ask_text(question, placeholder, current)
     }
     fn secret(question: str) -> SecretAnswer {
-        provide { guarded_tty.GuardedTty } { ask_secret(question) }
+        ask_hidden_secret(held, question)
     }
     fn tell(line: str) {
         std.sys.Stdio.eprintln(line)
+    }
+    fn hide_typing() -> bool {
+        hide(held)
+    }
+    fn show_typing() {
+        show(held)
     }
 }
 

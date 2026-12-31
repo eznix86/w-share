@@ -73,6 +73,7 @@ test "every update failure reads as in its snapshot" {
         .InstallerFailed { code: 2 },
         .InstallerInterrupted,
         .InstallerNotStarted,
+        .InstallerNotFed,
     ]
     provide { std.sys.Host } {
         let expected = snapshot("update-failures")?

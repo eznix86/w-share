@@ -5,14 +5,27 @@ priv fn ask_token() -> std.Redacted<str> needs { prompts.Prompts } fails { Stopp
         match prompts.Prompts.secret("Your Auth token") {
             .Given { secret } => {
                 let typed: str = secret.expose().trim()
-                if !typed.is_empty() { break std.Redacted.new(typed) }
-                prompts.Prompts.tell("Token is required")
+                if typed.is_empty() {
+                    prompts.Prompts.tell("Token is required")
+                } else if holds_control_character(typed) {
+                    prompts.Prompts.tell("The token must not hold control characters")
+                } else {
+                    break std.Redacted.new(typed)
+                }
             }
             .Cancelled => fail Stopped { setup: .Cancelled },
             .NoTerminal => fail Stopped { setup: .NoTerminal },
             .Unreadable => fail Stopped { setup: .Unreadable },
         }
     }
+}
+
+priv fn holds_control_character(typed: str) -> bool {
+    for character in typed.chars() {
+        let scalar: u32 = character
+        if scalar < 32 || (scalar >= 127 && scalar <= 159) { return true }
+    }
+    false
 }
 
 priv fn check_login(address: addresses.Server, token: std.Redacted<str>) needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {

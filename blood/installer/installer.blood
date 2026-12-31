@@ -6,6 +6,7 @@ pub enum Ended {
     Failed { code: u8 },
     Interrupted,
     NotStarted,
+    NotDelivered,
 }
 
 pub service Installer {

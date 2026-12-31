@@ -2,9 +2,9 @@ namespace installer
 
 priv const SHELL: str = "/bin/sh"
 
-pub layer Installer.Shell: Installer needs { std.sys.Env, std.sys.Process } {
+pub layer Installer.Shell(limit_ns: u64): Installer needs { std.sys.Env, std.sys.Process } {
     fn run(script: str, tag: Option<str>) -> Ended {
-        run_script(script, tag)
+        run_script(script, tag, limit_ns)
     }
 }
 
@@ -17,7 +17,7 @@ priv fn shell_command(tag: Option<str>) -> std.sys.Command needs { std.sys.Env }
     command
 }
 
-priv fn run_script(script: str, tag: Option<str>) -> Ended needs { std.sys.Env, std.sys.Process } {
+priv fn run_script(script: str, tag: Option<str>, limit_ns: u64) -> Ended needs { std.sys.Env, std.sys.Process } {
     let options = std.sys.SpawnOptions {
         stdin: .Pipe,
         stdout: .Inherit,
@@ -25,20 +25,26 @@ priv fn run_script(script: str, tag: Option<str>) -> Ended needs { std.sys.Env, 
         own_group: false,
         reset_sigpipe: true,
     }
+    let command = shell_command(tag)
+    command.timeout_ns = limit_ns
     try {
-        let child = std.sys.spawn_io(shell_command(tag), options)?
-        feed(mut child, script)
+        let child = std.sys.spawn_io(command, options)?
+        if !delivered(mut child, script) {
+            std.sys.IoChild.abort(move child)
+            return .NotDelivered
+        }
         ending_of(std.sys.IoChild.close_exit(move child)?)
     } catch {
         std.sys.IoError { .. } => .NotStarted,
     }
 }
 
-priv fn feed(mut child: std.sys.IoChild, script: str) {
+priv fn delivered(mut child: std.sys.IoChild, script: str) -> bool {
     try {
         std.sys.IoChild.write_all(mut child, std.bytes.of_str(script).view_of())?
+        true
     } catch {
-        std.sys.IoError { .. } => return,
+        std.sys.IoError { kind, .. } => kind == .BrokenPipe,
     }
 }
 

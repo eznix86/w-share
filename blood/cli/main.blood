@@ -3,7 +3,7 @@ namespace w
 priv const PROBE_LIMIT_NS: u64 = 10_000_000_000
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
-    provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell } {
+    provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell(0) } {
         run(std.os.args())
     }
 }

@@ -2,9 +2,13 @@ Package {
     name: "prompts-probe"
     entry: "prompts_probe.main"
     ffi: Ffi {}
-    caps: [.Env, .Process, .Stdio, .Tty]
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Tty]
     deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "client_setup", caps: [.Env, .Fs, .Process, .Stdio, .Tty], allow_ffi: true }
         Dep { name: "line_input", caps: [.Process, .Stdio] }
         Dep { name: "prompts", caps: [.Process, .Stdio, .Tty], allow_ffi: true }
+        Dep { name: "saved_settings", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "server_check", caps: [] }
     ]
 }

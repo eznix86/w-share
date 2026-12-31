@@ -1,76 +1,31 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
+import { open, type Question } from "./session.ts";
 
 const WORKSPACE = join(import.meta.dir, "..", "..");
 const SECRET = "marker-7c1f";
-let probe = "";
+const probe = { program: "", home: "" };
 
 beforeAll(async () => {
-  probe = join(await mkdtemp(join(tmpdir(), "prompts-probe-")), "probe");
+  probe.home = await mkdtemp(join(tmpdir(), "prompts-probe-"));
+  probe.program = join(probe.home, "probe");
   const workspace = await Bun.file(join(WORKSPACE, "workspace.blood")).text();
   const version = /toolchain: "([^"]+)"/.exec(workspace)![1];
+  const blood = Bun.which("mise") ? ["mise", "x", `github:anomalyco/blood@${version}`, "--", "blood"] : ["blood"];
   const build = Bun.spawn(
-    ["mise", "x", `github:anomalyco/blood@${version}`, "--", "blood", "build", "prompts/probe", "-o", probe],
+    [...blood, "build", "prompts/probe", "-o", probe.program],
     { cwd: WORKSPACE, stdout: "inherit", stderr: "inherit" },
   );
   expect(await build.exited).toBe(0);
 }, 600_000);
 
-afterAll(() => rm(dirname(probe), { recursive: true }));
-
-type Session = {
-  shown: () => string;
-  type: (keys: string) => void;
-  until: (pattern: RegExp) => Promise<RegExpMatchArray>;
-  modes: () => Promise<[string, string]>;
-};
-
-const ON_A_CONTROLLING_TERMINAL = "import pty, sys; pty.spawn(sys.argv[1:])";
-
-function open(question: "secret" | "text"): Session {
-  let output = "";
-  const script = 'trap : INT QUIT; echo "before $(stty -g)"; "$0" "$@"; echo "exit $?"; echo "after $(stty -g)"; echo done';
-  const shell = Bun.spawn(["python3", "-I", "-c", ON_A_CONTROLLING_TERMINAL, "/bin/sh", "-c", script, probe, question], {
-    stdin: "pipe",
-    stdout: "pipe",
-    env: { PATH: "/usr/bin:/bin" },
-  });
-  const reading = (async () => {
-    const decoder = new TextDecoder();
-    for await (const bytes of shell.stdout) output += decoder.decode(bytes, { stream: true });
-  })();
-
-  const until = async (pattern: RegExp) => {
-    for (let waited = 0; waited < 500; waited += 1) {
-      const found = output.match(pattern);
-      if (found) return found;
-      await Bun.sleep(20);
-    }
-    shell.kill("SIGKILL");
-    throw new Error(`no ${pattern} in ${JSON.stringify(output)}`);
-  };
-
-  return {
-    shown: () => output,
-    type: (keys) => {
-      shell.stdin.write(keys);
-      shell.stdin.flush();
-    },
-    until,
-    modes: async () => {
-      await until(/done\r?\n/);
-      shell.kill("SIGKILL");
-      await reading;
-      return [output.match(/before (\S+)/)![1]!, output.match(/after (\S+)/)![1]!];
-    },
-  };
-}
+afterAll(() => rm(probe.home, { recursive: true }));
 
 describe("the secret prompt in a terminal", () => {
   test("never shows the secret and puts the mode back", async () => {
-    const session = open("secret");
+    const session = open(probe, "secret");
     await session.until(/Token: /);
 
     session.type(`${SECRET}\r`);
@@ -82,7 +37,7 @@ describe("the secret prompt in a terminal", () => {
   });
 
   test("puts the mode back after Ctrl-C", async () => {
-    const session = open("secret");
+    const session = open(probe, "secret");
     await session.until(/Token: /);
 
     session.type("half\u0003");
@@ -94,7 +49,7 @@ describe("the secret prompt in a terminal", () => {
 
   for (const signal of ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"] as const) {
     test(`puts the mode back when ${signal} ends the program`, async () => {
-      const session = open("secret");
+      const session = open(probe, "secret");
       const pid = Number((await session.until(/pid (\d+)/))[1]);
       await session.until(/Token: /);
 
@@ -109,7 +64,7 @@ describe("the secret prompt in a terminal", () => {
 
 describe("the text prompt in a terminal", () => {
   test("gives the typed line", async () => {
-    const session = open("text");
+    const session = open(probe, "text");
     await session.until(/Server \(https:\/\/share\.domain\.tld\): /);
 
     session.type("https://a.example\r");
@@ -120,7 +75,7 @@ describe("the text prompt in a terminal", () => {
 
   for (const [key, name] of [["\u0003", "Ctrl-C"], ["\u0004", "Ctrl-D"]] as const) {
     test(`is cancelled by ${name}`, async () => {
-      const session = open("text");
+      const session = open(probe, "text");
       await session.until(/Server \(/);
       await Bun.sleep(100);
 
@@ -131,5 +86,92 @@ describe("the text prompt in a terminal", () => {
       expect(session.shown()).toContain("exit 0");
       expect(after).toBe(before);
     });
+  }
+});
+
+describe("the setup of the client in a terminal", () => {
+  async function atTheCheck(question: Question) {
+    const session = open(probe, question);
+    await session.until(/server URL \(/);
+    session.type("https://share.example\r");
+    await session.until(/Checking server reachability/);
+    return session;
+  }
+
+  test("never shows a token that is pasted before its question", async () => {
+    const session = await atTheCheck("setup");
+
+    session.type(`${SECRET}\r`);
+    await session.until(/Auth token: /);
+    session.type(`${SECRET}\r`);
+
+    const [before, after] = await session.modes();
+    expect(session.shown()).toContain("Saved config to");
+    expect(session.shown()).not.toContain(SECRET);
+    expect(after).toBe(before);
+  }, 30_000);
+
+  test("drops what was typed early when the server is not reached", async () => {
+    const session = await atTheCheck("setup-refused");
+
+    session.type(`${SECRET}\r`);
+
+    const [before, after] = await session.modes();
+    expect(session.shown()).toContain("Server is not reachable");
+    expect(session.shown()).toContain("left[]");
+    expect(session.shown()).not.toContain(SECRET);
+    expect(after).toBe(before);
+  }, 30_000);
+
+  for (const [key, name] of [["\u0003", "Ctrl-C"], ["\u001c", "Ctrl-\\"]] as const) {
+    test(`shows typing again after ${name} during the check`, async () => {
+      const session = await atTheCheck("setup");
+      await Bun.sleep(300);
+
+      session.type(key);
+
+      const [before, after] = await session.modes();
+      expect(session.shown()).toMatch(/exit 1[2-9]\d/);
+      expect(after).toBe(before);
+    }, 30_000);
+  }
+
+  for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+    test(`shows typing again when ${signal} comes during the check`, async () => {
+      const session = await atTheCheck("setup");
+      const pid = Number(session.shown().match(/pid (\d+)/)![1]);
+      await Bun.sleep(300);
+
+      process.kill(pid, signal);
+
+      const [before, after] = await session.modes();
+      expect(session.shown()).toMatch(/exit 1[2-9]\d/);
+      expect(after).toBe(before);
+    }, 30_000);
+  }
+
+  test("reads from /dev/tty", async () => {
+    const session = open(probe, "setup", "</dev/tty");
+    await session.until(/server URL \(/);
+    session.type("https://share.example\r");
+    await session.until(/Auth token: /);
+    session.type(`${SECRET}\r`);
+
+    await session.modes();
+    expect(session.shown()).toContain("Saved config to");
+  }, 30_000);
+
+  for (const [key, name, shown] of [["\u0003", "Ctrl-C", /exit 130/], ["\u0004", "Ctrl-D", /Cancelled/]] as const) {
+    test(`is left with ${name} when reading from /dev/tty`, async () => {
+      const session = open(probe, "setup", "</dev/tty");
+      await session.until(/server URL \(/);
+      await Bun.sleep(100);
+
+      session.type(key);
+
+      const [before, after] = await session.modes();
+      expect(session.shown()).toMatch(shown);
+      expect(after).toBe(before);
+    }, 30_000);
   }
 });

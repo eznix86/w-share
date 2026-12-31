@@ -5,13 +5,19 @@ priv const PLACEHOLDER: str = "https://share.domain.tld"
 pub fn run(current: saved_settings.Settings) -> Setup needs { prompts.Prompts, server_check.ServerCheck, std.sys.Env, std.sys.Fs, saved_settings.FolderRights } {
     try {
         let chosen = ask_server(current.server)?
-        check_reach(chosen.address)?
-        let token = ask_token()?
+        let token = token_for(chosen.address)?
         check_login(chosen.address, token)?
         stored(chosen.typed, token)
     } catch {
         Stopped { setup } => setup,
     }
+}
+
+priv fn token_for(address: addresses.Server) -> std.Redacted<str> needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {
+    if !prompts.Prompts.hide_typing() { fail Stopped { setup: .Unreadable } }
+    defer prompts.Prompts.show_typing()
+    check_reach(address)?
+    ask_token()?
 }
 
 priv struct Stopped {

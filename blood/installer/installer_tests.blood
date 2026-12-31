@@ -7,7 +7,7 @@ priv struct Ran {
     saw: str,
 }
 
-priv fn ran(script: str, tag: Option<str>) -> Ran needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+priv fn ran(script: str, tag: Option<str>, limit_ns: u64 = 0) -> Ran needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let folder = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close(move folder)?
     let report = folder.join("report")?
@@ -15,7 +15,7 @@ priv fn ran(script: str, tag: Option<str>) -> Ran needs { std.sys.Env, std.sys.E
     std.sys.Env.Test.set("REPORT", report)
     std.sys.Env.Test.set("W_SHARE_TOKEN", MARKER)
     let ended: Ended = .NotStarted
-    provide { Installer.Shell } {
+    provide { Installer.Shell(limit_ns) } {
         ended = Installer.run(script, tag)
     }
     let saw: str = if std.sys.Fs.exists(report)? { std.sys.Fs.read_text(report)? } else { "" }
@@ -80,5 +80,16 @@ test "a script that a signal stops counts as interrupted" {
         let result = ran(script, .None)?
 
         assert result.ended == .Interrupted
+    }
+}
+
+test "a script that cannot be written to the end is a failure and the shell is stopped" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "/bin/sleep 1\necho ran > \"$$REPORT\"\n${std.text.repeat("#\n", 500_000)}"
+
+        let result = ran(script, .None, 200_000_000)?
+
+        assert result.ended == .NotDelivered
+        assert result.saw == ""
     }
 }

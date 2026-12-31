@@ -38,6 +38,7 @@ priv fn update_failure_text(failure: self_update.Failure) -> str {
         .InstallerFailed { code } => "error: the installer exited with code $code",
         .InstallerInterrupted => "error: the installer was interrupted",
         .InstallerNotStarted => "error: could not start the installer",
+        .InstallerNotFed => "error: could not give the whole script to the installer",
     }
 }
 

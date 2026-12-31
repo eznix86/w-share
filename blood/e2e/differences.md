@@ -70,6 +70,12 @@ The suite above judges the server only. These points are covered by `blood test`
 | `config` without a terminal | Waits for input | Says to run it in a terminal |
 | `config` server without a scheme, such as `share.example.com` | Refused | Accepted, saved as typed |
 | `config` with a rejected token | Shows the text that the server sent | A fixed text |
+| `config`, Enter at the server question with a saved server | Says that the URL is required | Keeps the saved server |
+| `config`, Escape at a question | Cancels | Does not cancel. Ctrl-C and Ctrl-D cancel |
+| `config` typing between the server answer and the end of the token question | Shown until the token question opens | Hidden, and what was typed early may be dropped |
+| `config` token with a control character, such as Escape or an arrow key | Sent to the server | Refused and asked again |
+| `config </dev/tty` on macOS, Ctrl-C at the server question | Cancelled, exit 1 | Ended by the signal, exit 130, because the poller refuses `/dev/tty` |
+| Intro and update notice | Shown by `config` | Not shown until `config` is connected |
 
 ## Client
 
