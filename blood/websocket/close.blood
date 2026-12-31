@@ -10,14 +10,13 @@ pub enum CloseStatus {
     Status { code: u16, reason: str },
 }
 
-priv fn is_wire_close_code(code: u16) -> bool {
-    (code >= 1000 && code <= 1003)
-        || (code >= 1007 && code <= 1014)
-        || (code >= 3000 && code <= 4999)
-}
-
 priv const CLOSE_CLIENT_ONLY_EXTENSION: u16 = 1010
 
-priv fn is_server_close_code(code: u16) -> bool {
-    is_wire_close_code(code) && code != CLOSE_CLIENT_ONLY_EXTENSION
+pub fn parse_close_code(code: u16, sender: Role) -> Option<u16> {
+    let registered = (code >= 1000 && code <= 1003)
+        || (code >= 1007 && code <= 1014)
+        || (code >= 3000 && code <= 4999)
+    if !registered { return .None }
+    if code == CLOSE_CLIENT_ONLY_EXTENSION && sender == .Server { return .None }
+    .Some(code)
 }

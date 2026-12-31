@@ -1,0 +1,161 @@
+namespace websocket
+
+priv fn sizes() -> [u64; 6] { [0, 1, 125, 126, 65_535, 65_536] }
+
+priv fn patterned(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push((i % 251).to_u8()) }
+    out
+}
+
+priv fn fed_in_two(mut c: Connection, bytes: [u8], cut: u64) -> Vec<Event> {
+    let events = c.receive(bytes[0..cut])
+    for event in move c.receive(bytes[cut..bytes.len]) { events.push(move event) }
+    events
+}
+
+test "a client text is the masked Hello frame from RFC 6455" {
+    let frame = encode_client_text("Hello", MASK)
+
+    assert frame == [0x81u8, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+}
+
+test "a client pong is the masked pong from RFC 6455" {
+    let frame = encode_client_pong(b"Hello", MASK)?
+
+    assert frame == [0x8au8, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+}
+
+test "a server reads client binary frames of every length form" {
+    let got: Vec<Event> = []
+    let sent: Vec<Event> = []
+
+    for size in sizes() {
+        let c = connection()
+        for event in move c.receive(encode_client_binary(patterned(size), MASK)) { got.push(move event) }
+        sent.push(.Binary(patterned(size)))
+    }
+
+    assert got == sent
+}
+
+test "a client reads server binary frames of every length form" {
+    let got: Vec<Event> = []
+    let sent: Vec<Event> = []
+
+    for size in sizes() {
+        let c = Connection.new_client(Limits { max_frame_bytes: 65_536, max_message_bytes: 65_536 })
+        for event in move c.receive(encode_binary(patterned(size))) { got.push(move event) }
+        sent.push(.Binary(patterned(size)))
+    }
+
+    assert got == sent
+}
+
+test "a client frame cut at any position arrives once and whole" {
+    let frame = encode_client_binary(patterned(130), MASK)
+    let whole: u64 = 0
+
+    for cut in 0..=frame.len() {
+        let c = connection()
+        if fed_in_two(mut c, frame, cut) == [Event.Binary(patterned(130))] { whole += 1 }
+    }
+
+    assert whole == frame.len() + 1
+}
+
+test "a server frame cut at any position arrives once and whole" {
+    let frame = encode_binary(patterned(130))
+    let whole: u64 = 0
+
+    for cut in 0..=frame.len() {
+        let c = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 200 })
+        if fed_in_two(mut c, frame, cut) == [Event.Binary(patterned(130))] { whole += 1 }
+    }
+
+    assert whole == frame.len() + 1
+}
+
+test "a server reads a client ping and close" {
+    let c = connection()
+    let status = CloseStatus.Status { code: 1000, reason: "bye" }
+    let input = stream([encode_client_ping(b"hi", MASK)?, encode_client_close(status, MASK)?])
+
+    let events = c.receive(input)
+
+    assert events == [
+        Event.Ping(std.bytes.of_str("hi")),
+        Event.Close(.Status { code: 1000, reason: "bye" }),
+    ]
+}
+
+test "a client reads a server pong and close" {
+    let c = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 200 })
+    let input = stream([encode_pong(b"hi")?, encode_close(.NoStatus)?])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Pong(std.bytes.of_str("hi")), Event.Close(.NoStatus)]
+}
+
+test "a client close without status is a masked empty frame" {
+    let frame = encode_client_close(.NoStatus, MASK)?
+
+    assert frame == [0x88u8, 0x80, 0x37, 0xfa, 0x21, 0x3d]
+}
+
+test "a client may send close code 1010" {
+    let status = CloseStatus.Status { code: 1010, reason: "" }
+    let c = connection()
+
+    let events = c.receive(encode_client_close(status, MASK)?)
+
+    assert events == [Event.Close(.Status { code: 1010, reason: "" })]
+}
+
+test "a client does not send a code that only exists locally" {
+    let codes: [u16; 3] = [1005, 1006, 1015]
+    let refused: u64 = 0
+
+    for code in codes {
+        let status = CloseStatus.Status { code, reason: "" }
+        if (try encode_client_close(status, MASK)) is .Err(_) { refused += 1 }
+    }
+
+    assert refused == 3
+}
+
+test "a client close reason of 124 bytes is refused" {
+    let status = CloseStatus.Status { code: 1000, reason: std.bytes.to_str(filled(124))?.clone() }
+
+    let result = try encode_client_close(status, MASK)
+
+    assert result == .Err(CloseRefused.ReasonTooLong { len: 124 })
+}
+
+test "a client ping and pong of 126 bytes are refused" {
+    let payload = filled(126)
+
+    let ping = try encode_client_ping(payload, MASK)
+    let pong = try encode_client_pong(payload, MASK)
+
+    assert ping == .Err(ControlTooLong { len: 126 })
+    assert pong == .Err(ControlTooLong { len: 126 })
+}
+
+test "random client and server frames arrive in any pieces" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let payload = t.bytes(140)
+        let mask: [u8; 4] = [t.pick(256).to_u8(), t.pick(256).to_u8(), t.pick(256).to_u8(), t.pick(256).to_u8()]
+        let upward = encode_client_binary(payload, mask)
+        let downward = encode_binary(payload)
+        let server = connection()
+        let client = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 200 })
+
+        let up = fed_in_two(mut server, upward, t.pick(upward.len() + 1))
+        let down = fed_in_two(mut client, downward, t.pick(downward.len() + 1))
+
+        assert up == [Event.Binary(payload.clone())]
+        assert down == [Event.Binary(payload.clone())]
+    }
+}

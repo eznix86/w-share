@@ -6,6 +6,10 @@ priv const ACCEPT_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 @derive(Copy, std.Eq, std.Show)
 pub struct InvalidKey {}
 
+pub fn client_key(nonce: [u8; 16]) -> str {
+    std.enc.base64_str(nonce, std.enc.Base64.Standard)
+}
+
 pub fn accept_key(client_key: str) -> str fails { InvalidKey } {
     let key = trim_header_space(client_key)
     if key.len() != KEY_BYTES { fail InvalidKey {} }

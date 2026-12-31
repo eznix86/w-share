@@ -1,0 +1,41 @@
+namespace heartbeat
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Limits {
+    pub ping_after_ns: u64,
+    pub silence_limit_ns: u64,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Beat { Quiet, PingDue, Gone }
+
+@derive(Copy)
+pub struct Heartbeat {
+    priv limits: Limits,
+    priv heard_ns: u64,
+    priv pinged: bool,
+}
+
+pub fn Heartbeat.new(limits: Limits, now_ns: u64) -> Heartbeat
+    requires limits.ping_after_ns > 0 && limits.ping_after_ns < limits.silence_limit_ns
+{
+    Heartbeat { limits, heard_ns: now_ns, pinged: false }
+}
+
+pub fn Heartbeat.heard(mut h: Heartbeat, now_ns: u64) {
+    h.heard_ns = now_ns
+    h.pinged = false
+}
+
+pub fn Heartbeat.due_ns(h: Heartbeat) -> u64 {
+    let wait = if h.pinged { h.limits.silence_limit_ns } else { h.limits.ping_after_ns }
+    h.heard_ns.saturating_add(wait)
+}
+
+pub fn Heartbeat.beat(mut h: Heartbeat, now_ns: u64) -> Beat {
+    let silent_ns = now_ns.saturating_sub(h.heard_ns)
+    if silent_ns >= h.limits.silence_limit_ns { return .Gone }
+    if h.pinged || silent_ns < h.limits.ping_after_ns { return .Quiet }
+    h.pinged = true
+    .PingDue
+}

@@ -31,6 +31,7 @@ priv enum Assembly {
 
 pub struct Connection {
     priv limits: Limits,
+    priv peer: Role,
     priv stage: Stage,
     priv assembly: Assembly,
     priv head: Vec<u8>,
@@ -38,7 +39,11 @@ pub struct Connection {
 }
 
 pub fn Connection.new(limits: Limits) -> Connection {
-    Connection { limits, stage: .Head, assembly: .Idle, head: [], payload: [] }
+    Connection { limits, peer: .Client, stage: .Head, assembly: .Idle, head: [], payload: [] }
+}
+
+pub fn Connection.new_client(limits: Limits) -> Connection {
+    Connection { limits, peer: .Server, stage: .Head, assembly: .Idle, head: [], payload: [] }
 }
 
 pub fn Connection.receive(mut c: Connection, input: [u8]) -> Vec<Event> {
@@ -59,7 +64,7 @@ pub fn Connection.receive(mut c: Connection, input: [u8]) -> Vec<Event> {
 
 priv fn Connection.take_head_byte(mut c: Connection, byte: u8, mut events: Vec<Event>) {
     c.head.push(byte)
-    match read_client_header(c.head) {
+    match read_header(c.head, c.peer) {
         .Incomplete => {},
         .Invalid => c.abort(CLOSE_PROTOCOL_ERROR, mut events),
         .Complete(header) => c.admit(header, mut events),
@@ -86,7 +91,10 @@ priv fn Connection.admit(mut c: Connection, header: Header, mut events: Vec<Even
 
 priv fn Connection.take_payload(mut c: Connection, header: Header, input: [u8], mut events: Vec<Event>) -> u64 {
     let count = std.num.min(header.len - c.payload.len(), input.len)
-    append_unmasked(mut c.payload, input[0..count], header.key)
+    match header.key {
+        .Some(key) => append_masked(mut c.payload, input[0..count], key, c.payload.len()),
+        .None => std.Vec.push_bytes(mut c.payload, input[0..count]),
+    }
     if c.payload.len() == header.len { c.finish_frame(header, mut events) }
     count
 }
@@ -143,7 +151,7 @@ priv fn Connection.close(mut c: Connection, move payload: Vec<u8>, mut events: V
         return
     }
     let code = (payload[0].to_u16() << 8) | payload[1].to_u16()
-    if !is_wire_close_code(code) {
+    if parse_close_code(code, c.peer) is .None {
         c.abort(CLOSE_PROTOCOL_ERROR, mut events)
         return
     }

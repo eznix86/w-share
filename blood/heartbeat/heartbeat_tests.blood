@@ -1,0 +1,128 @@
+namespace heartbeat
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+priv fn started(at_seconds: u64) -> Heartbeat {
+    let limits = Limits { ping_after_ns: 30 * SECOND_NS, silence_limit_ns: 120 * SECOND_NS }
+    Heartbeat.new(limits, at_seconds * SECOND_NS)
+}
+
+test "a silent peer is due for a ping after the ping time" {
+    let h = started(0)
+
+    let early = h.beat(30 * SECOND_NS - 1)
+    let late = h.beat(30 * SECOND_NS)
+
+    assert early == .Quiet
+    assert late == .PingDue
+}
+
+test "one silence asks for one ping" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+
+    let again = h.beat(90 * SECOND_NS)
+
+    assert again == .Quiet
+}
+
+test "a silent peer is gone at the silence limit" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+
+    let early = h.beat(120 * SECOND_NS - 1)
+    let late = h.beat(120 * SECOND_NS)
+
+    assert early == .Quiet
+    assert late == .Gone
+}
+
+test "a first look after the silence limit finds the peer gone without a ping" {
+    let h = started(0)
+
+    let beat = h.beat(500 * SECOND_NS)
+
+    assert beat == .Gone
+}
+
+test "hearing the peer starts the silence again" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+    h.heard(40 * SECOND_NS)
+
+    let early = h.beat(69 * SECOND_NS)
+    let due = h.beat(70 * SECOND_NS)
+    let late = h.beat(159 * SECOND_NS)
+
+    assert early == .Quiet
+    assert due == .PingDue
+    assert late == .Quiet
+}
+
+test "a peer that answers each ping is pinged each interval and never gone" {
+    let h = started(0)
+    let pings: u64 = 0
+
+    for turn in 1u64..=10u64 {
+        if h.beat(turn * 30 * SECOND_NS) == .PingDue { pings += 1 }
+        h.heard(turn * 30 * SECOND_NS)
+    }
+
+    assert pings == 10
+}
+
+test "the next look is at the ping time and then at the silence limit" {
+    let h = started(5)
+    let before = h.due_ns()
+    let _ = h.beat(35 * SECOND_NS)
+
+    let after = h.due_ns()
+
+    assert before == 35 * SECOND_NS
+    assert after == 125 * SECOND_NS
+}
+
+test "a clock that goes back does not end a healthy connection" {
+    let h = started(1000)
+
+    let back = h.beat(1 * SECOND_NS)
+    let again = h.beat(1001 * SECOND_NS)
+
+    assert back == .Quiet
+    assert again == .Quiet
+}
+
+test "times at the end of the clock do not trap" {
+    let h = started(0)
+    h.heard(std.u64.MAX - 1)
+
+    let due = h.due_ns()
+    let beat = h.beat(std.u64.MAX)
+
+    assert due == std.u64.MAX
+    assert beat == .Quiet
+}
+
+test "random times never ping twice in one silence nor lose a peer early" (seed: u64, mut t: std.Tape) {
+    let h = started(0)
+    let heard_at: u64 = 0
+    let pings: u64 = 0
+    let now: u64 = 0
+    for _ in 0..150 {
+        now = if t.pick(8) == 0 { now.saturating_sub(t.pick(200) * SECOND_NS) } else { now + t.pick(60) * SECOND_NS }
+        if t.pick(4) == 0 {
+            h.heard(now)
+            heard_at = now
+            pings = 0
+        }
+        let too_early = now < h.due_ns()
+
+        let beat = h.beat(now)
+
+        if beat == .PingDue { pings += 1 }
+        assert pings <= 1
+        assert !too_early || beat == .Quiet
+        assert beat != .Gone || now >= heard_at + 120 * SECOND_NS
+        assert now < heard_at + 120 * SECOND_NS || beat == .Gone
+    }
+}

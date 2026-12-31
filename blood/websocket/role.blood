@@ -1,0 +1,4 @@
+namespace websocket
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Role { Server, Client }

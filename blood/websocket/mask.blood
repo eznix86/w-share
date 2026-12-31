@@ -1,0 +1,16 @@
+namespace websocket
+
+priv const MASK_BLOCK: u64 = 256
+
+priv fn append_masked(mut out: Vec<u8>, input: [u8], key: [u8; 4], position: u64) {
+    let pad: [u8; 256] = [0u8; 256]
+    for i in 0..MASK_BLOCK { pad[i] = key[((position & 3) + i) & 3] }
+    let _ = out.write_spare_u8(input.len, |mut w: std.bytes.SpareWriter| -> () {
+        let at: u64 = 0
+        while at < input.len {
+            let count = std.num.min(MASK_BLOCK, input.len - at)
+            w.push_xor(input[at..at + count], pad[0..count])
+            at += count
+        }
+    })
+}

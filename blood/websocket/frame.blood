@@ -40,7 +40,7 @@ priv struct Header {
     fin: bool,
     opcode: Opcode,
     len: u64,
-    key: [u8; 4],
+    key: Option<[u8; 4]>,
 }
 
 @derive(Copy)
@@ -50,27 +50,29 @@ priv enum HeaderRead {
     Complete(Header),
 }
 
-priv fn read_client_header(head: [u8]) -> HeaderRead {
+priv fn read_header(head: [u8], sender: Role) -> HeaderRead {
     if head.len < 2 { return .Incomplete }
     let fin = (head[0] & 0x80) != 0
     if (head[0] & 0x70) != 0 { return .Invalid }
     let .Some(opcode) = opcode_from_bits(head[0] & 0x0f) else { return .Invalid }
-    if (head[1] & 0x80) == 0 { return .Invalid }
+    let masked = (head[1] & 0x80) != 0
+    if masked != (sender == .Client) { return .Invalid }
     let short = (head[1] & 0x7f).to_u64()
     if is_control(opcode) && (!fin || short > MAX_CONTROL_BYTES) { return .Invalid }
     if opcode == .Close && short == 1 { return .Invalid }
     let extended: u64 = if short == 126 { 2 } else if short == 127 { 8 } else { 0 }
     let key_at = 2 + extended
-    if head.len < key_at + 4 { return .Incomplete }
+    let key_len: u64 = if masked { 4 } else { 0 }
+    if head.len < key_at + key_len { return .Incomplete }
     let len: u64 = 0
     for i in 2..key_at { len = (len << 8) | head[i].to_u64() }
     if extended == 0 { len = short }
     if extended == 2 && len < 126 { return .Invalid }
     if extended == 8 && (len <= 0xffff || (len >> 63) != 0) { return .Invalid }
-    .Complete(Header {
-        fin,
-        opcode,
-        len,
-        key: [head[key_at], head[key_at + 1], head[key_at + 2], head[key_at + 3]],
-    })
+    let key: Option<[u8; 4]> = if masked {
+        .Some([head[key_at], head[key_at + 1], head[key_at + 2], head[key_at + 3]])
+    } else {
+        .None
+    }
+    .Complete(Header { fin, opcode, len, key })
 }

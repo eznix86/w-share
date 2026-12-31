@@ -1,4 +1,4 @@
 Workspace {
-    members: ["headers", "protocol", "access", "routing", "http1", "websocket", "lifecycle", "engine", "server", "cli"]
+    members: ["headers", "protocol", "access", "routing", "http1", "websocket", "heartbeat", "lifecycle", "engine", "server", "cli"]
     toolchain: "0.0.28"
 }

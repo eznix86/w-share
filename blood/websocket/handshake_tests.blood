@@ -43,3 +43,23 @@ test "a client key that is not the base64 of 16 bytes is refused" {
 
     assert refused == 5
 }
+
+test "the client key of the RFC 6455 nonce is the RFC 6455 key" {
+    let nonce: [u8; 16] = [
+        0x74, 0x68, 0x65, 0x20, 0x73, 0x61, 0x6d, 0x70,
+        0x6c, 0x65, 0x20, 0x6e, 0x6f, 0x6e, 0x63, 0x65,
+    ]
+
+    let key = client_key(nonce)
+
+    assert key == "dGhlIHNhbXBsZSBub25jZQ=="
+}
+
+test "any client key is accepted by the server side" (seed: u64, mut t: std.Tape) {
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0..16 { nonce[i] = t.pick(256).to_u8() }
+
+    let answer = try accept_key(client_key(nonce))
+
+    assert answer is .Ok(_)
+}
