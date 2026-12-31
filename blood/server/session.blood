@@ -17,7 +17,7 @@ pub layer Sessions.Engine(move settings: engine.Settings): Sessions needs { std.
     }
     fn received(connection: engine.ConnectionId, bytes: [u8], now_ns: u64) -> Vec<engine.Output> {
         std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
-            engine.Engine.received(mut running, connection, bytes, now_ns)
+            provide { names.Names.Random } { engine.Engine.received(mut running, connection, bytes, now_ns) }
         })
     }
     fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
@@ -33,5 +33,5 @@ pub layer Sessions.Engine(move settings: engine.Settings): Sessions needs { std.
 }
 
 priv fn start_engine(move settings: engine.Settings) -> std.sync.Shared<std.sync.Mutex<engine.Engine>> needs { std.sys.Random } {
-    std.sync.Shared.new_mutex<engine.Engine>(engine.Engine.new(move settings))
+    provide { names.Names.Random } { std.sync.Shared.new_mutex<engine.Engine>(engine.Engine.new(move settings)) }
 }

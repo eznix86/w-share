@@ -1,0 +1,71 @@
+namespace engine
+
+priv fn pick_host(world: World, mut t: std.Tape) -> u64 {
+    let live: Vec<u64> = []
+    for index in 0u64..world.hosts.len() {
+        if !world.hosts[index].gone { live.push(index) }
+    }
+    if live.len() == 0u64 || t.pick(10u64) == 0u64 { return t.pick(world.hosts.len()) }
+    live[t.pick(live.len())]
+}
+
+priv fn queue_traffic(mut world: World, at: u64, mut t: std.Tape) {
+    if world.hosts.len() == 0u64 { return }
+    let target = world.hosts[pick_host(world, mut t)].name.clone()
+    let serial = world.visitors[at].serial
+    let number = world.visitors[at].ends.len()
+    let marker = "/m-${serial}-${number}-end"
+    let bytes = if !world.visitors[at].socket {
+        std.bytes.of_str(get("${target}.share.test", marker, ""))
+    } else if number == 0u64 {
+        std.bytes.of_str(upgrade("${target}.share.test", marker))
+    } else {
+        text_frame(marker)
+    }
+    for index in 0u64..bytes.len() {
+        world.visitors[at].outgoing.push(bytes[index])
+    }
+    let end = world.visitors[at].outgoing.len()
+    world.visitors[at].ends.push(end)
+}
+
+priv fn deliver_some(mut world: World, at: u64, count: u64) {
+    let from = world.visitors[at].sent
+    let left = world.visitors[at].outgoing.len() - from
+    if left == 0u64 || world.visitors[at].closed { return }
+    let take = std.num.min<u64>(count, left)
+    let piece = world.visitors[at].outgoing.view_of()[from..from + take].to_vec()
+    world.visitors[at].sent = from + take
+    let outputs = feed_bytes(mut world.driver, world.visitors[at].serial, piece.view_of())
+    record(mut world, move outputs)
+}
+
+priv fn answer_one(mut world: World, at: u64, as_host: u64) {
+    let id = world.asked[at].id.clone()
+    let marker = world.asked[at].marker.clone()
+    let tunnel = world.asked[at].tunnel
+    let serial = world.hosts[as_host].serial
+    if world.hosts[as_host].gone { return }
+    let body = if serial == tunnel { marker } else { "intruder" }
+    let outputs = say(mut world.driver, serial, response_to(id, 200u16, [], body))
+    record(mut world, move outputs)
+}
+
+priv fn visitor_leaves(mut world: World, at: u64) {
+    if world.visitors[at].closed { return }
+    world.visitors[at].closed = true
+    let outputs = leaves(mut world.driver, world.visitors[at].serial)
+    record(mut world, move outputs)
+}
+
+priv fn host_leaves(mut world: World, at: u64) {
+    if world.hosts[at].gone { return }
+    world.hosts[at].gone = true
+    let outputs = leaves(mut world.driver, world.hosts[at].serial)
+    record(mut world, move outputs)
+}
+
+priv fn time_goes(mut world: World, seconds: u64) {
+    let outputs = pass(mut world.driver, seconds)
+    record(mut world, move outputs)
+}

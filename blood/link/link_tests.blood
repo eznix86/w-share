@@ -1,0 +1,96 @@
+namespace link
+
+priv const SECOND_NS: u64 = 1_000_000_000u64
+
+priv fn opened() -> Link {
+    Link.open(1_024u64, 0u64)
+}
+
+priv fn client_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x80u8 | opcode, 0x80u8 | payload.len().to_u8(), 0u8, 0u8, 0u8, 0u8]
+    for index in 0u64..payload.len() {
+        out.push(payload[index])
+    }
+    out
+}
+
+priv fn close_payload(code: u16) -> Vec<u8> {
+    [(code >> 8u16).to_u8(), (code & 0xffu16).to_u8()]
+}
+
+priv fn step_of(mut socket: Link, bytes: [u8]) -> Step {
+    let events = socket.read(bytes, 0u64)
+    assert events.len() == 1u64
+    socket.take(events[0u64].clone())
+}
+
+priv fn sent(step: Step) -> Vec<u8> {
+    match step {
+        .Reply { bytes } | .Answered { bytes } => bytes.clone()
+        .Idle | .Text { .. } | .Binary { .. } | .Failed { .. } | .Over => []
+    }
+}
+
+priv fn pinged(tick: Tick) -> bool {
+    match tick {
+        .Ping { bytes } => bytes.len() == 2u64 && bytes[0u64] == 0x89u8 && bytes[1u64] == 0x00u8
+        .Quiet | .Over => false
+    }
+}
+
+priv fn over(tick: Tick) -> bool {
+    tick is .Over
+}
+
+test "a silent peer is pinged after 30 seconds" {
+    let socket = opened()
+
+    let early = socket.beat(30u64 * SECOND_NS - 1u64)
+    let late = socket.beat(30u64 * SECOND_NS)
+
+    assert early is .Quiet
+    assert pinged(late)
+}
+
+test "a silent peer is over 120 seconds after it was last heard" {
+    let socket = opened()
+    let _ = socket.beat(30u64 * SECOND_NS)
+
+    let early = socket.beat(120u64 * SECOND_NS - 1u64)
+    let late = socket.beat(120u64 * SECOND_NS)
+
+    assert early is .Quiet
+    assert over(late)
+}
+
+test "a silent peer is pinged before it is over, also when the first look is late" {
+    let socket = opened()
+
+    let first = socket.beat(500u64 * SECOND_NS)
+    let waiting = socket.beat(590u64 * SECOND_NS - 1u64)
+    let last = socket.beat(590u64 * SECOND_NS)
+
+    assert pinged(first)
+    assert waiting is .Quiet
+    assert over(last)
+}
+
+test "bytes of the peer start its silence again" {
+    let socket = opened()
+    let _ = socket.beat(30u64 * SECOND_NS)
+    let pong = client_frame(0xau8, [])
+
+    let _ = socket.read(pong.view_of(), 40u64 * SECOND_NS)
+
+    assert socket.due_ns() == 70u64 * SECOND_NS
+}
+
+test "a ping gets a pong with its payload" {
+    let socket = opened()
+    let frame = client_frame(0x9u8, std.bytes.of_str("beat").view_of())
+
+    let step = step_of(mut socket, frame.view_of())
+
+    let pong: Vec<u8> = [0x8au8, 4u8, 'b', 'e', 'a', 't']
+    assert sent(step) == pong
+}

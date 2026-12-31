@@ -1,21 +1,10 @@
 namespace engine
 
-priv struct Connection {
-    state: State,
-    due: u64,
-}
-
 priv enum State {
     Http { http: Http },
-    Tunnel { link: Link, tunnel: TunnelPeer },
-    Browser { link: Link },
-    Closing { frames: websocket.Connection, until_ns: u64 },
-}
-
-priv struct Link {
-    frames: websocket.Connection,
-    heard_ns: u64,
-    pinged: bool,
+    Tunnel { socket: link.Link, tunnel: TunnelPeer },
+    Browser { socket: link.Link },
+    Closing { socket: link.Link },
 }
 
 priv struct TunnelPeer {
@@ -31,11 +20,6 @@ priv struct Turn {
 
 priv fn new_turn(now_ns: u64) -> Turn {
     Turn { now_ns, outputs: [], resume: [] }
-}
-
-priv fn new_link(now_ns: u64) -> Link {
-    let limits = websocket.Limits { max_frame_bytes: protocol.MAX_WS_MESSAGE_BYTES, max_message_bytes: protocol.MAX_WS_MESSAGE_BYTES }
-    Link { frames: websocket.Connection.new(limits), heard_ns: now_ns, pinged: false }
 }
 
 priv fn send(mut turn: Turn, serial: u64, move bytes: Vec<u8>) {

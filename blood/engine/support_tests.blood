@@ -26,7 +26,7 @@ priv struct Frame {
 
 priv fn driver() -> Driver {
     let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor }
-    Driver { engine: provide { Counted(1u64) } { Engine.new(move settings) }, now_ns: SECOND_NS, calls: 1u64 }
+    Driver { engine: provide { Counted(1u64), names.Names.Listed(["name-1"]) } { Engine.new(move settings) }, now_ns: SECOND_NS, calls: 1u64 }
 }
 
 priv fn connect(mut d: Driver, serial: u64) {
@@ -35,7 +35,7 @@ priv fn connect(mut d: Driver, serial: u64) {
 
 priv fn feed_bytes(mut d: Driver, serial: u64, bytes: [u8]) -> Vec<Output> {
     d.calls += 1u64
-    provide { Counted(d.calls) } { d.engine.received(ConnectionId { serial }, bytes, d.now_ns) }
+    provide { names.Names.Listed(["name-${d.calls}"]) } { d.engine.received(ConnectionId { serial }, bytes, d.now_ns) }
 }
 
 priv fn feed(mut d: Driver, serial: u64, text: str) -> Vec<Output> {

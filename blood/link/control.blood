@@ -1,0 +1,35 @@
+namespace link
+
+pub const CLOSE_NORMAL: u16 = 1000u16
+priv const CLOSE_CLIENT_EXTENSION: u16 = 1010u16
+
+priv fn ping_frame() -> Vec<u8> {
+    try { websocket.encode_server_ping(b"")? } catch {
+        websocket.ControlTooLong { .. } => close_without_status()
+    }
+}
+
+priv fn pong_frame(payload: [u8]) -> Vec<u8> {
+    try { websocket.encode_server_pong(payload)? } catch {
+        websocket.ControlTooLong { .. } => close_without_status()
+    }
+}
+
+priv fn close_frame(status: websocket.CloseStatus) -> Vec<u8> {
+    try { websocket.encode_server_close(status)? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => close_without_status()
+    }
+}
+
+priv fn close_without_status() -> Vec<u8> {
+    try { websocket.encode_server_close(.NoStatus)? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => []
+    }
+}
+
+priv fn echo_of(status: websocket.CloseStatus) -> websocket.CloseStatus {
+    match status {
+        .NoStatus => .NoStatus
+        .Status { code, reason } => .Status { code: if code == CLOSE_CLIENT_EXTENSION { CLOSE_NORMAL } else { code }, reason: reason.clone() }
+    }
+}

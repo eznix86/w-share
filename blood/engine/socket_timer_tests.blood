@@ -1,0 +1,49 @@
+namespace engine
+
+test "a silent socket is pinged after 30 seconds" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let early = pass(mut d, 29u64)
+    let late = pass(mut d, 1u64)
+
+    assert early.len() == 0u64
+    let ping: Vec<u8> = [0x89u8, 0x00u8]
+    assert bytes_to(late, 1u64) == ping
+}
+
+test "a socket without bytes for 120 seconds is finished" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = pass(mut d, 30u64)
+
+    let early = pass(mut d, 89u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert finished(late, 1u64)
+}
+
+test "bytes from a socket start its silence again" {
+    let d = with_tunnel("alpha")
+    let _ = pass(mut d, 30u64)
+    let _ = say(mut d, 1u64, .Pong)
+    let _ = pass(mut d, 30u64)
+
+    let outputs = pass(mut d, 89u64)
+
+    assert !finished(outputs, 1u64)
+}
+
+test "a silent browser socket that is finished is told to the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let _ = pass(mut d, 30u64)
+    let _ = pass(mut d, 60u64)
+    let _ = say(mut d, 1u64, .Pong)
+
+    let outputs = pass(mut d, 30u64)
+
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}

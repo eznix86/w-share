@@ -49,8 +49,7 @@ priv fn advance(mut engine: Engine, mut turn: Turn, serial: u64) {
 }
 
 priv fn take_incoming(mut engine: Engine, mut turn: Turn, serial: u64) -> Option<Incoming> {
-    let .Some(connection) = engine.connections.remove(serial) else { return .None }
-    let Connection { state, due } = move connection
+    let .Some(state) = engine.connections.remove(serial) else { return .None }
     let incoming: Option<Incoming> = .None
     let overflowing = false
     let read: State = match move state {
@@ -67,7 +66,7 @@ priv fn take_incoming(mut engine: Engine, mut turn: Turn, serial: u64) -> Option
         }
         other => other
     }
-    keep(mut engine, serial, Connection { state: move read, due })
+    keep(mut engine, serial, move read)
     if overflowing { finish(mut engine, mut turn, serial) }
     incoming
 }

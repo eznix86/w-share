@@ -1,0 +1,32 @@
+namespace answers
+
+priv fn text(status: u16, content_type: str, body: str) -> http1.server.Response {
+    http1.server.Response { status, headers: [http1.Header { name: "content-type", value: content_type.clone() }], body: std.bytes.of_str(body) }
+}
+
+pub fn plain(status: u16, body: str) -> http1.server.Response {
+    text(status, "text/plain; charset=utf-8", body)
+}
+
+pub fn challenge() -> http1.server.Response {
+    let response = plain(401u16, "Unauthorized")
+    response.headers.push(http1.Header { name: "www-authenticate", value: "Basic realm=\"w-share\"" })
+    response
+}
+
+pub fn not_found() -> http1.server.Response {
+    let response = text(404u16, "text/html; charset=utf-8", NOT_FOUND_PAGE)
+    response.headers.push(http1.Header { name: "cache-control", value: "no-store" })
+    response
+}
+
+pub fn server_status(domain: str) -> http1.server.Response {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_bool("ok", true)
+    writer.field_str("message", "w-share server is running")
+    writer.field_str("websocket", protocol.WS_PATH)
+    writer.field_str("domain", domain)
+    writer.end_object()
+    text(200u16, "application/json;charset=utf-8", writer.finish())
+}

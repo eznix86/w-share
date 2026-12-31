@@ -1,0 +1,5 @@
+namespace engine
+
+priv fn note(mut turn: Turn, event: activity.Event) {
+    turn.outputs.push(Output.Log { line: activity.line(event) })
+}

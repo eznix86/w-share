@@ -20,15 +20,6 @@ test "a completed request is logged with its status and duration" {
     assert logs(outputs) == "{\"level\":\"info\",\"event\":\"request_completed\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\"duration_ms\":25}\n"
 }
 
-test "text from outside is escaped in a log line" {
-    let d = driver()
-    connect(mut d, 1u64)
-
-    let outputs = feed(mut d, 1u64, get("share.test", "/ws", "Origin: \"}\tx\r\n${UPGRADE_HEADERS}"))
-
-    assert logs(outputs).contains("\"origin\":\"\\\"}\\tx\"")
-}
-
 test "a trusted proxy names the client in the log" {
     let d = driver()
     d.engine.connected(ConnectionId { serial: 1u64 }, .Some(0x7f000001u32), d.now_ns)

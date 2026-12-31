@@ -1,12 +1,8 @@
 namespace engine
 
 priv struct Exchange {
-    framing: Framing,
-    method: str,
-    path: str,
-    subdomain: str,
-    client_ip: str,
-    request_id: str,
+    framing: answers.Framing,
+    request: activity.Request,
     started_ns: u64,
 }
 
@@ -16,24 +12,24 @@ priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Vis
     let received = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in raw]
     let headers = routing.request_headers_for_tunnel(received)
     routing.append_forwarded_headers(mut headers, host)
-    let exchange = Exchange { framing, method: method.clone(), path, subdomain, client_ip, request_id: "", started_ns: turn.now_ns }
+    let summary = activity.Request { client_ip, subdomain, request_id: "", method: method.clone(), path }
+    let exchange = Exchange { framing, request: move summary, started_ns: turn.now_ns }
     let sent = lifecycle.Request { method: move method, path: move target, headers: move headers, body: move body, now_ns: turn.now_ns }
     match move engine.lifecycle.forward(lifecycle.BrowserId { serial }, tunnel, move sent) {
         .Sent { id, message } => {
             let request_id: str = id.clone()
-            exchange.request_id = request_id
-            log_request_forwarded(mut turn, exchange)
+            exchange.request.request_id = request_id
+            note(mut turn, .RequestForwarded { request: exchange.request.clone() })
             wait_for_answer(mut engine, serial, move exchange)
             send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
         }
-        .Refused { refusal } => complete(mut engine, mut turn, serial, move exchange, plain(refusal.status(), refusal.text()))
+        .Refused { refusal } => complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
         .Ignored => wait_for_answer(mut engine, serial, move exchange)
     }
 }
 
 priv fn wait_for_answer(mut engine: Engine, serial: u64, move exchange: Exchange) {
-    let .Some(connection) = engine.connections.remove(serial) else { return }
-    let Connection { state, due } = move connection
+    let .Some(state) = engine.connections.remove(serial) else { return }
     let waiting: State = match move state {
         .Http { http } => {
             http.stage = .Waiting { exchange: move exchange }
@@ -41,12 +37,11 @@ priv fn wait_for_answer(mut engine: Engine, serial: u64, move exchange: Exchange
         }
         other => other
     }
-    keep(mut engine, serial, Connection { state: move waiting, due })
+    keep(mut engine, serial, move waiting)
 }
 
 priv fn take_exchange(mut engine: Engine, serial: u64) -> Option<Exchange> {
-    let .Some(connection) = engine.connections.remove(serial) else { return .None }
-    let Connection { state, due } = move connection
+    let .Some(state) = engine.connections.remove(serial) else { return .None }
     let exchange: Option<Exchange> = .None
     let reading: State = match move state {
         .Http { http } => {
@@ -58,7 +53,7 @@ priv fn take_exchange(mut engine: Engine, serial: u64) -> Option<Exchange> {
         }
         other => other
     }
-    keep(mut engine, serial, Connection { state: move reading, due })
+    keep(mut engine, serial, move reading)
     exchange
 }
 
@@ -70,12 +65,12 @@ priv fn deliver(mut engine: Engine, mut turn: Turn, serial: u64, move response: 
 
 priv fn refuse(mut engine: Engine, mut turn: Turn, serial: u64, refusal: lifecycle.Refusal) {
     let .Some(exchange) = take_exchange(mut engine, serial) else { return }
-    complete(mut engine, mut turn, serial, move exchange, plain(refusal.status(), refusal.text()))
+    complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
 }
 
-priv fn answer_of(framing: Framing, move response: protocol.TunnelResponse) -> http1.server.Response {
+priv fn answer_of(framing: answers.Framing, move response: protocol.TunnelResponse) -> http1.server.Response {
     let protocol.TunnelResponse { id: _, status, headers, body, content_length } = move response
-    let .Some(cleaned) = routing.response_headers_for_browser(headers) else { return plain(502u16, "Bad gateway") }
+    let .Some(cleaned) = routing.response_headers_for_browser(headers) else { return answers.plain(502u16, "Bad gateway") }
     let outgoing = [http1.Header { name: header.name.clone(), value: header.value.clone() } for header in cleaned]
     if framing.reply is .HeadOnly && content_length is .Some(length) {
         outgoing.push(http1.Header { name: "content-length", value: "$length" })
@@ -87,6 +82,7 @@ priv fn answer_of(framing: Framing, move response: protocol.TunnelResponse) -> h
 
 priv fn complete(mut engine: Engine, mut turn: Turn, serial: u64, move exchange: Exchange, move response: http1.server.Response) {
     let status = respond(mut engine, mut turn, serial, exchange.framing, move response)
-    log_request_completed(mut turn, exchange, status)
+    let duration_ms = (turn.now_ns - std.num.min<u64>(turn.now_ns, exchange.started_ns)) / 1_000_000u64
+    note(mut turn, .RequestCompleted { request: exchange.request.clone(), status, duration_ms })
     turn.resume.push(serial)
 }

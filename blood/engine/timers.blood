@@ -2,16 +2,11 @@ namespace engine
 
 priv const HEAD_TIMEOUT_NS: u64 = 60_000_000_000u64
 priv const IDLE_TIMEOUT_NS: u64 = 60_000_000_000u64
-priv const PING_AFTER_NS: u64 = 30_000_000_000u64
-priv const SILENCE_LIMIT_NS: u64 = 120_000_000_000u64
-priv const CLOSE_WAIT_NS: u64 = 5_000_000_000u64
 
 priv fn due_of(state: State) -> u64 {
     match state {
         .Http { http } => http_due(http)
-        .Tunnel { link, .. } => link_due(link)
-        .Browser { link } => link_due(link)
-        .Closing { until_ns, .. } => until_ns
+        .Tunnel { socket, .. } | .Browser { socket } | .Closing { socket } => socket.due_ns()
     }
 }
 
@@ -24,47 +19,39 @@ priv fn http_due(http: Http) -> u64 {
     }
 }
 
-priv fn link_due(link: Link) -> u64 {
-    link.heard_ns.saturating_add(if link.pinged { SILENCE_LIMIT_NS } else { PING_AFTER_NS })
-}
-
-priv fn keep(mut engine: Engine, serial: u64, move connection: Connection) {
-    let _ = engine.deadlines.remove((connection.due, serial))
-    connection.due = due_of(connection.state)
-    let _ = engine.deadlines.insert((connection.due, serial))
-    engine.connections.insert(serial, move connection)
+priv fn keep(mut engine: Engine, serial: u64, move state: State) {
+    engine.alarms.set(serial, due_of(state))
+    engine.connections.insert(serial, move state)
 }
 
 priv fn expire_connections(mut engine: Engine, mut turn: Turn) {
-    while engine.deadlines.first_cloned() is .Some(first) {
-        if first.0 > turn.now_ns { break }
-        let _ = engine.deadlines.pop_first()
-        expire(mut engine, mut turn, first.1)
+    while engine.alarms.take_due(turn.now_ns) is .Some(serial) {
+        expire(mut engine, mut turn, serial)
     }
 }
 
 priv fn expire(mut engine: Engine, mut turn: Turn, serial: u64) {
-    let .Some(connection) = engine.connections.remove(serial) else { return }
-    let Connection { state, due } = move connection
-    let ping = false
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let tick: link.Tick = .Over
     let checked: State = match move state {
-        .Tunnel { link, tunnel } => {
-            ping = mark_pinged(mut link, turn.now_ns)
-            .Tunnel { link, tunnel }
+        .Tunnel { socket, tunnel } => {
+            tick = socket.beat(turn.now_ns)
+            .Tunnel { socket, tunnel }
         }
-        .Browser { link } => {
-            ping = mark_pinged(mut link, turn.now_ns)
-            .Browser { link }
+        .Browser { socket } => {
+            tick = socket.beat(turn.now_ns)
+            .Browser { socket }
         }
-        other => other
+        .Closing { socket } => {
+            tick = socket.beat(turn.now_ns)
+            .Closing { socket }
+        }
+        .Http { http } => .Http { http }
     }
-    if ping { send(mut turn, serial, ping_frame()) }
-    keep(mut engine, serial, Connection { state: move checked, due })
-    if !ping { finish(mut engine, mut turn, serial) }
-}
-
-priv fn mark_pinged(mut link: Link, now_ns: u64) -> bool {
-    if link.pinged || now_ns >= link.heard_ns.saturating_add(SILENCE_LIMIT_NS) { return false }
-    link.pinged = true
-    true
+    keep(mut engine, serial, move checked)
+    match move tick {
+        .Ping { bytes } => send(mut turn, serial, move bytes)
+        .Over => finish(mut engine, mut turn, serial)
+        .Quiet => {}
+    }
 }

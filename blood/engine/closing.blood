@@ -1,0 +1,20 @@
+namespace engine
+
+priv fn begin_close(mut engine: Engine, mut turn: Turn, serial: u64, status: websocket.CloseStatus) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    match move state {
+        .Tunnel { socket, tunnel } => {
+            send(mut turn, serial, socket.close(status, turn.now_ns))
+            keep(mut engine, serial, .Closing { socket })
+            note(mut turn, .TunnelDisconnected { client_ip: tunnel.client_ip.clone(), subdomain: tunnel.subdomain.clone() })
+            apply(mut engine, mut turn, .TunnelLeft { tunnel: lifecycle.TunnelId { serial } })
+        }
+        .Browser { socket } => {
+            send(mut turn, serial, socket.close(status, turn.now_ns))
+            keep(mut engine, serial, .Closing { socket })
+            apply(mut engine, mut turn, .BrowserLeft { browser: lifecycle.BrowserId { serial } })
+        }
+        .Http { http } => keep(mut engine, serial, .Http { http })
+        .Closing { socket } => keep(mut engine, serial, .Closing { socket })
+    }
+}

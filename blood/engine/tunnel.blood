@@ -7,7 +7,7 @@ priv fn on_tunnel_message(mut engine: Engine, mut turn: Turn, serial: u64, paylo
         .Accepted { message } => on_client_message(mut engine, mut turn, serial, move message)
         .Ignored => {}
         .Invalid => {
-            log_invalid_message(mut turn, client_ip_of(engine, serial))
+            note(mut turn, .InvalidMessage { client_ip: client_ip_of(engine, serial) })
             send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(.InvalidMessage))
         }
     }
@@ -23,9 +23,9 @@ priv fn on_client_message(mut engine: Engine, mut turn: Turn, serial: u64, move 
         }
         .AuthCheck { token } => {
             if authenticate(mut engine, mut turn, serial, token) {
-                log_auth_check(mut turn, client_ip_of(engine, serial))
+                note(mut turn, .AuthCheckSucceeded { client_ip: client_ip_of(engine, serial) })
                 send_to_tunnel(mut engine, mut turn, serial, .AuthOk)
-                begin_close(mut engine, mut turn, serial, .Status { code: CLOSE_NORMAL, reason: "" })
+                begin_close(mut engine, mut turn, serial, .Status { code: link.CLOSE_NORMAL, reason: "" })
             }
         }
         .Response { response } => on_response(mut engine, mut turn, serial, move response)
@@ -37,8 +37,8 @@ priv fn on_client_message(mut engine: Engine, mut turn: Turn, serial: u64, move 
 }
 
 priv fn client_ip_of(engine: Engine, serial: u64) -> str {
-    let .Some(connection) = engine.connections.get_view(serial) else { return "unknown" }
-    match connection.state {
+    let .Some(state) = engine.connections.get_view(serial) else { return "unknown" }
+    match state {
         .Tunnel { tunnel, .. } => tunnel.client_ip.clone()
         .Http { .. } | .Browser { .. } | .Closing { .. } => "unknown"
     }
@@ -47,12 +47,12 @@ priv fn client_ip_of(engine: Engine, serial: u64) -> str {
 priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str) -> bool {
     let client_ip = client_ip_of(engine, serial)
     if !engine.failures.allow(client_ip, turn.now_ns) {
-        log_auth_rate_limited(mut turn, client_ip)
+        note(mut turn, .AuthRateLimited { client_ip: client_ip.clone() })
         refuse_tunnel(mut engine, mut turn, serial, .RateLimited)
         return false
     }
     if !std.crypto.ct_eq(token, engine.settings.token) {
-        log_auth_failed(mut turn, client_ip)
+        note(mut turn, .AuthFailed { client_ip: client_ip.clone() })
         refuse_tunnel(mut engine, mut turn, serial, .AuthFailed)
         return false
     }
@@ -62,68 +62,11 @@ priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str
 
 priv fn refuse_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, move error: protocol.TunnelError) {
     send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(error))
-    begin_close(mut engine, mut turn, serial, .Status { code: CLOSE_NORMAL, reason: "" })
-}
-
-priv fn register(mut engine: Engine, mut turn: Turn, serial: u64, move requested: Option<str>, move auth: Option<protocol.Credentials>) {
-    let unnamed = match requested {
-        .Some(text) => text.trim().is_empty()
-        .None => true
-    }
-    let generated = if unnamed && !has_name(engine, serial) {
-        std.mem.replace(mut engine.spare, .None)
-    } else {
-        protocol.parse_requested_name(UNREAD_NAME)
-    }
-    let .Some(name) = move generated else {
-        send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(.RegisterFailed { reason: "Unable to register tunnel" }))
-        return
-    }
-    let registration = lifecycle.Registration { requested: move requested, auth: move auth, generated: move name }
-    match move engine.lifecycle.register(lifecycle.TunnelId { serial }, move registration) {
-        .Accepted { subdomain, url } => {
-            name_tunnel(mut engine, mut turn, serial, subdomain, url)
-            send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.Registered { subdomain, url })
-        }
-        .Refused { error } => send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(error))
-    }
-}
-
-priv fn name_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, subdomain: str, url: str) {
-    let .Some(connection) = engine.connections.remove(serial) else { return }
-    let Connection { state, due } = move connection
-    let named: State = match move state {
-        .Tunnel { link, tunnel } => {
-            tunnel.subdomain = .Some(subdomain.clone())
-            log_registered(mut turn, tunnel.client_ip, subdomain, url)
-            .Tunnel { link, tunnel }
-        }
-        other => other
-    }
-    keep(mut engine, serial, Connection { state: move named, due })
-}
-
-priv fn on_response(mut engine: Engine, mut turn: Turn, serial: u64, move response: protocol.TunnelResponse) {
-    match move engine.lifecycle.respond(lifecycle.TunnelId { serial }, move response) {
-        .Delivered { browser, response: answer } => deliver(mut engine, mut turn, browser.serial, move answer)
-        .NotRegistered => {
-            log_unregistered_response(mut turn, client_ip_of(engine, serial))
-            refuse_tunnel(mut engine, mut turn, serial, .NotRegistered)
-        }
-        .Ignored => {}
-    }
-}
-
-priv fn has_name(engine: Engine, serial: u64) -> bool {
-    let .Some(connection) = engine.connections.get_view(serial) else { return false }
-    match connection.state {
-        .Tunnel { tunnel, .. } => tunnel.subdomain.is_some()
-        .Http { .. } | .Browser { .. } | .Closing { .. } => false
-    }
+    begin_close(mut engine, mut turn, serial, .Status { code: link.CLOSE_NORMAL, reason: "" })
 }
 
 priv fn send_to_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, move message: protocol.ServerMessage) {
-    let .Some(connection) = engine.connections.get_view(serial) else { return }
-    if !(connection.state is .Tunnel { .. }) { return }
+    let .Some(state) = engine.connections.get_view(serial) else { return }
+    if !(state is .Tunnel { .. }) { return }
     send(mut turn, serial, websocket.encode_server_text(protocol.encode_server_message(message)))
 }

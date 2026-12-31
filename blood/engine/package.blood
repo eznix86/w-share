@@ -10,5 +10,10 @@ Package {
         Dep { name: "http1", caps: [] }
         Dep { name: "http1.server", caps: [] }
         Dep { name: "websocket", caps: [] }
+        Dep { name: "activity", caps: [] }
+        Dep { name: "answers", caps: [] }
+        Dep { name: "names", caps: [.Random] }
+        Dep { name: "alarms", caps: [] }
+        Dep { name: "link", caps: [] }
     ]
 }

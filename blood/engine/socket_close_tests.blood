@@ -1,0 +1,64 @@
+namespace engine
+
+test "a close of the tunnel reaches the browser with its code and reason" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+
+    let outputs = close_from_tunnel(mut d, id, .Some(4001i64), .Some("done"))
+
+    assert close_code_to(outputs, 2u64) == .Some(4001u16)
+    assert sent_to(outputs, 2u64).ends_with("done")
+}
+
+test "a close of the tunnel with code 1010 is not sent as 1010" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+
+    let outputs = close_from_tunnel(mut d, id, .Some(1010i64), .None)
+
+    assert close_code_to(outputs, 2u64) == .Some(1011u16)
+}
+
+test "a close of the browser is answered with its code and told to the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = close_frame_from_peer(4000u16)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(4000u16)
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64) == "{\"type\":\"ws-proxy-close\",\"id\":\"r1\"}\n"
+}
+
+test "an unmasked frame closes with 1002 and tells the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame: Vec<u8> = [0x81u8, 0x00u8]
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(1002u16)
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}
+
+test "a tunnel that leaves closes its browser sockets with 1011" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+
+    let outputs = leaves(mut d, 1u64)
+
+    assert close_code_to(outputs, 2u64) == .Some(1011u16)
+    assert sent_to(outputs, 2u64).ends_with("Tunnel disconnected")
+}
+
+test "data for a socket that closed reaches nobody" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let _ = close_from_tunnel(mut d, id, .None, .None)
+    let data = std.bytes.of_str("late")
+
+    let outputs = from_tunnel(mut d, id, .Text, data.view_of())
+
+    assert outputs.len() == 0u64
+}

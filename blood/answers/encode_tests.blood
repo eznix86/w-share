@@ -1,0 +1,48 @@
+namespace answers
+
+priv fn sent(move response: http1.server.Response, reply: http1.server.Reply) -> str {
+    let (_, bytes) = encoded(move response, Framing { reply, persistence: .KeepAlive })
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "the 404 page is HTML, not cached, and as long as it says" {
+    let response = not_found()
+
+    let written = sent(move response, .Full)
+
+    let head = "HTTP/1.1 404 \r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\nContent-Length: ${NOT_FOUND_PAGE.len()}\r\n\r\n"
+    assert written == "$head$NOT_FOUND_PAGE"
+}
+
+test "the challenge asks for Basic credentials" {
+    let response = challenge()
+
+    let written = sent(move response, .Full)
+
+    assert written == "HTTP/1.1 401 \r\ncontent-type: text/plain; charset=utf-8\r\nwww-authenticate: Basic realm=\"w-share\"\r\nContent-Length: 12\r\n\r\nUnauthorized"
+}
+
+test "the server status names the tunnel path and the domain" {
+    let response = server_status("share.test")
+
+    let written = sent(move response, .Full)
+
+    assert written.ends_with("\r\n\r\n{\"ok\":true,\"message\":\"w-share server is running\",\"websocket\":\"/ws\",\"domain\":\"share.test\"}")
+}
+
+test "an answer to HEAD declares the length of the body it leaves out" {
+    let response = plain(200u16, "hello")
+
+    let written = sent(move response, .HeadOnly)
+
+    assert written == "HTTP/1.1 200 \r\ncontent-type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\n"
+}
+
+test "a response that cannot be written becomes 502" {
+    let response = plain(100u16, "hello")
+
+    let (status, bytes) = encoded(move response, Framing { reply: .Full, persistence: .KeepAlive })
+
+    assert status == 502u16
+    assert std.text.from_utf8_lossy(bytes.view_of()).ends_with("\r\n\r\nBad gateway")
+}

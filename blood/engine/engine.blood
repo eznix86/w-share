@@ -23,12 +23,12 @@ pub struct Engine {
     priv lifecycle: lifecycle.Lifecycle,
     priv upgrades: access.RateLimiter,
     priv failures: access.RateLimiter,
-    priv connections: std.SecureMap<u64, Connection>,
-    priv deadlines: std.BTreeSet<(u64, u64)>,
+    priv connections: std.SecureMap<u64, State>,
+    priv alarms: alarms.Alarms,
     priv spare: Option<protocol.RequestedName>,
 }
 
-pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
+pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random, names.Names } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
     let key = secret_key()
     let domain: str = settings.domain.clone()
     Engine {
@@ -37,21 +37,21 @@ pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random } re
         upgrades: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_UPGRADE_RATE_LIMIT_MAX, protocol.WS_UPGRADE_RATE_LIMIT_WINDOW_NS),
         failures: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_AUTH_FAILURE_LIMIT_MAX, protocol.WS_AUTH_FAILURE_LIMIT_WINDOW_NS),
         connections: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)),
-        deadlines: std.BTreeSet.new(),
-        spare: fresh_name(),
+        alarms: alarms.Alarms.new(),
+        spare: names.Names.fresh(),
     }
 }
 
 pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Option<u32>, now_ns: u64) {
     if engine.connections.contains(connection.serial) { return }
-    keep(mut engine, connection.serial, Connection { state: .Http { http: new_http(peer, now_ns) }, due: std.u64.MAX })
+    keep(mut engine, connection.serial, .Http { http: new_http(peer, now_ns) })
 }
 
-pub fn Engine.received(mut engine: Engine, connection: ConnectionId, bytes: [u8], now_ns: u64) -> Vec<Output> needs { std.sys.Random } {
+pub fn Engine.received(mut engine: Engine, connection: ConnectionId, bytes: [u8], now_ns: u64) -> Vec<Output> needs { names.Names } {
     let turn = new_turn(now_ns)
     accept_bytes(mut engine, mut turn, connection.serial, bytes)
     let outputs = settle(mut engine, move turn)
-    if engine.spare is .None { engine.spare = fresh_name() }
+    if engine.spare is .None { engine.spare = names.Names.fresh() }
     outputs
 }
 

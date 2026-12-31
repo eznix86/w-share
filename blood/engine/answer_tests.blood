@@ -1,0 +1,72 @@
+namespace engine
+
+test "two cookies of one answer reach the browser as two header lines" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let cookies: Vec<protocol.Header> = [protocol.Header { name: "set-cookie", value: "a=1" }, protocol.Header { name: "set-cookie", value: "b=2" }]
+
+    let outputs = say(mut d, 1u64, response_to(id, 200u16, move cookies, ""))
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\nset-cookie: a=1\r\nset-cookie: b=2\r\nContent-Length: 0\r\n\r\n"
+}
+
+test "the 251st waiting request of one tunnel is busy" {
+    let d = with_tunnel("alpha")
+    for index in 0u64..250u64 {
+        let _ = visiting(mut d, 2u64 + index, visit("/"))
+    }
+    connect(mut d, 1_000u64)
+
+    let outputs = feed(mut d, 1_000u64, visit("/"))
+
+    assert sent_to(outputs, 1_000u64).starts_with("HTTP/1.1 503 \r\n")
+    assert sent_to(outputs, 1_000u64).ends_with("Server is busy")
+    assert d.engine.lifecycle.pending_count() == 250u64
+}
+
+test "HEAD on the root domain sends the length of the body it leaves out" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, "HEAD /health HTTP/1.1\r\nHost: share.test\r\n\r\n")
+
+    assert sent_to(outputs, 1u64) == "HTTP/1.1 200 \r\ncontent-type: application/json;charset=utf-8\r\nContent-Length: 89\r\n\r\n"
+}
+
+test "HEAD without a content length from the tunnel declares none" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, "HEAD / HTTP/1.1\r\nHost: alpha.share.test\r\n\r\n")
+
+    let outputs = reply(mut d, id, "ignored")
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\n\r\n"
+}
+
+test "a control character in a response header gives 502" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-split", value: "1\r\nx-injected: 1" }]
+
+    let outputs = say(mut d, 1u64, response_to(id, 200u16, move headers, "hello"))
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 502 \r\ncontent-type: text/plain; charset=utf-8\r\nContent-Length: 11\r\n\r\nBad gateway"
+}
+
+test "a header name with a space gives 502" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "bad name", value: "1" }]
+
+    let outputs = say(mut d, 1u64, response_to(id, 200u16, move headers, "hello"))
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 502 \r\n")
+}
+
+test "an informational status from the tunnel gives 502" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    let outputs = say(mut d, 1u64, response_to(id, 100u16, [], "hello"))
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 502 \r\n")
+}

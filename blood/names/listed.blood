@@ -1,0 +1,20 @@
+namespace names
+
+pub layer Names.Listed(move listed: Vec<str>): Names {
+    let left: std.sync.Shared<std.sync.Mutex<std.VecDeque<str>>> = queued(move listed)
+
+    fn fresh() -> Option<protocol.RequestedName> {
+        std.sync.Shared.with_mutex<std.VecDeque<str>, Option<protocol.RequestedName>>(left, |mut waiting: std.VecDeque<str>| -> Option<protocol.RequestedName> {
+            let .Some(name) = waiting.pop_front() else { return .None }
+            protocol.parse_requested_name(name)
+        })
+    }
+}
+
+priv fn queued(move listed: Vec<str>) -> std.sync.Shared<std.sync.Mutex<std.VecDeque<str>>> {
+    let waiting = std.VecDeque.new<str>()
+    for name in move listed {
+        waiting.push_back(move name)
+    }
+    std.sync.Shared.new_mutex<std.VecDeque<str>>(move waiting)
+}

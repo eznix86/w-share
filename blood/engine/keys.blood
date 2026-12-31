@@ -1,0 +1,13 @@
+namespace engine
+
+priv fn secret_key() -> [u8; 16] needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(16u64)? } catch {
+        std.os.Errno { .. } => []
+    }
+    assert bytes.len() == 16u64
+    let key: [u8; 16] = [0u8; 16]
+    for index in 0u64..16u64 {
+        key[index] = bytes[index]
+    }
+    key
+}

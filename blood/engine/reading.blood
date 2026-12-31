@@ -1,0 +1,38 @@
+namespace engine
+
+priv fn switch_to(mut engine: Engine, serial: u64, move next: State) {
+    if engine.connections.remove(serial).is_none() { return }
+    keep(mut engine, serial, move next)
+}
+
+priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8]) {
+    if bytes.len() == 0u64 { return }
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let events: Vec<websocket.Event> = []
+    let reading = false
+    let fed: State = match move state {
+        .Http { http } => {
+            http.progress_ns = turn.now_ns
+            http.reader.push(bytes)
+            reading = true
+            .Http { http }
+        }
+        .Tunnel { socket, tunnel } => {
+            events = socket.read(bytes, turn.now_ns)
+            .Tunnel { socket, tunnel }
+        }
+        .Browser { socket } => {
+            events = socket.read(bytes, turn.now_ns)
+            .Browser { socket }
+        }
+        .Closing { socket } => {
+            events = socket.read(bytes, turn.now_ns)
+            .Closing { socket }
+        }
+    }
+    keep(mut engine, serial, move fed)
+    if reading { advance(mut engine, mut turn, serial) }
+    for event in move events {
+        on_frame(mut engine, mut turn, serial, move event)
+    }
+}

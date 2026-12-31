@@ -1,0 +1,109 @@
+namespace alarms
+
+test "an alarm is taken at its time and not before" {
+    let alarms = Alarms.new()
+    alarms.set(7u64, 100u64)
+
+    let early = alarms.take_due(99u64)
+    let due = alarms.take_due(100u64)
+
+    assert early == .None
+    assert due == .Some(7u64)
+}
+
+test "a taken alarm is not taken again" {
+    let alarms = Alarms.new()
+    alarms.set(7u64, 100u64)
+    let _ = alarms.take_due(100u64)
+
+    let again = alarms.take_due(100u64)
+
+    assert again == .None
+    assert alarms.len() == 0u64
+}
+
+test "a new time replaces the old time" {
+    let alarms = Alarms.new()
+    alarms.set(7u64, 100u64)
+    alarms.set(7u64, 300u64)
+
+    let old = alarms.take_due(100u64)
+    let new = alarms.take_due(300u64)
+
+    assert old == .None
+    assert new == .Some(7u64)
+    assert alarms.len() == 0u64
+}
+
+test "a cleared alarm is never due" {
+    let alarms = Alarms.new()
+    alarms.set(7u64, 100u64)
+    alarms.clear(7u64)
+
+    let due = alarms.take_due(std.u64.MAX)
+
+    assert due == .None
+    assert alarms.len() == 0u64
+}
+
+test "due alarms come by time and then by id" {
+    let alarms = Alarms.new()
+    alarms.set(3u64, 200u64)
+    alarms.set(9u64, 100u64)
+    alarms.set(2u64, 200u64)
+
+    let first = alarms.take_due(200u64)
+    let second = alarms.take_due(200u64)
+    let third = alarms.take_due(200u64)
+
+    assert first == .Some(9u64)
+    assert second == .Some(2u64)
+    assert third == .Some(3u64)
+}
+
+test "the next due time is the earliest one" {
+    let alarms = Alarms.new()
+    let empty = alarms.next_due()
+    alarms.set(1u64, 500u64)
+    alarms.set(2u64, 400u64)
+
+    let next = alarms.next_due()
+
+    assert empty == .None
+    assert next == .Some(400u64)
+}
+
+test "random sets, clears and takes agree with a plain list" (seed: u64, mut t: std.Tape) {
+    let alarms = Alarms.new()
+    let times: Vec<Option<u64>> = [.None, .None, .None, .None]
+    for _ in 0u64..200u64 {
+        let id = t.pick(4u64)
+        let choice = t.pick(3u64)
+        if choice == 0u64 {
+            let at_ns = t.pick(50u64)
+            alarms.set(id, at_ns)
+            times[id] = .Some(at_ns)
+        } else if choice == 1u64 {
+            alarms.clear(id)
+            times[id] = .None
+        } else {
+            let now_ns = t.pick(50u64)
+
+            let taken = alarms.take_due(now_ns)
+
+            if taken is .Some(gone) {
+                assert times[gone] is .Some(at_ns) && at_ns <= now_ns
+                times[gone] = .None
+            } else {
+                for time in times {
+                    if time is .Some(at_ns) { assert at_ns > now_ns }
+                }
+            }
+        }
+        let set: u64 = 0
+        for time in times {
+            if time.is_some() { set += 1u64 }
+        }
+        assert alarms.len() == set
+    }
+}

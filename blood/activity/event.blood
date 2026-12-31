@@ -1,0 +1,28 @@
+namespace activity
+
+pub struct Request {
+    pub client_ip: str,
+    pub subdomain: str,
+    pub request_id: str,
+    pub method: str,
+    pub path: str,
+}
+
+pub enum Event {
+    UpgradeRateLimited { client_ip: str },
+    UpgradeAccepted { client_ip: str },
+    UpgradeFailed { client_ip: str },
+    InvalidMessage { client_ip: str },
+    AuthRateLimited { client_ip: str },
+    AuthFailed { client_ip: str },
+    AuthCheckSucceeded { client_ip: str },
+    UnregisteredResponse { client_ip: str },
+    OriginRejected { client_ip: str, origin: str },
+    RootNotFound { client_ip: str, path: str },
+    SubdomainNotFound { client_ip: str, subdomain: str, path: str },
+    TunnelRegistered { client_ip: str, subdomain: str, url: str },
+    TunnelDisconnected { client_ip: str, subdomain: Option<str> },
+    ProxyUpgraded { client_ip: str, subdomain: str, request_id: str, path: str },
+    RequestForwarded { request: Request },
+    RequestCompleted { request: Request, status: u16, duration_ms: u64 },
+}

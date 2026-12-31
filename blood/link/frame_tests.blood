@@ -1,0 +1,81 @@
+namespace link
+
+test "a close is answered with its code" {
+    let socket = opened()
+    let frame = client_frame(0x8u8, close_payload(4000u16).view_of())
+
+    let step = step_of(mut socket, frame.view_of())
+
+    let echo: Vec<u8> = [0x88u8, 2u8, 0x0fu8, 0xa0u8]
+    assert step is .Answered { .. }
+    assert sent(step) == echo
+}
+
+test "a close 1010 is answered with 1000" {
+    let socket = opened()
+    let frame = client_frame(0x8u8, close_payload(1010u16).view_of())
+
+    let step = step_of(mut socket, frame.view_of())
+
+    let normal: Vec<u8> = [0x88u8, 2u8, 0x03u8, 0xe8u8]
+    assert sent(step) == normal
+}
+
+test "a frame without a mask fails the link with 1002" {
+    let socket = opened()
+    let frame: Vec<u8> = [0x81u8, 0x00u8]
+
+    let step = step_of(mut socket, frame.view_of())
+
+    assert step is .Failed { status: .Status { code: 1002u16, .. } }
+}
+
+test "text and binary messages keep their bytes" {
+    let socket = opened()
+    let text = client_frame(0x1u8, std.bytes.of_str("hi").view_of())
+    let raw: Vec<u8> = [0u8, 255u8]
+    let binary = client_frame(0x2u8, raw.view_of())
+
+    let first = step_of(mut socket, text.view_of())
+    let second = step_of(mut socket, binary.view_of())
+
+    let hi: Vec<u8> = ['h', 'i']
+    let got_text = if first is .Text { data } { data.clone() } else { [] }
+    let got_binary = if second is .Binary { data } { data.clone() } else { [] }
+    assert got_text == hi
+    assert got_binary == raw
+}
+
+test "a closing link waits 5 seconds for the close of the peer" {
+    let socket = opened()
+    let _ = socket.close(.NoStatus, 10u64 * SECOND_NS)
+
+    let early = socket.beat(15u64 * SECOND_NS - 1u64)
+    let late = socket.beat(15u64 * SECOND_NS)
+
+    assert early is .Quiet
+    assert over(late)
+}
+
+test "bytes do not extend the close wait" {
+    let socket = opened()
+    let _ = socket.close(.NoStatus, 0u64)
+    let ping = client_frame(0x9u8, [])
+
+    let _ = socket.read(ping.view_of(), 4u64 * SECOND_NS)
+
+    assert socket.due_ns() == 5u64 * SECOND_NS
+}
+
+test "a closing link takes only the close of the peer" {
+    let socket = opened()
+    let _ = socket.close(.NoStatus, 0u64)
+    let ping = client_frame(0x9u8, [])
+    let close = client_frame(0x8u8, close_payload(1000u16).view_of())
+
+    let first = step_of(mut socket, ping.view_of())
+    let second = step_of(mut socket, close.view_of())
+
+    assert first is .Idle
+    assert second is .Over
+}

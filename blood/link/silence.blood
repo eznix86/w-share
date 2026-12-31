@@ -1,0 +1,30 @@
+namespace link
+
+pub enum Tick {
+    Quiet,
+    Ping { bytes: Vec<u8> },
+    Over,
+}
+
+pub fn Link.beat(mut socket: Link, now_ns: u64) -> Tick {
+    match socket.phase {
+        .Closing { until_ns } => if now_ns >= until_ns { .Over } else { .Quiet }
+        .Open { silence } => {
+            let kept = silence
+            let beat = kept.beat(now_ns)
+            socket.phase = .Open { silence: kept }
+            match beat {
+                .Quiet => .Quiet
+                .PingDue => .Ping { bytes: ping_frame() }
+                .Gone => .Over
+            }
+        }
+    }
+}
+
+pub fn Link.due_ns(socket: Link) -> u64 {
+    match socket.phase {
+        .Open { silence } => silence.due_ns()
+        .Closing { until_ns } => until_ns
+    }
+}

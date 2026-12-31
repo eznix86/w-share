@@ -1,0 +1,68 @@
+namespace engine
+
+test "a requested name is registered with its public URL" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = register_as(mut d, 1u64, "Alpha")
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"registered\",\"subdomain\":\"alpha\",\"url\":\"https://alpha.share.test\"}\n"
+    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"tunnel_registered\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"url\":\"https://alpha.share.test\"}\n"
+}
+
+test "without a name the tunnel gets the name that Names gave" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = say(mut d, 1u64, .Register { token: SECRET.clone(), auth: .None, name: .None })
+
+    assert messages_to(outputs, 1u64).contains("\"subdomain\":\"name-1\"")
+}
+
+test "two tunnels without a name get different names" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    open_tunnel(mut d, 2u64)
+
+    let first = say(mut d, 1u64, .Register { token: SECRET.clone(), auth: .None, name: .None })
+    let second = say(mut d, 2u64, .Register { token: SECRET.clone(), auth: .None, name: .None })
+
+    assert messages_to(first, 1u64).contains("\"type\":\"registered\"")
+    assert messages_to(second, 2u64).contains("\"type\":\"registered\"")
+    assert messages_to(first, 1u64) != messages_to(second, 2u64)
+}
+
+test "a second registration on one tunnel in one read is already registered" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let frame = text_frame(protocol.encode_client_message(.Register { token: SECRET.clone(), auth: .None, name: .None }))
+    let twice = frame.clone()
+    for index in 0u64..frame.len() {
+        twice.push(frame[index])
+    }
+
+    let outputs = feed_bytes(mut d, 1u64, twice.view_of())
+
+    assert messages_to(outputs, 1u64).contains("\"code\":\"ALREADY_REGISTERED\",\"message\":\"Client already registered\"")
+}
+
+test "a name in use is refused" {
+    let d = with_tunnel("alpha")
+    open_tunnel(mut d, 2u64)
+
+    let outputs = register_as(mut d, 2u64, "alpha")
+
+    assert messages_to(outputs, 2u64) == "{\"type\":\"error\",\"code\":\"REGISTER_FAILED\",\"message\":\"Requested name is already in use\"}\n"
+}
+
+test "without a fresh name a second registration without a name is refused" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    open_tunnel(mut d, 2u64)
+    let frame = text_frame(protocol.encode_client_message(.Register { token: SECRET.clone(), auth: .None, name: .None }))
+    let _ = provide { names.Names.Listed([]) } { d.engine.received(ConnectionId { serial: 1u64 }, frame.view_of(), d.now_ns) }
+
+    let outputs = provide { names.Names.Listed([]) } { d.engine.received(ConnectionId { serial: 2u64 }, frame.view_of(), d.now_ns) }
+
+    assert messages_to(outputs, 2u64) == "{\"type\":\"error\",\"code\":\"REGISTER_FAILED\",\"message\":\"Unable to register tunnel\"}\n"
+}

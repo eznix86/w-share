@@ -6,5 +6,6 @@ Package {
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }
         Dep { name: "engine", caps: [.Random] }
+        Dep { name: "names", caps: [.Random] }
     ]
 }

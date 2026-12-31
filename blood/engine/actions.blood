@@ -2,10 +2,6 @@ namespace engine
 
 priv fn apply(mut engine: Engine, mut turn: Turn, move event: lifecycle.Event) {
     let actions = engine.lifecycle.apply(move event)
-    perform_all(mut engine, mut turn, move actions)
-}
-
-priv fn perform_all(mut engine: Engine, mut turn: Turn, move actions: Vec<lifecycle.Action>) {
     for action in move actions {
         perform(mut engine, mut turn, move action)
     }
@@ -21,8 +17,8 @@ priv fn perform(mut engine: Engine, mut turn: Turn, move action: lifecycle.Actio
 }
 
 priv fn send_to_browser(engine: Engine, mut turn: Turn, serial: u64, kind: protocol.PayloadKind, data: [u8]) {
-    let .Some(connection) = engine.connections.get_view(serial) else { return }
-    if !(connection.state is .Browser { .. }) { return }
+    let .Some(state) = engine.connections.get_view(serial) else { return }
+    if !(state is .Browser { .. }) { return }
     let frame = match kind {
         .Text => websocket.encode_server_text(std.text.from_utf8_lossy(data))
         .Binary => websocket.encode_server_binary(data)

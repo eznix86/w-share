@@ -1,0 +1,17 @@
+namespace names
+
+pub service Names {
+    fn fresh() -> Option<protocol.RequestedName>;
+}
+
+priv const NAME_BYTES: u64 = 16u64
+
+pub layer Names.Random: Names needs { std.sys.Random } {
+    fn fresh() -> Option<protocol.RequestedName> {
+        let bytes = try { std.sys.Random.bytes(NAME_BYTES)? } catch {
+            std.os.Errno { .. } => []
+        }
+        if bytes.len() != NAME_BYTES { return .None }
+        protocol.parse_requested_name(std.enc.hex_str(bytes.view_of()))
+    }
+}

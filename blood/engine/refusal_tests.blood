@@ -1,0 +1,59 @@
+namespace engine
+
+test "Expect 100-continue is answered before the body arrives" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n")
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 100 \r\n\r\n"
+}
+
+test "a body over the limit is refused with 413 and finished" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 10485761\r\n\r\n")
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 413 \r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: 17\r\n\r\nPayload too large"
+    assert finished(outputs, 2u64)
+}
+
+test "a malformed request is answered with its status and finished" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, "GET / HTTP/1.1\r\n\r\n")
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 400 \r\n")
+    assert finished(outputs, 1u64)
+}
+
+test "a protected tunnel challenges a request without the password" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, visit("/"))
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 401 \r\ncontent-type: text/plain; charset=utf-8\r\nwww-authenticate: Basic realm=\"w-share\"\r\nContent-Length: 12\r\n\r\nUnauthorized"
+    assert messages_to(outputs, 1u64) == ""
+}
+
+test "a protected tunnel lets the right password through" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, get("alpha.share.test", "/", "Authorization: Basic YWRhOnMzY3JldA==\r\n"))
+
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+}
+
+test "a protected tunnel challenges an upgrade without the password" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, upgrade("alpha.share.test", "/live"))
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 401 \r\n")
+    assert finished(outputs, 2u64)
+}

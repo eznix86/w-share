@@ -7,16 +7,16 @@ priv fn finish(mut engine: Engine, mut turn: Turn, serial: u64) {
 }
 
 priv fn retire(mut engine: Engine, mut turn: Turn, serial: u64) {
-    let .Some(connection) = engine.connections.remove(serial) else { return }
-    let _ = engine.deadlines.remove((connection.due, serial))
-    leave(mut engine, mut turn, serial, connection.state)
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    engine.alarms.clear(serial)
+    leave(mut engine, mut turn, serial, state)
 }
 
 priv fn leave(mut engine: Engine, mut turn: Turn, serial: u64, state: State) {
     match state {
         .Http { .. } | .Browser { .. } => apply(mut engine, mut turn, .BrowserLeft { browser: lifecycle.BrowserId { serial } })
         .Tunnel { tunnel, .. } => {
-            log_tunnel_disconnected(mut turn, tunnel)
+            note(mut turn, .TunnelDisconnected { client_ip: tunnel.client_ip.clone(), subdomain: tunnel.subdomain.clone() })
             apply(mut engine, mut turn, .TunnelLeft { tunnel: lifecycle.TunnelId { serial } })
         }
         .Closing { .. } => {}
