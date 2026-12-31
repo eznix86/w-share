@@ -50,3 +50,18 @@ test "a decoder that waits for a chunk line can be given another inbox without t
 
     assert progress is .Done { body } && body == std.bytes.of_str("z")
 }
+
+test "chunk extensions share one limit over the whole body" {
+    let chunk = "1;eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\r\na\r\n"
+    let two = holding("$chunk${chunk}0\r\n\r\n")
+    let three = holding("$chunk$chunk${chunk}0\r\n\r\n")
+
+    let within = BodyDecoder.chunked(small(), .Crlf).decode(mut two)?
+    let beyond: Option<BodyError> = match try BodyDecoder.chunked(small(), .Crlf).decode(mut three) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+
+    assert within is .Done { body } && body == std.bytes.of_str("aa")
+    assert beyond == .Some(BodyError.BadChunk)
+}

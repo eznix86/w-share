@@ -47,8 +47,8 @@ priv fn send_to_browser(engine: Engine, mut turn: Turn, serial: u64, kind: proto
     let .Some(connection) = engine.connections.get_view(serial) else { return }
     if !(connection.state is .Browser { .. }) { return }
     let frame = match kind {
-        .Text => websocket.encode_text(std.text.from_utf8_lossy(data))
-        .Binary => websocket.encode_binary(data)
+        .Text => websocket.encode_server_text(std.text.from_utf8_lossy(data))
+        .Binary => websocket.encode_server_binary(data)
     }
     send(mut turn, serial, move frame)
 }

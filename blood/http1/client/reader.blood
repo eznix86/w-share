@@ -114,6 +114,7 @@ priv fn ResponseReader.read_head(mut r: ResponseReader, spent: u64) -> ReadStep 
 priv fn ResponseReader.begin_body(mut r: ResponseReader, move response: Received) -> ReadStep fails { ResponseError } {
     let delimited = delimit(r.asked, mut response, r.limits)?
     if response.status == 101 {
+        if response.version is .Http10 { fail ResponseError.UnexpectedUpgrade }
         match r.asked {
             .Upgrade { accept, protocols } => check_switch(response.headers, accept, protocols)?,
             .Head | .Other => fail ResponseError.UnexpectedUpgrade,

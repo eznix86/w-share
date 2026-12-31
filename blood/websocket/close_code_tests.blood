@@ -3,7 +3,7 @@ namespace websocket
 priv fn sendable(codes: [u16], sender: Role) -> u64 {
     let count: u64 = 0
     for code in codes {
-        if parse_close_code(code, sender) is .Some(_) { count += 1 }
+        if may_send(code, sender) { count += 1 }
     }
     count
 }
@@ -29,9 +29,9 @@ test "local, reserved and unassigned codes are sent by nobody" {
 }
 
 test "only a client sends code 1010" {
-    let by_server = parse_close_code(1010, .Server)
-    let by_client = parse_close_code(1010, .Client)
+    let by_server = may_send(1010, .Server)
+    let by_client = may_send(1010, .Client)
 
-    assert by_server == .None
-    assert by_client == .Some(1010)
+    assert !by_server
+    assert by_client
 }

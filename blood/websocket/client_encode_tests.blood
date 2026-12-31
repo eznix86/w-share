@@ -45,7 +45,7 @@ test "a client reads server binary frames of every length form" {
 
     for size in sizes() {
         let c = Connection.new_client(Limits { max_frame_bytes: 65_536, max_message_bytes: 65_536 })
-        for event in move c.receive(encode_binary(patterned(size))) { got.push(move event) }
+        for event in move c.receive(encode_server_binary(patterned(size))) { got.push(move event) }
         sent.push(.Binary(patterned(size)))
     }
 
@@ -65,7 +65,7 @@ test "a client frame cut at any position arrives once and whole" {
 }
 
 test "a server frame cut at any position arrives once and whole" {
-    let frame = encode_binary(patterned(130))
+    let frame = encode_server_binary(patterned(130))
     let whole: u64 = 0
 
     for cut in 0..=frame.len() {
@@ -91,7 +91,7 @@ test "a server reads a client ping and close" {
 
 test "a client reads a server pong and close" {
     let c = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 200 })
-    let input = stream([encode_pong(b"hi")?, encode_close(.NoStatus)?])
+    let input = stream([encode_server_pong(b"hi")?, encode_server_close(.NoStatus)?])
 
     let events = c.receive(input)
 
@@ -148,7 +148,7 @@ test "random client and server frames arrive in any pieces" (seed: u64, mut t: s
         let payload = t.bytes(140)
         let mask: [u8; 4] = [t.pick(256).to_u8(), t.pick(256).to_u8(), t.pick(256).to_u8(), t.pick(256).to_u8()]
         let upward = encode_client_binary(payload, mask)
-        let downward = encode_binary(payload)
+        let downward = encode_server_binary(payload)
         let server = connection()
         let client = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 200 })
 

@@ -1,5 +1,7 @@
 namespace http1
 
+priv const SIZE_DIGITS: u64 = 16
+
 @derive(Copy)
 priv enum Decoding {
     Sized { left: u64 },
@@ -20,6 +22,7 @@ pub struct BodyDecoder {
     priv limits: Limits,
     priv ending: LineEnd,
     priv decoding: Decoding,
+    priv extensions: u64,
     priv body: Vec<u8>,
 }
 
@@ -30,15 +33,15 @@ pub enum BodyProgress {
 
 pub fn BodyDecoder.sized(length: u64, limits: Limits) -> BodyDecoder fails { BodyError } {
     if length > limits.max_body { fail BodyError.TooLarge }
-    BodyDecoder { limits, ending: .Crlf, decoding: .Sized { left: length }, body: [] }
+    BodyDecoder { limits, ending: .Crlf, decoding: .Sized { left: length }, extensions: 0, body: [] }
 }
 
 pub fn BodyDecoder.chunked(limits: Limits, ending: LineEnd) -> BodyDecoder {
-    BodyDecoder { limits, ending, decoding: .ChunkSize, body: [] }
+    BodyDecoder { limits, ending, decoding: .ChunkSize, extensions: 0, body: [] }
 }
 
 pub fn BodyDecoder.until_close(limits: Limits) -> BodyDecoder {
-    BodyDecoder { limits, ending: .Crlf, decoding: .UntilClose, body: [] }
+    BodyDecoder { limits, ending: .Crlf, decoding: .UntilClose, extensions: 0, body: [] }
 }
 
 pub fn BodyDecoder.decode(move decoder: BodyDecoder, mut inbox: Inbox) -> BodyProgress fails { BodyError } {
@@ -101,6 +104,8 @@ priv fn decode_chunk_size(mut decoder: BodyDecoder, mut inbox: Inbox) -> Turn fa
         .Broken | .TooLong => fail BodyError.BadChunk,
         .Ready { content, end } => {
             let size = parse_chunk_size(inbox.buffer.view_range(inbox.at, content))?
+            decoder.extensions += (content - inbox.at).saturating_sub(SIZE_DIGITS)
+            if decoder.extensions > decoder.limits.max_head { fail BodyError.BadChunk }
             skip(mut inbox, end - inbox.at)
             if size > decoder.limits.max_body - decoder.body.len() { fail BodyError.TooLarge }
             decoder.decoding = if size == 0 { .Trailer { used: 0 } } else { .ChunkData { left: size } }

@@ -9,19 +9,19 @@ pub enum CloseRefused {
     ReasonTooLong { len: u64 },
 }
 
-pub fn encode_text(text: str) -> Vec<u8> { encode_frame(.Text, text, .None) }
+pub fn encode_server_text(text: str) -> Vec<u8> { encode_frame(.Text, text, .None) }
 
-pub fn encode_binary(payload: [u8]) -> Vec<u8> { encode_frame(.Binary, payload, .None) }
+pub fn encode_server_binary(payload: [u8]) -> Vec<u8> { encode_frame(.Binary, payload, .None) }
 
-pub fn encode_ping(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
+pub fn encode_server_ping(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
     encode_control(.Ping, payload, .None)?
 }
 
-pub fn encode_pong(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
+pub fn encode_server_pong(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
     encode_control(.Pong, payload, .None)?
 }
 
-pub fn encode_close(status: CloseStatus) -> Vec<u8> fails { CloseRefused } {
+pub fn encode_server_close(status: CloseStatus) -> Vec<u8> fails { CloseRefused } {
     encode_frame(.Close, close_body(status, .Server)?.view_of(), .None)
 }
 
@@ -29,7 +29,7 @@ priv fn close_body(status: CloseStatus, sender: Role) -> Vec<u8> fails { CloseRe
     match status {
         .NoStatus => [],
         .Status { code, reason } => {
-            if parse_close_code(code, sender) is .None { fail .InvalidCode { code } }
+            if !may_send(code, sender) { fail .InvalidCode { code } }
             if reason.len() > MAX_CONTROL_BYTES - 2 { fail .ReasonTooLong { len: reason.len() } }
             let body = std.bytes.Bytes.with_capacity(2 + reason.len())
             body.push_u16_be(code)

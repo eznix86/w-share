@@ -329,6 +329,14 @@ test "an upgrade gives the response and the bytes behind it" {
         && response.headers.len() == 3
 }
 
+test "a switch in HTTP/1.0 is an error" {
+    let reader = upgrading()
+
+    let events = answered(mut reader, "HTTP/1.0 101 Switching Protocols\r\n$SWITCH\r\n\r\n")
+
+    assert error_of(events) == .Some(ResponseError.UnexpectedUpgrade)
+}
+
 test "an upgrade answer ends the reader" {
     let reader = upgrading()
     let _ = answered(mut reader, "HTTP/1.1 101 \r\n$SWITCH\r\n\r\n")

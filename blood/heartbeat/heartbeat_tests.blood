@@ -37,12 +37,16 @@ test "a silent peer is gone at the silence limit" {
     assert late == .Gone
 }
 
-test "a first look after the silence limit finds the peer gone without a ping" {
+test "a peer is pinged before it counts as gone, also when the first look comes late" {
     let h = started(0)
 
-    let beat = h.beat(500 * SECOND_NS)
+    let first = h.beat(500 * SECOND_NS)
+    let waiting = h.beat(590 * SECOND_NS - 1)
+    let last = h.beat(590 * SECOND_NS)
 
-    assert beat == .Gone
+    assert first == .PingDue
+    assert waiting == .Quiet
+    assert last == .Gone
 }
 
 test "hearing the peer starts the silence again" {
@@ -89,7 +93,18 @@ test "a clock that goes back does not end a healthy connection" {
     let again = h.beat(1001 * SECOND_NS)
 
     assert back == .Quiet
-    assert again == .Quiet
+    assert again == .PingDue
+}
+
+test "a dead peer is still found after the clock goes back" {
+    let h = started(1000)
+    let _ = h.beat(1030 * SECOND_NS)
+
+    let back = h.beat(1 * SECOND_NS)
+    let gone = h.beat(91 * SECOND_NS)
+
+    assert back == .Quiet
+    assert gone == .Gone
 }
 
 test "times at the end of the clock do not trap" {
@@ -103,26 +118,26 @@ test "times at the end of the clock do not trap" {
     assert beat == .Quiet
 }
 
-test "random times never ping twice in one silence nor lose a peer early" (seed: u64, mut t: std.Tape) {
+test "random times ping once in a silence and end it only after the answer time" (seed: u64, mut t: std.Tape) {
     let h = started(0)
-    let heard_at: u64 = 0
     let pings: u64 = 0
+    let pinged_at: u64 = 0
     let now: u64 = 0
     for _ in 0..150 {
         now = if t.pick(8) == 0 { now.saturating_sub(t.pick(200) * SECOND_NS) } else { now + t.pick(60) * SECOND_NS }
         if t.pick(4) == 0 {
             h.heard(now)
-            heard_at = now
             pings = 0
         }
-        let too_early = now < h.due_ns()
+        pinged_at = std.num.min(pinged_at, now)
 
         let beat = h.beat(now)
 
-        if beat == .PingDue { pings += 1 }
+        if beat == .PingDue {
+            pings += 1
+            pinged_at = now
+        }
         assert pings <= 1
-        assert !too_early || beat == .Quiet
-        assert beat != .Gone || now >= heard_at + 120 * SECOND_NS
-        assert now < heard_at + 120 * SECOND_NS || beat == .Gone
+        assert (beat == .Gone) == (pings == 1 && now >= pinged_at + 90 * SECOND_NS)
     }
 }

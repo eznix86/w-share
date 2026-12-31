@@ -12,11 +12,9 @@ pub enum CloseStatus {
 
 priv const CLOSE_CLIENT_ONLY_EXTENSION: u16 = 1010
 
-pub fn parse_close_code(code: u16, sender: Role) -> Option<u16> {
+priv fn may_send(code: u16, sender: Role) -> bool {
     let registered = (code >= 1000 && code <= 1003)
         || (code >= 1007 && code <= 1014)
         || (code >= 3000 && code <= 4999)
-    if !registered { return .None }
-    if code == CLOSE_CLIENT_ONLY_EXTENSION && sender == .Server { return .None }
-    .Some(code)
+    registered && (code != CLOSE_CLIENT_ONLY_EXTENSION || sender == .Client)
 }

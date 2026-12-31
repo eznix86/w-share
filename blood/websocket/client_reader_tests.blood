@@ -94,11 +94,3 @@ test "a server may not close with code 1010" {
 
     assert events == failure(1002)
 }
-
-test "a client may close with code 1010" {
-    let c = connection()
-
-    let events = c.receive(client_frame(0x88, close_payload(1010, b"")))
-
-    assert events == [Event.Close(.Status { code: 1010, reason: "" })]
-}

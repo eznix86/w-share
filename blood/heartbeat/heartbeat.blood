@@ -13,29 +13,42 @@ pub enum Beat { Quiet, PingDue, Gone }
 pub struct Heartbeat {
     priv limits: Limits,
     priv heard_ns: u64,
-    priv pinged: bool,
+    priv pinged_ns: Option<u64>,
 }
 
 pub fn Heartbeat.new(limits: Limits, now_ns: u64) -> Heartbeat
     requires limits.ping_after_ns > 0 && limits.ping_after_ns < limits.silence_limit_ns
 {
-    Heartbeat { limits, heard_ns: now_ns, pinged: false }
+    Heartbeat { limits, heard_ns: now_ns, pinged_ns: .None }
 }
 
 pub fn Heartbeat.heard(mut h: Heartbeat, now_ns: u64) {
     h.heard_ns = now_ns
-    h.pinged = false
+    h.pinged_ns = .None
 }
 
 pub fn Heartbeat.due_ns(h: Heartbeat) -> u64 {
-    let wait = if h.pinged { h.limits.silence_limit_ns } else { h.limits.ping_after_ns }
-    h.heard_ns.saturating_add(wait)
+    let (since_ns, wait_ns) = h.pause()
+    since_ns.saturating_add(wait_ns)
 }
 
 pub fn Heartbeat.beat(mut h: Heartbeat, now_ns: u64) -> Beat {
-    let silent_ns = now_ns.saturating_sub(h.heard_ns)
-    if silent_ns >= h.limits.silence_limit_ns { return .Gone }
-    if h.pinged || silent_ns < h.limits.ping_after_ns { return .Quiet }
-    h.pinged = true
+    h.follow_clock_back(now_ns)
+    let (since_ns, wait_ns) = h.pause()
+    if now_ns - since_ns < wait_ns { return .Quiet }
+    if h.pinged_ns is .Some(_) { return .Gone }
+    h.pinged_ns = .Some(now_ns)
     .PingDue
+}
+
+priv fn Heartbeat.pause(h: Heartbeat) -> (u64, u64) {
+    match h.pinged_ns {
+        .Some(pinged_ns) => (pinged_ns, h.limits.silence_limit_ns - h.limits.ping_after_ns),
+        .None => (h.heard_ns, h.limits.ping_after_ns),
+    }
+}
+
+priv fn Heartbeat.follow_clock_back(mut h: Heartbeat, now_ns: u64) {
+    h.heard_ns = std.num.min(h.heard_ns, now_ns)
+    if h.pinged_ns is .Some(pinged_ns) { h.pinged_ns = .Some(std.num.min(pinged_ns, now_ns)) }
 }

@@ -151,7 +151,7 @@ priv fn Connection.close(mut c: Connection, move payload: Vec<u8>, mut events: V
         return
     }
     let code = (payload[0].to_u16() << 8) | payload[1].to_u16()
-    if parse_close_code(code, c.peer) is .None {
+    if !may_send(code, c.peer) {
         c.abort(CLOSE_PROTOCOL_ERROR, mut events)
         return
     }

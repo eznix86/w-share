@@ -93,5 +93,5 @@ priv fn has_name(engine: Engine, serial: u64) -> bool {
 priv fn send_to_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, move message: protocol.ServerMessage) {
     let .Some(connection) = engine.connections.get_view(serial) else { return }
     if !(connection.state is .Tunnel { .. }) { return }
-    send(mut turn, serial, websocket.encode_text(protocol.encode_server_message(message)))
+    send(mut turn, serial, websocket.encode_server_text(protocol.encode_server_message(message)))
 }
