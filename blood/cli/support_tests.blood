@@ -10,6 +10,19 @@ priv layer NoPeers: server.Peers {
     fn address(socket: std.os.Fd) -> Option<u32> { .None }
 }
 
+priv layer NoReleases: releases.Releases {
+    fn latest() -> versions.Version fails { releases.Failure } { fail releases.Failure.NoNetwork }
+    fn installer() -> str fails { releases.Failure } { fail releases.Failure.NoNetwork }
+}
+
+priv layer NoInstalledVersion: installed_version.InstalledVersion {
+    fn read() -> Option<str> { .None }
+}
+
+priv layer NoInstaller: installer.Installer {
+    fn run(script: str, tag: Option<str>) -> installer.Ended { .NotStarted }
+}
+
 layer Machine = {
     std.sim.SimTapeStore,
     std.sim.SimClockStore,
@@ -24,9 +37,12 @@ layer Machine = {
     std.sys.MemFs,
     std.sys.Process.Test,
     NoPeers,
+    NoReleases,
+    NoInstalledVersion,
+    NoInstaller,
 }
 
-fn ran_here(words: Vec<str>, token: Option<str>) -> Ran needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } fails { std.Malformed } {
+fn ran_here(words: Vec<str>, token: Option<str>) -> Ran needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Env.TestControl, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } fails { std.Malformed } {
     std.sys.Env.Test.unset(TOKEN_VARIABLE)
     if token is .Some(secret) { std.sys.Env.Test.set(TOKEN_VARIABLE, secret) }
     std.sys.Stdio.Capture.clear_stdout()

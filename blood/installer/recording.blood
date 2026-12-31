@@ -1,0 +1,23 @@
+namespace installer
+
+pub service InstallerRuns {
+    fn seen() -> str;
+}
+
+pub layer Installer.Recording(ended: Ended): Installer, InstallerRuns {
+    let record: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn run(script: str, tag: Option<str>) -> Ended {
+        let entry = "tag=${tag ?? "none"} script=$script\n"
+        std.sync.Shared.with_mutex<Vec<str>, ()>(record, |mut runs: Vec<str>| {
+            runs.push(entry.clone())
+        })
+        ended
+    }
+    fn seen() -> str {
+        let all: str = ""
+        std.sync.Shared.with_mutex<Vec<str>, ()>(record, |mut runs: Vec<str>| {
+            for run in runs { all.push(run) }
+        })
+        all
+    }
+}

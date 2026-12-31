@@ -1,0 +1,53 @@
+namespace w
+
+pub fn parse_update(words: [str]) -> Command {
+    let shape = Shape { positionals: [PositionalShape { name: "tag", required: false }] }
+    match read_arguments(shape, words) {
+        .HelpWanted => .Help { topic: .Update },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "update", mistake: move mistake } },
+        .Accepted { arguments } => {
+            let tag: Option<str> = if arguments.positionals.len() == 0u64 { .None } else { .Some(arguments.positionals[0u64].clone()) }
+            .Update { tag: move tag }
+        }
+    }
+}
+
+priv fn run_update(tag: Option<str>) -> u8 needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Stdio } {
+    let result: Result<self_update.Outcome, self_update.Failure> = try self_update.update(tag, VERSION)
+    match result {
+        .Ok(outcome) => report_update(outcome),
+        .Err(failure) => fail_with(update_failure_text(failure)),
+    }
+}
+
+priv fn report_update(outcome: self_update.Outcome) -> u8 needs { std.sys.Stdio } {
+    match outcome {
+        .AlreadyInstalled { version } => print("w-share $version is already installed"),
+        .Installed { from, to } => match to {
+            .Some(now) => print("Updated w-share from $from to $now"),
+            .None => 0u8,
+        },
+    }
+}
+
+priv fn update_failure_text(failure: self_update.Failure) -> str {
+    match failure {
+        .BadTag => "error: the tag must be a version, such as v1.0.4",
+        .LookUpFailed { cause } => "error: could not look up the latest release: ${release_failure_text(cause)}",
+        .DownloadFailed { cause } => "error: could not download the installer: ${release_failure_text(cause)}",
+        .InstallerFailed { code } => "error: the installer exited with code $code",
+        .InstallerInterrupted => "error: the installer was interrupted",
+        .InstallerNotStarted => "error: could not start the installer",
+    }
+}
+
+priv fn release_failure_text(cause: releases.Failure) -> str {
+    match cause {
+        .NoNetwork => "no network connection",
+        .NameNotFound => "the server name was not found",
+        .CertificateRefused => "the server certificate was refused",
+        .TimedOut => "the server did not answer in time",
+        .UnexpectedAnswer => "the server gave an unexpected answer",
+        .CurlMissing => "curl was not found",
+    }
+}

@@ -1,0 +1,17 @@
+namespace update_notice
+
+pub fn line(running: str, palette: style.Palette) -> Option<str> needs { releases.Releases } {
+    let .Some(latest) = latest_release() else { return .None }
+    let .Some(newer) = versions.notice(running, .Some(move latest)) else { return .None }
+    .Some("Update available: ${newer.text()}. Run ${palette.paint(.Cyan, "w-share update")} to update it.")
+}
+
+priv fn latest_release() -> Option<versions.Version> needs { releases.Releases } {
+    try {
+        .Some(releases.Releases.latest()?)
+    } catch {
+        cause => match cause {
+            .NoNetwork | .NameNotFound | .CertificateRefused | .TimedOut | .UnexpectedAnswer | .CurlMissing => .None,
+        },
+    }
+}

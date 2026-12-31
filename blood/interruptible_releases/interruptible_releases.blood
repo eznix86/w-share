@@ -1,0 +1,14 @@
+namespace interruptible_releases
+
+pub layer InterruptibleReleases: releases.Releases needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    fn latest() -> versions.Version fails { releases.Failure } {
+        provide { SameGroup, releases.Releases.Curl(releases.Settings {}) } {
+            releases.Releases.latest()?
+        }
+    }
+    fn installer() -> str fails { releases.Failure } {
+        provide { SameGroup, releases.Releases.Curl(releases.Settings {}) } {
+            releases.Releases.installer()?
+        }
+    }
+}

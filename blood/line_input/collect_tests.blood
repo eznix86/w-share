@@ -1,0 +1,53 @@
+namespace line_input
+
+priv fn shown(taken: Taken) -> str {
+    match taken {
+        .More => "more"
+        .Line { text } => "line $text"
+        .TooLong => "too long"
+        .NotText => "not text"
+    }
+}
+
+priv fn taken_from(pieces: Vec<str>, max_bytes: u64 = 100) -> str {
+    let kept = std.bytes.Bytes.new()
+    let last: str = ""
+    for piece in pieces {
+        last = shown(take_piece(mut kept, std.bytes.of_str(piece).view_of(), max_bytes))
+        if last != "more" { break }
+    }
+    last
+}
+
+test "a line ends at the line feed" {
+    let pieces: Vec<str> = ["https://a.b\nrest"]
+
+    let taken = taken_from(pieces)
+
+    assert taken == "line https://a.b"
+}
+
+test "a line can come in any two pieces" {
+    let whole = "café\n"
+
+    for cut in 0..=whole.len() {
+        if !whole.is_char_boundary(cut) { continue }
+        assert taken_from([whole[0..cut].clone(), whole[cut..whole.len()].clone()]) == "line café"
+    }
+}
+
+test "a line with no end asks for more" {
+    let pieces: Vec<str> = ["half"]
+
+    let taken = taken_from(pieces)
+
+    assert taken == "more"
+}
+
+test "a line longer than the limit is refused" {
+    let pieces: Vec<str> = ["abcd\n"]
+
+    let taken = taken_from(pieces, 3)
+
+    assert taken == "too long"
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "server_check"
+    caps: []
+    deps: [Dep { name: "addresses", caps: [] }]
+}

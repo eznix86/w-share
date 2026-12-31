@@ -1,0 +1,10 @@
+Package {
+    name: "prompts-probe"
+    entry: "prompts_probe.main"
+    ffi: Ffi {}
+    caps: [.Env, .Process, .Stdio, .Tty]
+    deps: [
+        Dep { name: "line_input", caps: [.Process, .Stdio] }
+        Dep { name: "prompts", caps: [.Process, .Stdio, .Tty], allow_ffi: true }
+    ]
+}

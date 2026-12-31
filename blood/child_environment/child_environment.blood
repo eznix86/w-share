@@ -1,0 +1,11 @@
+namespace child_environment
+
+priv const TOKEN_VARIABLE: str = "W_SHARE_TOKEN"
+
+pub fn without_token(variables: Vec<(str, str)>) -> Vec<str> {
+    let kept: Vec<str> = []
+    for (name, value) in variables {
+        if name != TOKEN_VARIABLE { kept.push("$name=$value") }
+    }
+    kept
+}

@@ -1,0 +1,84 @@
+namespace installer
+
+priv const MARKER: str = "marker-7c1f"
+
+priv struct Ran {
+    ended: Ended,
+    saw: str,
+}
+
+priv fn ran(script: str, tag: Option<str>) -> Ran needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let folder = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move folder)?
+    let report = folder.join("report")?
+    std.sys.Env.Test.set("HOME", folder.path())
+    std.sys.Env.Test.set("REPORT", report)
+    std.sys.Env.Test.set("W_SHARE_TOKEN", MARKER)
+    let ended: Ended = .NotStarted
+    provide { Installer.Shell } {
+        ended = Installer.run(script, tag)
+    }
+    let saw: str = if std.sys.Fs.exists(report)? { std.sys.Fs.read_text(report)? } else { "" }
+    Ran { ended, saw }
+}
+
+test "the script is read from the input and gets the tag as its argument" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo \"$$0 $$# $$1\" > \"$$REPORT\""
+
+        let result = ran(script, .Some("v1.2.3"))?
+
+        assert result.ended == .Succeeded
+        assert result.saw == "/bin/sh 1 v1.2.3\n"
+    }
+}
+
+test "the script gets no argument without a tag" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo \"$$#\" > \"$$REPORT\""
+
+        let result = ran(script, .None)?
+
+        assert result.saw == "0\n"
+    }
+}
+
+test "the script does not get the token" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo \"$${W_SHARE_TOKEN:-none}\" > \"$$REPORT\""
+
+        let result = ran(script, .None)?
+
+        assert result.saw == "none\n"
+    }
+}
+
+test "a script that fails gives its exit code" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "exit 7"
+
+        let result = ran(script, .None)?
+
+        assert result.ended == .Failed { code: 7 }
+    }
+}
+
+test "a script that ends before all of it is read gives its exit code" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "exit 3\n${std.text.repeat("#\n", 100_000)}"
+
+        let result = ran(script, .None)?
+
+        assert result.ended == .Failed { code: 3 }
+    }
+}
+
+test "a script that a signal stops counts as interrupted" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "kill -INT $$$$"
+
+        let result = ran(script, .None)?
+
+        assert result.ended == .Interrupted
+    }
+}

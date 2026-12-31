@@ -1,0 +1,16 @@
+namespace client_setup
+
+priv fn stored(server: str, token: std.Redacted<str>) -> Setup needs { std.sys.Env, std.sys.Fs, saved_settings.FolderRights } {
+    let settings = saved_settings.Settings { server: .Some(server.clone()), token: .Some(std.Redacted.new(token.expose().to_owned())) }
+    try {
+        saved_settings.save(settings)?
+        saved_at_home()
+    } catch {
+        error => .NotSaved { error: move error },
+    }
+}
+
+priv fn saved_at_home() -> Setup needs { std.sys.Env } {
+    let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { return .NotSaved { error: .NoHome } }
+    .Saved { path: home.settings_file() }
+}

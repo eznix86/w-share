@@ -1,0 +1,13 @@
+Saved config to /h/.config/w-share/config.json
+Cancelled
+w-share config asks questions, run it in a terminal
+The answer could not be read
+Server is not reachable: Server returned HTTP 404
+Server is not reachable: Unable to reach server
+Server is not reachable: Server did not answer in time
+Token authentication failed: The server rejected the token
+Token authentication failed: Connection closed before authentication completed
+Token authentication failed: Server returned an invalid response
+Token authentication failed: Authentication timed out
+Could not save the config: HOME must be set to an absolute path
+Could not save the config to /h/.config/w-share/config.json: Permission denied

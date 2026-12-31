@@ -1,0 +1,44 @@
+namespace brand
+
+priv fn colours_of(picture: str) -> Vec<str> {
+    let colours: Vec<str> = []
+    for line in std.text.split(picture, "\n") {
+        colours.push(std.text.split(std.text.split(line, "38;5;")[1], "m")[0].clone())
+    }
+    colours
+}
+
+test "the plain picture reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = std.sys.Fs.read_text("brand/snapshots/intro.txt")?
+
+        let picture = intro("1.6.0", .Violet, .Plain)
+
+        assert "$picture\n" == expected
+    }
+}
+
+test "the four stops of a gradient run from the first line to the last" {
+    let gradient = Gradient.Fire
+
+    let picture = intro("1.6.0", gradient, .Ansi)
+
+    let expected: Vec<str> = ["214", "208", "208", "202", "202", "196", "196"]
+    assert colours_of(picture) == expected
+}
+
+test "each gradient starts in its own colour" {
+    let gradients: Vec<Gradient> = [.Violet, .Fire, .Aqua, .Sand]
+
+    let first: Vec<str> = []
+    for gradient in gradients { first.push(colours_of(intro("1", gradient, .Ansi))[0].clone()) }
+
+    let expected: Vec<str> = ["213", "214", "51", "227"]
+    assert first == expected
+}
+
+test "the version is gray" {
+    let picture = intro("1.6.0", .Aqua, .Ansi)
+
+    assert picture.contains("\u{1b}[90mv1.6.0\u{1b}[39m")
+}

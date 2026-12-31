@@ -1,0 +1,55 @@
+namespace self_update
+
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    AlreadyInstalled { version: str },
+    Installed { from: str, to: Option<str> },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Failure {
+    BadTag,
+    LookUpFailed { cause: releases.Failure },
+    DownloadFailed { cause: releases.Failure },
+    InstallerFailed { code: u8 },
+    InstallerInterrupted,
+    InstallerNotStarted,
+}
+
+pub fn update(tag: Option<str>, running: str) -> Outcome needs { releases.Releases, installed_version.InstalledVersion, installer.Installer } fails { Failure } {
+    let wanted = wanted_version(tag)?
+    let from = installed_version.InstalledVersion.read() ?? running.clone()
+    if bare(from) == bare(wanted.text()) { return .AlreadyInstalled { version: move from } }
+    install(tag)?
+    .Installed { from: move from, to: installed_version.InstalledVersion.read() }
+}
+
+priv fn wanted_version(tag: Option<str>) -> versions.Version needs { releases.Releases } fails { Failure } {
+    if tag is .Some(text) {
+        let .Some(version) = versions.parse_version(text) else { fail .BadTag }
+        return version
+    }
+    try {
+        releases.Releases.latest()?
+    } catch {
+        cause => fail Failure.LookUpFailed { cause },
+    }
+}
+
+priv fn install(tag: Option<str>) needs { releases.Releases, installer.Installer } fails { Failure } {
+    let script = try {
+        releases.Releases.installer()?
+    } catch {
+        cause => fail Failure.DownloadFailed { cause },
+    }
+    match installer.Installer.run(script, tag) {
+        .Succeeded => {}
+        .Failed { code } => fail .InstallerFailed { code }
+        .Interrupted => fail .InstallerInterrupted
+        .NotStarted => fail .InstallerNotStarted
+    }
+}
+
+priv fn bare(version: str) -> str {
+    if version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() }
+}

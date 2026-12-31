@@ -1,0 +1,39 @@
+namespace brand
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Gradient {
+    Violet,
+    Fire,
+    Aqua,
+    Sand,
+}
+
+pub fn intro(version: str, gradient: Gradient, palette: style.Palette) -> str {
+    let shade = stops(gradient)
+    let shown: Vec<str> = [
+        painted("             ", shade[0], palette),
+        painted("    ██     ██", shade[1], palette),
+        painted("    ██     ██", shade[1], palette),
+        painted("    ██  █  ██  A self-hosted gateway to tunnel local dev to the internet.", shade[2], palette),
+        "${painted("    ██ ███ ██  ", shade[2], palette)}${palette.paint(.Gray, "v$version")}",
+        painted("     ███ ███", shade[3], palette),
+        painted("             ", shade[3], palette),
+    ]
+    std.text.join(shown, "\n")
+}
+
+priv fn stops(gradient: Gradient) -> [u8; 4] {
+    match gradient {
+        .Violet => [213, 177, 141, 105]
+        .Fire => [214, 208, 202, 196]
+        .Aqua => [51, 50, 49, 48]
+        .Sand => [227, 221, 215, 209]
+    }
+}
+
+priv fn painted(line: str, color: u8, palette: style.Palette) -> str {
+    match palette {
+        .Plain => line.clone()
+        .Ansi => "\u{1b}[38;5;${color}m$line\u{1b}[39m"
+    }
+}

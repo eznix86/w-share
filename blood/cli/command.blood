@@ -8,6 +8,8 @@ pub enum Command {
     Serve { settings: server.Settings },
     Completion { shell: completion.Shell },
     Uninstall { purge: bool },
+    Update { tag: Option<str> },
+    Config,
     Refused { refusal: Refusal },
 }
 
@@ -21,6 +23,8 @@ pub fn parse_command(words: [str], token: Option<str>) -> Command {
         "version" => parse_version(rest),
         "completion" => parse_completion(rest),
         "uninstall" => parse_uninstall(rest),
+        "update" => parse_update(rest),
+        "config" => parse_config(rest),
         "help" => parse_help(rest),
         "-h" | "--help" => .Help { topic: .Root },
         _ => if name.starts_with("-") {

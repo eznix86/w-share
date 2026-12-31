@@ -1,0 +1,23 @@
+namespace server_check
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Reach {
+    Reached,
+    Refused { status: u16 },
+    Unreachable,
+    TimedOut,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Login {
+    Accepted,
+    Rejected,
+    Unreachable,
+    BadAnswer,
+    TimedOut,
+}
+
+pub service ServerCheck {
+    fn reach(server: addresses.Server) -> Reach;
+    fn authenticate(server: addresses.Server, token: std.Redacted<str>) -> Login;
+}

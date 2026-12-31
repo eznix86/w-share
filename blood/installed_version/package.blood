@@ -1,0 +1,9 @@
+Package {
+    name: "installed_version"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Fs, .Process]
+    deps: [
+        Dep { name: "child_environment", caps: [] }
+        Dep { name: "visible", caps: [] }
+    ]
+}

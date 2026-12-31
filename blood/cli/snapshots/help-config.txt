@@ -1,0 +1,6 @@
+Usage: w-share config [options]
+
+Configure the saved client server URL and token
+
+Options:
+  -h, --help  display help for command

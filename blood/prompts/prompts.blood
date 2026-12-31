@@ -1,0 +1,29 @@
+namespace prompts
+
+pub enum Answer {
+    Given { text: str },
+    Cancelled,
+    NoTerminal,
+    Unreadable,
+}
+
+pub enum SecretAnswer {
+    Given { secret: std.Redacted<str> },
+    Cancelled,
+    NoTerminal,
+    Unreadable,
+}
+
+pub service Prompts {
+    fn text(question: str, placeholder: str, current: Option<str>) -> Answer;
+    fn secret(question: str) -> SecretAnswer;
+    fn tell(line: str);
+}
+
+priv fn or_current(typed: str, current: Option<str>) -> str {
+    if !typed.is_empty() { return typed.clone() }
+    match current {
+        .Some(value) => value.clone()
+        .None => ""
+    }
+}

@@ -1,0 +1,15 @@
+namespace w
+
+priv const CONFIG_NOT_AVAILABLE: str = "error: w-share config is not available in this version yet"
+
+pub fn parse_config(words: [str]) -> Command {
+    match read_arguments(Shape {}, words) {
+        .HelpWanted => .Help { topic: .Config },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "config", mistake: move mistake } },
+        .Accepted { .. } => .Config,
+    }
+}
+
+priv fn run_config() -> u8 needs { std.sys.Stdio } {
+    fail_with(CONFIG_NOT_AVAILABLE)
+}

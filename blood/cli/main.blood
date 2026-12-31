@@ -1,15 +1,21 @@
 namespace w
 
+priv const PROBE_LIMIT_NS: u64 = 10_000_000_000
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
-    run(std.os.args())
+    provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell } {
+        run(std.os.args())
+    }
 }
 
-pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
+pub fn run(words: Vec<str>) -> u8 needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
     match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE)) {
         .Help { topic } => print(help_text(topic)),
         .Version { format } => print(version_text(format)),
         .Completion { shell } => print_exact(completion.script(shell)),
         .Uninstall { purge } => run_uninstall(purge),
+        .Update { tag } => run_update(tag),
+        .Config => run_config(),
         .Serve { settings } => try {
             server.serve(move settings)?
             0u8

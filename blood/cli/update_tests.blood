@@ -1,0 +1,85 @@
+namespace w
+
+priv fn updated(words: Vec<str>, latest: str, move installed: Vec<Option<str>>) -> Ran fails { std.Malformed } {
+    provide { Machine } {
+        provide { releases.Releases.Fixed(latest, "script"), installed_version.InstalledVersion.Sequence(installed), installer.Installer.Recording(.Succeeded) } {
+            ran_here(words, .None)?
+        }
+    }
+}
+
+priv fn update_without_network(words: Vec<str>) -> Ran fails { std.Malformed } {
+    provide { Machine } {
+        provide { releases.Releases.Failing(.NoNetwork), installed_version.InstalledVersion.Sequence([]), installer.Installer.Recording(.Succeeded) } {
+            ran_here(words, .None)?
+        }
+    }
+}
+
+test "an update says from which version to which" {
+    let installed: Vec<Option<str>> = [.Some("1.0.0"), .Some("9.0.0")]
+
+    let result = updated(["update"], "v9.0.0", move installed)?
+
+    assert result.code == 0u8
+    assert result.out == "Updated w-share from 1.0.0 to 9.0.0\n"
+}
+
+test "an update to the version that is there says so" {
+    let installed: Vec<Option<str>> = [.Some("9.0.0")]
+
+    let result = updated(["update"], "v9.0.0", move installed)?
+
+    assert result.code == 0u8
+    assert result.out == "w-share 9.0.0 is already installed\n"
+}
+
+test "the tag on the command line is the wanted version" {
+    let installed: Vec<Option<str>> = [.Some("9.0.0")]
+
+    let result = updated(["update", "v9.0.0"], "v10.0.0", move installed)?
+
+    assert result.out == "w-share 9.0.0 is already installed\n"
+}
+
+test "a failed look-up goes to stderr with exit code 1" {
+    let words: Vec<str> = ["update"]
+
+    let result = update_without_network(words)?
+
+    assert result.code == 1u8
+    assert result.out == ""
+    assert result.err == "error: could not look up the latest release: no network connection\n"
+}
+
+test "config says that it is not available yet" {
+    let words: Vec<str> = ["config"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 1u8
+    assert result.err == "error: w-share config is not available in this version yet\n"
+}
+
+test "every update failure reads as in its snapshot" {
+    let failures: Vec<self_update.Failure> = [
+        .BadTag,
+        .LookUpFailed { cause: .NoNetwork },
+        .LookUpFailed { cause: .NameNotFound },
+        .LookUpFailed { cause: .CertificateRefused },
+        .DownloadFailed { cause: .TimedOut },
+        .DownloadFailed { cause: .UnexpectedAnswer },
+        .DownloadFailed { cause: .CurlMissing },
+        .InstallerFailed { code: 2 },
+        .InstallerInterrupted,
+        .InstallerNotStarted,
+    ]
+    provide { std.sys.Host } {
+        let expected = snapshot("update-failures")?
+
+        let shown: str = ""
+        for failure in failures { shown.push("${update_failure_text(failure)}\n") }
+
+        assert shown == expected
+    }
+}

@@ -26,5 +26,9 @@ $ w-share completion tcsh
 error: unsupported shell, expected one of: bash, zsh, fish
 $ w-share uninstall now
 error: too many arguments for 'uninstall' (argument 1 after 'uninstall')
+$ w-share update v1 v2
+error: too many arguments for 'update' (argument 2 after 'update')
+$ w-share config now
+error: too many arguments for 'config' (argument 1 after 'config')
 $ W_SHARE_TOKEN= w-share serve --domain a
 error: W_SHARE_TOKEN must not be empty

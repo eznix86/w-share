@@ -55,6 +55,28 @@ test "the uninstall help reads as in its snapshot" {
     }
 }
 
+test "the config help reads as in its snapshot" {
+    let words: Vec<str> = ["help", "config"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-config")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the update help reads as in its snapshot" {
+    let words: Vec<str> = ["update", "--help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-update")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
 test "the version banner reads as in its snapshot" {
     let words: Vec<str> = ["--version"]
     provide { std.sys.Host } {
@@ -82,6 +104,8 @@ test "every error reads as in its snapshot" {
         ["completion"],
         ["completion", "tcsh"],
         ["uninstall", "now"],
+        ["update", "v1", "v2"],
+        ["config", "now"],
     ]
     provide { std.sys.Host } {
         let expected = snapshot("errors")?

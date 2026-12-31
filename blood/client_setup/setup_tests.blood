@@ -1,0 +1,27 @@
+namespace client_setup
+
+test "every outcome reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = std.sys.Fs.read_text("client_setup/snapshots/outcomes.txt")?
+        let outcomes: Vec<Setup> = [
+            .Saved { path: "/h/.config/w-share/config.json" },
+            .Cancelled,
+            .NoTerminal,
+            .Unreadable,
+            .ServerNotReached { reach: .Refused { status: 404 } },
+            .ServerNotReached { reach: .Unreachable },
+            .ServerNotReached { reach: .TimedOut },
+            .TokenNotAccepted { login: .Rejected },
+            .TokenNotAccepted { login: .Unreachable },
+            .TokenNotAccepted { login: .BadAnswer },
+            .TokenNotAccepted { login: .TimedOut },
+            .NotSaved { error: .NoHome },
+            .NotSaved { error: .NotWritten { path: "/h/.config/w-share/config.json", kind: .Denied } },
+        ]
+
+        let shown: str = ""
+        for outcome in outcomes { shown.push("${outcome.text()}\n") }
+
+        assert shown == expected
+    }
+}

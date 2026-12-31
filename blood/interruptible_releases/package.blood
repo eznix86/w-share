@@ -1,0 +1,9 @@
+Package {
+    name: "interruptible_releases"
+    caps: [.Clock, .Env, .Process]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "releases", caps: [.Clock, .Env, .Process] }
+        Dep { name: "versions", caps: [] }
+    ]
+}

@@ -1,0 +1,50 @@
+namespace client_setup
+
+pub enum Setup {
+    Saved { path: str },
+    Cancelled,
+    NoTerminal,
+    Unreadable,
+    ServerNotReached { reach: server_check.Reach },
+    TokenNotAccepted { login: server_check.Login },
+    NotSaved { error: saved_settings.SaveError },
+}
+
+pub fn Setup.text(setup: Setup) -> str {
+    match setup {
+        .Saved { path } => "Saved config to $path"
+        .Cancelled => "Cancelled"
+        .NoTerminal => "w-share config asks questions, run it in a terminal"
+        .Unreadable => "The answer could not be read"
+        .ServerNotReached { reach } => "Server is not reachable: ${reach_text(reach)}"
+        .TokenNotAccepted { login } => "Token authentication failed: ${login_text(login)}"
+        .NotSaved { error } => save_text(error)
+    }
+}
+
+priv fn reach_text(reach: server_check.Reach) -> str {
+    match reach {
+        .Reached => "Server is reachable"
+        .Refused { status } => "Server returned HTTP $status"
+        .Unreachable => "Unable to reach server"
+        .TimedOut => "Server did not answer in time"
+    }
+}
+
+priv fn login_text(login: server_check.Login) -> str {
+    match login {
+        .Accepted => "Token is valid"
+        .Rejected => "The server rejected the token"
+        .Unreachable => "Connection closed before authentication completed"
+        .BadAnswer => "Server returned an invalid response"
+        .TimedOut => "Authentication timed out"
+    }
+}
+
+priv fn save_text(error: saved_settings.SaveError) -> str {
+    match error {
+        .NoHome => "Could not save the config: HOME must be set to an absolute path"
+        .EmptyValue => "Could not save the config: a value is empty"
+        .NotWritten { path, kind } => "Could not save the config to $path: $kind"
+    }
+}

@@ -1,0 +1,5 @@
+namespace installed_version
+
+pub service InstalledVersion {
+    fn read() -> Option<str>;
+}

@@ -59,6 +59,17 @@ The suite above judges the server only. These points are covered by `blood test`
 | Settings write | In place, rights set after the write | Atomic replace, the new file is 0600 before it holds the token |
 | Settings read | Broken and missing look the same | Both mean nothing saved, the result tells them apart |
 | Settings file over 64 KiB | Read | Not usable |
+| `update` when the latest version cannot be read | Runs the installer without a word | An error, nothing is run |
+| `update` with a tag that is not a version | Given to the installer | Refused before anything is fetched |
+| `update` download of the installer | Bun's own HTTPS | `curl`, at most 256 KiB |
+| Environment of the installer and of `w-share version --text` | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
+| `w-share version --text` during `update` | No time limit | 10 seconds |
+| `update` on another system than macOS or Linux | Refused | Not checked, the program is built for these two only |
+| `config` | Asks for server and token | Says that it is not available yet, until the server checks exist |
+| `config` questions, once it is available | Decorated prompts and spinners | Plain lines on stderr |
+| `config` without a terminal | Waits for input | Says to run it in a terminal |
+| `config` server without a scheme, such as `share.example.com` | Refused | Accepted, saved as typed |
+| `config` with a rejected token | Shows the text that the server sent | A fixed text |
 
 ## Client
 

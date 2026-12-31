@@ -1,0 +1,37 @@
+namespace line_input
+
+priv const INPUT: i32 = 0
+priv const TYPED: u64 = 1
+priv const INTERRUPTED: u64 = 2
+
+pub fn read_line(max_bytes: u64) -> Option<str> needs { std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { std.sys.IoError } {
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int])?
+    defer std.sys.Signals.close(move watcher)?
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register(mut poller, INPUT, std.sys.Token { raw: TYPED }, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(watcher) is .Some(descriptor) {
+        std.sys.Poll.register_fd(mut poller, descriptor, std.sys.Token { raw: INTERRUPTED }, std.sys.Interest.of(.Readable))?
+    }
+    let kept = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Signals.try_recv(watcher)?.is_some() { break .None }
+        if !input_ready(mut poller)? { continue }
+        let piece = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut piece)? == 0 { break .None }
+        match take_piece(mut kept, piece.view_of(), max_bytes) {
+            .More => continue,
+            .Line { text } => break .Some(text.clone()),
+            .TooLong | .NotText => fail std.sys.io(.Invalid, "<stdin>"),
+        }
+    }
+}
+
+priv fn input_ready(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+    for event in events {
+        if event.token.raw == TYPED { return true }
+    }
+    false
+}

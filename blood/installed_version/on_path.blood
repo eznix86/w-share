@@ -1,0 +1,39 @@
+namespace installed_version
+
+priv const PROGRAM: str = "w-share"
+priv const LONGEST_ANSWER: u64 = 64
+
+pub layer InstalledVersion.OnPath(limit_ns: u64): InstalledVersion needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    fn read() -> Option<str> {
+        ask_program(limit_ns)
+    }
+}
+
+priv fn ask_program(limit_ns: u64) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(program) = std.sys.which(PROGRAM, .BinaryOnly) else { return .None }
+    let command = std.sys.command(program)
+    command.args.push("version")
+    command.args.push("--text")
+    command.env = .Some(child_environment.without_token(std.sys.Env.vars()))
+    command.timeout_ns = limit_ns
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    try {
+        let child = std.sys.spawn_io(command, options)?
+        let output = std.sys.IoChild.close(move child)?
+        if output.status == (std.sys.Exit.Code { code: 0 }) { version_line(output.stdout) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn version_line(printed: str) -> Option<str> {
+    let line: str = printed.trim()
+    if line.is_empty() || line.len() > LONGEST_ANSWER { return .None }
+    .Some(visible.text(line))
+}

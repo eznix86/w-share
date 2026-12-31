@@ -1,0 +1,13 @@
+namespace installed_version
+
+pub layer InstalledVersion.Sequence(answers: Vec<Option<str>>): InstalledVersion {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn read() -> Option<str> {
+        let turn: u64 = 0
+        std.sync.Shared.with_mutex<u64, ()>(asked, |mut count: u64| {
+            turn = count
+            count += 1
+        })
+        if turn < answers.len() { answers[turn].clone() } else { .None }
+    }
+}

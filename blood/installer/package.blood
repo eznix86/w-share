@@ -1,0 +1,6 @@
+Package {
+    name: "installer"
+    caps: [.Env, .Process, .Stdio]
+    test_caps: [.Fs, .Process]
+    deps: [Dep { name: "child_environment", caps: [] }]
+}

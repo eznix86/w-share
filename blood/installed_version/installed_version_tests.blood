@@ -1,0 +1,80 @@
+namespace installed_version
+
+priv const MARKER: str = "marker-7c1f"
+
+priv fn write_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 448)?
+    try {
+        std.sys.AtomicFile.write_all(file, std.bytes.of_str(text).view_of())?
+    } catch {
+        error => {
+            std.sys.AtomicFile.abort(move file)
+            fail error
+        },
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+priv fn answer_of(script: str, limit_ns: u64 = 10_000_000_000) -> Option<str> needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let folder = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move folder)?
+    let program = folder.join("w-share")?
+    write_program(program, "#!/bin/sh\n$script\n")?
+    std.sys.Env.Test.set("PATH", folder.path())
+    std.sys.Env.Test.set("W_SHARE_TOKEN", MARKER)
+    let found: Option<str> = .None
+    provide { InstalledVersion.OnPath(limit_ns) } {
+        found = InstalledVersion.read()
+    }
+    found
+}
+
+test "the program in PATH is asked with version and --text" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo \"$$1 $$2\""
+
+        let found = answer_of(script)?
+
+        assert found == .Some("version --text")
+    }
+}
+
+test "the program does not get the token" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo \"token:$${W_SHARE_TOKEN:-none}\""
+
+        let found = answer_of(script)?
+
+        assert found == .Some("token:none")
+    }
+}
+
+test "a program that fails has no version" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "echo 1.0.0; exit 3"
+
+        let found = answer_of(script)?
+
+        assert found == .None
+    }
+}
+
+test "a program that does not end in time has no version" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "exec /bin/sleep 20"
+
+        let found = answer_of(script, 200_000_000)?
+
+        assert found == .None
+    }
+}
+
+test "control characters of the answer are made visible" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let script = "printf '1.0\\033[2J\\n'"
+
+        let found = answer_of(script)?
+
+        assert !(found ?? "").contains("\u{1b}")
+    }
+}

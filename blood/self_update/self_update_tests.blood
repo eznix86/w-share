@@ -1,0 +1,97 @@
+namespace self_update
+
+priv struct Ran {
+    result: Result<Outcome, Failure>,
+    installer: str,
+}
+
+priv fn updated(tag: Option<str>, move installed: Vec<Option<str>>, latest: str, ended: installer.Ended = .Succeeded) -> Ran {
+    provide { releases.Releases.Fixed(latest, "the-script"), installed_version.InstalledVersion.Sequence(installed), installer.Installer.Recording(ended) } {
+        let result: Result<Outcome, Failure> = try update(tag, "2.0.0")
+        Ran { result: move result, installer: installer.InstallerRuns.seen() }
+    }
+}
+
+priv fn failed_releases(tag: Option<str>) -> Ran {
+    provide { releases.Releases.Failing(.NoNetwork), installed_version.InstalledVersion.Sequence([.Some("1.0.0")]), installer.Installer.Recording(.Succeeded) } {
+        let result: Result<Outcome, Failure> = try update(tag, "2.0.0")
+        Ran { result: move result, installer: installer.InstallerRuns.seen() }
+    }
+}
+
+test "the latest version that is installed already is not installed again" {
+    let installed: Vec<Option<str>> = [.Some("1.6.0")]
+
+    let ran = updated(.None, move installed, "v1.6.0")
+
+    assert ran.result == .Ok(.AlreadyInstalled { version: "1.6.0" })
+    assert ran.installer == ""
+}
+
+test "a newer latest version is installed with no tag for the script" {
+    let installed: Vec<Option<str>> = [.Some("1.5.0"), .Some("1.6.0")]
+
+    let ran = updated(.None, move installed, "v1.6.0")
+
+    assert ran.result == .Ok(.Installed { from: "1.5.0", to: .Some("1.6.0") })
+    assert ran.installer == "tag=none script=the-script\n"
+}
+
+test "a tag is given to the script as it was typed" {
+    let installed: Vec<Option<str>> = [.Some("1.6.0"), .Some("1.0.4")]
+
+    let ran = updated(.Some("v1.0.4"), move installed, "v1.6.0")
+
+    assert ran.installer == "tag=v1.0.4 script=the-script\n"
+}
+
+test "a tag that is installed already is not installed again" {
+    let installed: Vec<Option<str>> = [.Some("1.0.4")]
+
+    let ran = updated(.Some("v1.0.4"), move installed, "v1.6.0")
+
+    assert ran.result == .Ok(.AlreadyInstalled { version: "1.0.4" })
+}
+
+test "the running version counts when no w-share answers" {
+    let installed: Vec<Option<str>> = [.None, .None]
+
+    let ran = updated(.None, move installed, "v2.0.0")
+
+    assert ran.result == .Ok(.AlreadyInstalled { version: "2.0.0" })
+}
+
+test "a tag that is not a version stops before anything is fetched" {
+    let tag = "v1.0.4; rm -rf /"
+
+    let ran = failed_releases(.Some(tag))
+
+    assert ran.result == .Err(.BadTag)
+    assert ran.installer == ""
+}
+
+test "a failed look-up of the latest version is an error and nothing is run" {
+    let tag: Option<str> = .None
+
+    let ran = failed_releases(tag)
+
+    assert ran.result == .Err(.LookUpFailed { cause: .NoNetwork })
+    assert ran.installer == ""
+}
+
+test "a failed download of the installer is an error and nothing is run" {
+    let tag: Option<str> = .Some("v1.0.4")
+
+    let ran = failed_releases(tag)
+
+    assert ran.result == .Err(.DownloadFailed { cause: .NoNetwork })
+    assert ran.installer == ""
+}
+
+test "an installer that fails is an error with its exit code" {
+    let installed: Vec<Option<str>> = [.Some("1.5.0")]
+
+    let ran = updated(.None, move installed, "v1.6.0", .Failed { code: 2 })
+
+    assert ran.result == .Err(.InstallerFailed { code: 2 })
+}

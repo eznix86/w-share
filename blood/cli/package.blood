@@ -11,5 +11,11 @@ Package {
         Dep { name: "removal_plan", caps: [] }
         Dep { name: "uninstall", caps: [.Env, .Fs, .Process] }
         Dep { name: "server", caps: [.Clock, .Net, .Process, .Random, .Stdio] }
+        Dep { name: "releases", caps: [.Clock, .Env, .Process] }
+        Dep { name: "versions", caps: [] }
+        Dep { name: "self_update", caps: [.Clock, .Env, .Fs, .Process, .Stdio] }
+        Dep { name: "installed_version", caps: [.Env, .Fs, .Process] }
+        Dep { name: "installer", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "interruptible_releases", caps: [.Clock, .Env, .Process] }
     ]
 }

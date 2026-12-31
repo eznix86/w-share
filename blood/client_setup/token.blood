@@ -1,0 +1,23 @@
+namespace client_setup
+
+priv fn ask_token() -> std.Redacted<str> needs { prompts.Prompts } fails { Stopped } {
+    loop {
+        match prompts.Prompts.secret("Your Auth token") {
+            .Given { secret } => {
+                let typed: str = secret.expose().trim()
+                if !typed.is_empty() { break std.Redacted.new(typed) }
+                prompts.Prompts.tell("Token is required")
+            }
+            .Cancelled => fail Stopped { setup: .Cancelled },
+            .NoTerminal => fail Stopped { setup: .NoTerminal },
+            .Unreadable => fail Stopped { setup: .Unreadable },
+        }
+    }
+}
+
+priv fn check_login(address: addresses.Server, token: std.Redacted<str>) needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {
+    prompts.Prompts.tell("Checking token authentication")
+    let found = server_check.ServerCheck.authenticate(address, token)
+    if found != .Accepted { fail Stopped { setup: .TokenNotAccepted { login: found } } }
+    prompts.Prompts.tell("Token is valid")
+}

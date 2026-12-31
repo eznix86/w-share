@@ -1,0 +1,62 @@
+namespace prompts
+
+pub enum Reply {
+    Typed { text: str },
+    CancelledHere,
+    NoTerminalHere,
+}
+
+pub service PromptsShown {
+    fn seen() -> str;
+}
+
+pub layer Prompts.Scripted(replies: Vec<Reply>): Prompts, PromptsShown {
+    let shown: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn text(question: str, placeholder: str, current: Option<str>) -> Answer {
+        note(shown, "? $question ($placeholder) [${current ?? ""}]")
+        match next_reply(replies, asked) {
+            .Typed { text } => .Given { text: or_current(text, current) }
+            .CancelledHere => .Cancelled
+            .NoTerminalHere => .NoTerminal
+        }
+    }
+    fn secret(question: str) -> SecretAnswer {
+        note(shown, "? $question")
+        match next_reply(replies, asked) {
+            .Typed { text } => .Given { secret: std.Redacted.new(text.clone()) }
+            .CancelledHere => .Cancelled
+            .NoTerminalHere => .NoTerminal
+        }
+    }
+    fn tell(line: str) {
+        note(shown, line)
+    }
+    fn seen() -> str {
+        let all: str = ""
+        std.sync.Shared.with_mutex<Vec<str>, ()>(shown, |mut lines: Vec<str>| {
+            for line in lines { all.push("$line\n") }
+        })
+        all
+    }
+}
+
+priv fn next_reply(replies: Vec<Reply>, asked: std.sync.Shared<std.sync.Mutex<u64>>) -> Reply {
+    let turn: u64 = 0
+    std.sync.Shared.with_mutex<u64, ()>(asked, |mut count: u64| {
+        turn = count
+        count += 1
+    })
+    if turn >= replies.len() { return .CancelledHere }
+    match replies[turn] {
+        .Typed { text } => .Typed { text: text.clone() }
+        .CancelledHere => .CancelledHere
+        .NoTerminalHere => .NoTerminalHere
+    }
+}
+
+priv fn note(shown: view std.sync.Shared<std.sync.Mutex<Vec<str>>>, line: str) {
+    std.sync.Shared.with_mutex<Vec<str>, ()>(shown, |mut lines: Vec<str>| {
+        lines.push(line.clone())
+    })
+}

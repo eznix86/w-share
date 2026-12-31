@@ -7,6 +7,8 @@ pub enum Topic {
     Version,
     Completion,
     Uninstall,
+    Update,
+    Config,
 }
 
 pub fn parse_help(words: [str]) -> Command {
@@ -17,6 +19,8 @@ pub fn parse_help(words: [str]) -> Command {
         "version" => .Help { topic: .Version },
         "completion" => .Help { topic: .Completion },
         "uninstall" => .Help { topic: .Uninstall },
+        "update" => .Help { topic: .Update },
+        "config" => .Help { topic: .Config },
         "-h" | "--help" => .Help { topic: .Root },
         _ => .Refused { refusal: .NoCommand },
     }
@@ -30,14 +34,16 @@ pub fn help_text(topic: Topic) -> str {
             Lightweight HTTP tunnel for local sites
 
             Options:
-              -h, --help           display help for command
+              -h, --help              display help for command
 
             Commands:
-              version [options]    Show the installed w-share version
-              serve [options]      Start the public tunnel server
-              uninstall [options]  Uninstall w-share from this machine
-              completion <shell>   Generate shell completion script
-              help [command]       display help for command
+              version [options]       Show the installed w-share version
+              serve [options]         Start the public tunnel server
+              config [options]        Configure the saved client server URL and token
+              update [options] [tag]  Update w-share using the release installer
+              uninstall [options]     Uninstall w-share from this machine
+              completion <shell>      Generate shell completion script
+              help [command]          display help for command
             """,
         .Serve => """
             Usage: w-share serve [options]
@@ -78,6 +84,25 @@ pub fn help_text(topic: Topic) -> str {
 
             Options:
               --purge     Also remove saved client configuration
+              -h, --help  display help for command
+            """,
+        .Update => """
+            Usage: w-share update [options] [tag]
+
+            Update w-share using the release installer
+
+            Arguments:
+              tag         Release tag to install, e.g. v1.0.4
+
+            Options:
+              -h, --help  display help for command
+            """,
+        .Config => """
+            Usage: w-share config [options]
+
+            Configure the saved client server URL and token
+
+            Options:
               -h, --help  display help for command
             """,
     }

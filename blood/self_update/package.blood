@@ -1,0 +1,10 @@
+Package {
+    name: "self_update"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "installed_version", caps: [.Env, .Fs, .Process] }
+        Dep { name: "installer", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "releases", caps: [.Clock, .Env, .Process] }
+        Dep { name: "versions", caps: [] }
+    ]
+}

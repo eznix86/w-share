@@ -1,0 +1,32 @@
+namespace server_check
+
+pub service ServerChecks {
+    fn asked() -> str;
+}
+
+pub layer ServerCheck.Answering(reached: Reach, login: Login, right_token: str): ServerCheck, ServerChecks {
+    let record: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn reach(server: addresses.Server) -> Reach {
+        note(record, "reach", server)
+        reached
+    }
+    fn authenticate(server: addresses.Server, token: std.Redacted<str>) -> Login {
+        note(record, "authenticate", server)
+        if token.expose() == right_token { login } else { .Rejected }
+    }
+    fn asked() -> str {
+        let all: str = ""
+        std.sync.Shared.with_mutex<Vec<str>, ()>(record, |mut lines: Vec<str>| {
+            for line in lines { all.push("$line\n") }
+        })
+        all
+    }
+}
+
+priv fn note(record: view std.sync.Shared<std.sync.Mutex<Vec<str>>>, check: str, server: addresses.Server) {
+    let port: u16 = server.port
+    let line = "$check ${server.host}:$port"
+    std.sync.Shared.with_mutex<Vec<str>, ()>(record, |mut lines: Vec<str>| {
+        lines.push(line.clone())
+    })
+}
