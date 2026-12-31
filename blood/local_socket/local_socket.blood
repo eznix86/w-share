@@ -1,0 +1,41 @@
+namespace local_socket
+
+pub struct Opening {
+    pub path: str,
+    pub headers: Vec<protocol.Header>,
+    pub key: str,
+}
+
+pub struct LocalClose {
+    pub code: u16,
+    pub reason: str,
+}
+
+pub fn upgrade_request(site: local_site.LocalSite, opening: Opening) -> http1.client.ClientRequest {
+    let visitor = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in opening.headers if !is_handshake(header.name)]
+    http1.client.ClientRequest {
+        method: "GET",
+        target: request_target.from_path(opening.path),
+        headers: local_site.request_headers(site, visitor),
+        form: .Websocket { key: opening.key.clone(), protocols: offered_protocols(opening.headers) },
+    }
+}
+
+pub fn close_message(id: protocol.RequestId, close: Option<LocalClose>) -> protocol.ClientMessage {
+    let code: Option<i64> = .None
+    let reason: Option<str> = .None
+    if close is .Some(given) {
+        code = .Some(given.code.to_i64())
+        reason = .Some(given.reason.clone())
+    }
+    .ProxyClose { id: id.clone(), code, reason: move reason }
+}
+
+priv fn is_handshake(name: str) -> bool {
+    std.text.starts_with(std.text.ascii_lower_str(name), "sec-websocket-")
+}
+
+priv fn offered_protocols(fields: Vec<protocol.Header>) -> Vec<str> {
+    let .Some(value) = protocol.header_value(fields, "sec-websocket-protocol") else { return [] }
+    [item.clone() for item in headers.list_items(value) if item.len() > 0u64]
+}

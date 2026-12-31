@@ -1,0 +1,43 @@
+namespace local_answer
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Failure {
+    CannotConnect,
+    NameNotFound,
+    CertificateRefused,
+    TimedOut,
+    BrokenAnswer,
+    TooLarge,
+    UnsendableRequest,
+}
+
+pub fn Failure.text(failure: Failure, target: addresses.Target) -> str {
+    let address = target.address()
+    match failure {
+        .CannotConnect => "Cannot connect to $address"
+        .NameNotFound => "Cannot find the host of $address"
+        .CertificateRefused => "The certificate of $address was refused"
+        .TimedOut => "No answer in time from $address"
+        .BrokenAnswer => "The answer from $address cannot be read"
+        .TooLarge => "Upstream response too large"
+        .UnsendableRequest => "The request cannot be sent to $address"
+    }
+}
+
+pub fn failure_of(error: http1.client.ResponseError) -> Failure {
+    match error {
+        .BodyTooLarge { .. } | .HeadTooLarge { .. } => .TooLarge
+        .NoResponse | .Cut { .. } | .BadStatusLine | .BadHeader | .BadFraming => .BrokenAnswer
+        .UnsupportedCoding | .BadChunk | .UnexpectedUpgrade | .BadUpgrade { .. } => .BrokenAnswer
+    }
+}
+
+pub fn failure_answer(id: protocol.RequestId, failure: Failure, target: addresses.Target) -> protocol.TunnelResponse {
+    protocol.TunnelResponse {
+        id: id.clone(),
+        status: protocol.HttpStatus(502u16),
+        headers: [protocol.Header { name: "content-type", value: "text/plain; charset=utf-8" }],
+        body: std.bytes.of_str(failure.text(target)),
+        content_length: .None,
+    }
+}

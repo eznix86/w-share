@@ -1,0 +1,100 @@
+namespace addresses
+
+priv fn target(scheme: Scheme, host: str, port: u16, host_header: str) -> Target {
+    Target { scheme, host: host.clone(), port: protocol.Port(port), host_header: host_header.clone() }
+}
+
+test "what a user types as a target becomes a checked address" {
+    let cases: Vec<(str, Target)> = [
+        (":8000", target(.Http, "127.0.0.1", 8000u16, "127.0.0.1:8000")),
+        ("8.8.8.8:80", target(.Http, "8.8.8.8", 80u16, "8.8.8.8")),
+        ("localhost:3000", target(.Http, "localhost", 3000u16, "localhost:3000")),
+        ("my-app.test", target(.Http, "my-app.test", 80u16, "my-app.test")),
+        ("https://whatever.test", target(.Https, "whatever.test", 443u16, "whatever.test")),
+        ("HTTPS://Whatever.TEST:443", target(.Https, "whatever.test", 443u16, "whatever.test")),
+        ("https://whatever.test:80", target(.Https, "whatever.test", 80u16, "whatever.test:80")),
+        ("http://whatever.test:443", target(.Http, "whatever.test", 443u16, "whatever.test:443")),
+        ("  localhost:3000  \n", target(.Http, "localhost", 3000u16, "localhost:3000")),
+        ("http://localhost:8000/ignored?ignored=1#ignored", target(.Http, "localhost", 8000u16, "localhost:8000")),
+        ("localhost:3000/@evil.test", target(.Http, "localhost", 3000u16, "localhost:3000")),
+        ("localhost:3000\\@evil.test", target(.Http, "localhost", 3000u16, "localhost:3000")),
+        ("localhost:3000?u=http://a@b", target(.Http, "localhost", 3000u16, "localhost:3000")),
+        ("localhost:", target(.Http, "localhost", 80u16, "localhost")),
+        ("[::1]:3000", target(.Http, "::1", 3000u16, "[::1]:3000")),
+        ("https://[FE80::1]", target(.Https, "fe80::1", 443u16, "[fe80::1]")),
+        ("localhost:65535", target(.Http, "localhost", 65535u16, "localhost:65535")),
+        ("localhost:1", target(.Http, "localhost", 1u16, "localhost:1")),
+    ]
+    for (text, expected) in cases {
+        let found = parse_target(text)?
+
+        assert found == expected
+    }
+}
+
+test "a target that cannot be used is refused with its reason" {
+    let cases: Vec<(str, AddressError)> = [
+        ("", .EmptyHost),
+        ("http://", .EmptyHost),
+        ("http://:80", .EmptyHost),
+        ("https://user:secret@my-app.test", .UserInfo),
+        ("user@localhost:3000", .UserInfo),
+        ("localhost:0", .BadPort),
+        ("localhost:65536", .BadPort),
+        ("localhost:99999999999999999999", .BadPort),
+        ("localhost:8o", .BadPort),
+        (":abc", .BadPort),
+        ("::1", .BadHost),
+        ("[::1", .BadHost),
+        ("[::1]x", .BadHost),
+        ("[nope]:80", .BadHost),
+        ("a b", .BadHost),
+        ("bücher.test", .BadHost),
+        ("%41.test", .BadHost),
+        ("local\r\nhost", .ControlCharacter),
+        ("localhost\0", .ControlCharacter),
+        ("localhost/\x7f", .ControlCharacter),
+        ("localhost/\u{85}", .ControlCharacter),
+        ("ftp://localhost", .UnknownScheme),
+        ("ws://localhost", .UnknownScheme),
+    ]
+    for (text, expected) in cases {
+        let refusal = target_refusal(text)
+
+        assert refusal == .Some(expected)
+    }
+}
+
+test "the address of a target names its scheme and its Host" {
+    let cases: [(str, str); 3] = [
+        (":8000", "http://127.0.0.1:8000"),
+        ("https://my-app.test", "https://my-app.test"),
+        ("[::1]:3000", "http://[::1]:3000"),
+    ]
+    for (text, expected) in cases {
+        let target = parse_target(text)?
+
+        assert target.address() == expected
+    }
+}
+
+test "any accepted address gives a Host that a request can carry" (seed: u64, mut t: std.Tape) {
+    let pieces = ["a", "1", ".", "-", ":", "/", "@", "[", "]", " ", "%", "?", "#", "\\", "\n", "é", "http://", "ws://", "::1", "65536"]
+    for _ in 0u64..24u64 {
+        let text = ""
+        for _ in 0u64..t.pick(9u64) {
+            text.push(pieces[t.pick(pieces.len())])
+        }
+
+        let target_sound = match try parse_target(text) {
+            .Ok(target) => http1.parse_authority(target.host_header) is .Some(_) && target.host.len() > 0u64
+            .Err(_) => true
+        }
+        let server_sound = match try parse_server(text) {
+            .Ok(server) => http1.parse_authority(server.host_header) is .Some(_) && std.text.starts_with(server.path, "/")
+            .Err(_) => true
+        }
+
+        assert target_sound && server_sound
+    }
+}

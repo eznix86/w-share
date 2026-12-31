@@ -1,0 +1,23 @@
+namespace reconnect
+
+priv const NAME_TAKEN: str = "Requested name is already in use"
+
+pub fn outcome_of_failure(code: Option<str>, message: str) -> Outcome {
+    let .Some(known) = code else { return .OtherProtocol }
+    match known.clone() {
+        "AUTH_FAILED" => .TokenRefused
+        "RATE_LIMITED" => .AuthRateLimited
+        "NOT_REGISTERED" => .ConnectionLost
+        "REGISTER_FAILED" => outcome_of_refused_registration(message)
+        _ => .OtherProtocol
+    }
+}
+
+priv fn outcome_of_refused_registration(message: str) -> Outcome {
+    if message == NAME_TAKEN { return .NameInUse }
+    let refusals: Vec<protocol.NameRefusal> = [.Length, .Characters, .EdgeHyphen]
+    for refusal in refusals {
+        if message == refusal.text() { return .InvalidName { refusal } }
+    }
+    .RegistrationFailed
+}

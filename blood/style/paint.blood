@@ -1,0 +1,40 @@
+namespace style
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Palette {
+    Plain,
+    Ansi,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Tone {
+    Dim,
+    Cyan,
+    Gray,
+    Red,
+    BrightRed,
+    Yellow,
+    Green,
+}
+
+pub fn Palette.paint(palette: Palette, tone: Tone, text: str) -> str {
+    match palette {
+        .Plain => text.clone()
+        .Ansi => {
+            let (open, close) = codes(tone)
+            "\u{1b}[${open}m${text}\u{1b}[${close}m"
+        }
+    }
+}
+
+priv fn codes(tone: Tone) -> (u8, u8) {
+    match tone {
+        .Dim => (2u8, 22u8)
+        .Cyan => (36u8, 39u8)
+        .Gray => (90u8, 39u8)
+        .Red => (31u8, 39u8)
+        .BrightRed => (91u8, 39u8)
+        .Yellow => (33u8, 39u8)
+        .Green => (32u8, 39u8)
+    }
+}

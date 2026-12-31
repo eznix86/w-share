@@ -1,0 +1,47 @@
+namespace local_answer
+
+pub struct Asked {
+    pub id: protocol.RequestId,
+    pub method: str,
+}
+
+pub fn local_answer(asked: Asked, target: addresses.Target, move received: http1.client.Received) -> protocol.TunnelResponse {
+    let declared = received.content_length ?? 0u64
+    if declared > protocol.MAX_HTTP_BODY_BYTES || received.body.len() > protocol.MAX_HTTP_BODY_BYTES {
+        return failure_answer(asked.id, .TooLarge, target)
+    }
+    let .Some(status) = protocol.HttpStatus.check(received.status) else { return failure_answer(asked.id, .BrokenAnswer, target) }
+    let content_length: Option<u64> = if std.text.eq_ignore_ascii_case(asked.method, "HEAD") { received.content_length } else { .None }
+    let fields = tunnel_headers(received.headers)
+    let http1.client.Received { body, .. } = move received
+    protocol.TunnelResponse { id: asked.id.clone(), status, headers: move fields, body: move body, content_length }
+}
+
+priv fn tunnel_headers(fields: Vec<http1.Header>) -> Vec<protocol.Header> {
+    let single: Vec<protocol.Header> = []
+    let cookies: Vec<protocol.Header> = []
+    for header in fields {
+        let name = std.text.ascii_lower_str(header.name)
+        if name == "set-cookie" {
+            cookies.push(protocol.Header { name: move name, value: header.value.clone() })
+        } else if !is_blocked(name) {
+            single.push(protocol.Header { name: move name, value: header.value.clone() })
+        }
+    }
+    let kept = routing.combined_headers(single)
+    kept.append_move(move cookies)
+    kept
+}
+
+priv fn is_blocked(name: str) -> bool {
+    let blocked = [
+        "connection", "content-length", "cf-connecting-ip", "forwarded", "host", "keep-alive",
+        "proxy-authenticate", "proxy-authorization", "te", "trailer", "true-client-ip",
+        "transfer-encoding", "upgrade", "x-forwarded-for", "x-forwarded-host", "x-forwarded-port",
+        "x-forwarded-proto", "x-real-ip",
+    ]
+    for other in blocked {
+        if name == other { return true }
+    }
+    false
+}

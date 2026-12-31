@@ -1,0 +1,39 @@
+namespace local_answer
+
+fn local() -> addresses.Target fails { addresses.AddressError } {
+    addresses.parse_target(":8000")?
+}
+
+fn asked(method: str) -> Asked {
+    Asked { id: protocol.RequestId("r1"), method: method.clone() }
+}
+
+fn header(name: str, value: str) -> protocol.Header {
+    protocol.Header { name: name.clone(), value: value.clone() }
+}
+
+fn field(name: str, value: str) -> http1.Header {
+    http1.Header { name: name.clone(), value: value.clone() }
+}
+
+fn received(status: u16, move headers: Vec<http1.Header>, move body: Vec<u8>, content_length: Option<u64>) -> http1.client.Received {
+    http1.client.Received { status, version: .Http11, headers: move headers, body: move body, content_length }
+}
+
+fn plain_502(text: str) -> protocol.TunnelResponse {
+    protocol.TunnelResponse {
+        id: protocol.RequestId("r1"),
+        status: protocol.HttpStatus(502u16),
+        headers: [header("content-type", "text/plain; charset=utf-8")],
+        body: std.bytes.of_str(text),
+        content_length: .None,
+    }
+}
+
+fn zeros(length: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 0u64..length {
+        bytes.push(0u8)
+    }
+    bytes
+}

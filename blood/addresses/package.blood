@@ -1,0 +1,10 @@
+Package {
+    name: "addresses"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "request_target", caps: [] }
+    ]
+}

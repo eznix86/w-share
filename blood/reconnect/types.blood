@@ -1,0 +1,48 @@
+namespace reconnect
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Outcome {
+    CouldNotConnect,
+    NameNotFound,
+    CertificateRefused,
+    ConnectionLost,
+    ServerSilent,
+    TokenRefused,
+    NameInUse,
+    InvalidName { refusal: protocol.NameRefusal },
+    OriginRefused,
+    UpgradeRateLimited,
+    AuthRateLimited,
+    RegistrationFailed,
+    Redirected,
+    OtherProtocol,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Trouble {
+    CouldNotConnect,
+    NameNotFound,
+    ConnectionLost,
+    ServerSilent,
+    NameStillOpen,
+    UpgradeRateLimited,
+    AuthRateLimited,
+    RegistrationFailed,
+    Redirected,
+    OtherProtocol,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum StopReason {
+    TokenRefused,
+    OriginRefused,
+    CertificateRefused,
+    NameInUse,
+    InvalidName { refusal: protocol.NameRefusal },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Next {
+    Again { after_ns: u64, trouble: Trouble },
+    Stop { reason: StopReason },
+}

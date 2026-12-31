@@ -1,0 +1,23 @@
+namespace qr.matrix
+
+@derive(std.Eq)
+pub struct Matrix {
+    priv side: u64,
+    priv modules: Vec<bool>,
+}
+
+pub fn Matrix.new(side: u64) -> Matrix requires side > 0u64 && side <= 177u64 {
+    Matrix { side, modules: Vec.filled(side * side, false) }
+}
+
+pub fn Matrix.side(matrix: Matrix) -> u64 {
+    matrix.side
+}
+
+pub fn Matrix.is_dark(matrix: Matrix, x: u64, y: u64) -> bool requires x < matrix.side && y < matrix.side {
+    matrix.modules[y * matrix.side + x]
+}
+
+pub fn Matrix.set(mut matrix: Matrix, x: u64, y: u64, dark: bool) requires x < matrix.side && y < matrix.side {
+    matrix.modules[y * matrix.side + x] = dark
+}

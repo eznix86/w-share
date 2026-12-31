@@ -1,0 +1,34 @@
+namespace local_site
+
+priv fn header(name: str, value: str) -> protocol.Header {
+    protocol.Header { name: name.clone(), value: value.clone() }
+}
+
+priv fn lines(fields: Vec<http1.Header>) -> Vec<str> {
+    ["${field.name}: ${field.value}" for field in fields]
+}
+
+test "headers that belong to one connection are not sent on" {
+    let local = LocalSite { target: addresses.parse_target(":8000")?, host_mode: .Rewrite }
+    let headers: Vec<protocol.Header> = [
+        header("connection", "keep-alive, X-Private"),
+        header("keep-alive", "timeout=5"),
+        header("proxy-authenticate", "Basic"),
+        header("proxy-authorization", "Basic c2VjcmV0"),
+        header("proxy-connection", "keep-alive"),
+        header("te", "trailers"),
+        header("trailer", "x-checksum"),
+        header("transfer-encoding", "chunked"),
+        header("upgrade", "h2c"),
+        header("x-private", "1"),
+        header("content-length", "999"),
+        header("host", "name.share.test"),
+        header("accept-encoding", "gzip, br"),
+        header("x-kept", "yes"),
+    ]
+
+    let fields = request_headers(local, headers)
+
+    let expected: Vec<str> = ["Host: 127.0.0.1:8000", "x-kept: yes", "Accept-Encoding: identity"]
+    assert lines(fields) == expected
+}

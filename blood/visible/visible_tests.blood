@@ -1,0 +1,47 @@
+namespace visible
+
+test "a colour sequence is shown as text" {
+    let path = "/\u{1b}[31mred"
+
+    let shown = text(path)
+
+    assert shown == "/\\x1b[31mred"
+}
+
+test "line breaks, delete and the eight bit introducer are shown as text" {
+    let path = "a\r\nb\u{7f}c\u{9b}d"
+
+    let shown = text(path)
+
+    assert shown == "a\\x0d\\x0ab\\x7fc\\x9bd"
+}
+
+test "marks that reorder or break a line are shown as text" {
+    let path = "a\u{202e}b\u{2028}c\u{2066}d"
+
+    let shown = text(path)
+
+    assert shown == "a\\u{202e}b\\u{2028}c\\u{2066}d"
+}
+
+test "ordinary text in any script is left alone" {
+    let path = "/été/例え/\u{1f600}\u{a0}"
+
+    let shown = text(path)
+
+    assert shown == path
+}
+
+test "no shown text holds a control character" (seed: u64) {
+    let outside = ""
+    for i in 0u64..400u64 {
+        std.text.push_scalar(mut outside, ((i * 7u64 + seed) % 300u64).to_u32())
+    }
+
+    let shown = text(outside)
+
+    for c in shown.chars() {
+        let scalar: u32 = c
+        assert scalar >= 32u32 && !(scalar >= 127u32 && scalar <= 159u32)
+    }
+}

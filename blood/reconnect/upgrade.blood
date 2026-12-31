@@ -1,0 +1,11 @@
+namespace reconnect
+
+pub fn outcome_of_upgrade_status(status: u16) -> Outcome {
+    if status >= 300u16 && status <= 399u16 { return .Redirected }
+    match status {
+        403 => .OriginRefused
+        429 => .UpgradeRateLimited
+        502 | 503 | 504 => .CouldNotConnect
+        _ => .OtherProtocol
+    }
+}

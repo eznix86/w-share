@@ -1,0 +1,40 @@
+namespace addresses
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Scheme { Http, Https }
+
+@derive(std.Eq, std.Show)
+pub struct Target {
+    pub scheme: Scheme,
+    pub host: str,
+    pub port: protocol.Port,
+    pub host_header: str,
+}
+
+pub fn Target.address(target: Target) -> str {
+    let scheme = match target.scheme {
+        .Http => "http"
+        .Https => "https"
+    }
+    "$scheme://${target.host_header}"
+}
+
+pub fn parse_target(text: str) -> Target fails { AddressError } {
+    let trimmed = cleaned(text)?
+    let spelled = if std.text.starts_with(trimmed, ":") { "127.0.0.1$trimmed" } else { trimmed.clone() }
+    let parts = split_address(spelled)
+    let scheme: Scheme = match parts.scheme {
+        .None => .Http
+        .Some(name) => match name {
+            "http" => .Http
+            "https" => .Https
+            _ => fail AddressError.UnknownScheme
+        }
+    }
+    let default_port: protocol.Port = match scheme {
+        .Http => protocol.Port(80u16)
+        .Https => protocol.Port(443u16)
+    }
+    let endpoint = parse_endpoint(parts.authority, default_port)?
+    Target { scheme, host: endpoint.host.clone(), port: endpoint.port, host_header: endpoint.host_header.clone() }
+}

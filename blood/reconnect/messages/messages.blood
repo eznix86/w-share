@@ -1,0 +1,38 @@
+namespace reconnect.messages
+
+priv const SECOND_NS: u64 = 1_000_000_000u64
+
+pub fn message(next: reconnect.Next) -> str {
+    match next {
+        .Again { after_ns, trouble } => {
+            let seconds = after_ns / SECOND_NS + if after_ns % SECOND_NS == 0u64 { 0u64 } else { 1u64 }
+            "${what_happened(trouble)} Trying again in $seconds s."
+        }
+        .Stop { reason } => why_stopped(reason)
+    }
+}
+
+priv fn what_happened(trouble: reconnect.Trouble) -> str {
+    match trouble {
+        .CouldNotConnect => "Could not connect to the server."
+        .NameNotFound => "The server name was not found."
+        .ConnectionLost => "The connection was lost."
+        .ServerSilent => "The server stopped answering."
+        .NameStillOpen => "The server still holds your name from the last session."
+        .UpgradeRateLimited => "The server refused the connection: too many attempts."
+        .AuthRateLimited => "The server refused the token check: too many failed attempts."
+        .RegistrationFailed => "The server could not register the tunnel."
+        .Redirected => "The server sent a redirect. Check the server address."
+        .OtherProtocol => "The server sent an answer that this client does not understand."
+    }
+}
+
+priv fn why_stopped(reason: reconnect.StopReason) -> str {
+    match reason {
+        .TokenRefused => "The server refused the token. Run w-share config to set the right one."
+        .OriginRefused => "The server refused the origin of the connection. Check the server address."
+        .CertificateRefused => "The server certificate was refused. Check the server address and its certificate."
+        .NameInUse => "This name is already in use. Choose another one with --name."
+        .InvalidName { refusal } => "${refusal.text()}."
+    }
+}

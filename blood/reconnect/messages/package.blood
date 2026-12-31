@@ -1,0 +1,9 @@
+Package {
+    name: "reconnect.messages"
+    caps: []
+    deps: [
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+    ]
+    test_caps: [.Fs]
+}

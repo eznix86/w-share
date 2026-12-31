@@ -1,0 +1,2 @@
+12:34:56 PUT    /broken                                          500   45ms 2.0kb
+\e[2m12:34:56\e[22m \e[36mPUT   \e[39m /broken                                          \e[31m500\e[39m \e[90m  45ms\e[39m \e[31m2.0kb\e[39m

@@ -1,0 +1,8 @@
+Package {
+    name: "qr.layout"
+    caps: []
+    deps: [
+        Dep { name: "qr.version", caps: [] }
+        Dep { name: "qr.matrix", caps: [] }
+    ]
+}

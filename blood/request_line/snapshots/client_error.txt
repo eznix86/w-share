@@ -1,0 +1,2 @@
+23:59:59 OPTIONS /missing                                         404 1234ms 1023b
+\e[2m23:59:59\e[22m \e[36mOPTIONS\e[39m /missing                                         \e[91m404\e[39m \e[90m1234ms\e[39m \e[90m1023b\e[39m

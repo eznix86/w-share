@@ -1,0 +1,16 @@
+namespace request_target
+
+pub fn from_path(path: str) -> str ensures { r => r.len() > 0u64 } {
+    let bytes = std.bytes.of_str(path)
+    let target = if bytes.len() > 0u64 && bytes[0u64] == '/' { "" } else { "/" }
+    for index in 0u64..bytes.len() {
+        let byte = bytes[index]
+        if byte <= 32u8 || byte >= 127u8 || byte == '#' {
+            target.push("%")
+            std.text.push_hex_u64_upper(mut target, byte.to_u64(), 2u64)
+        } else {
+            target.push_byte(byte)
+        }
+    }
+    target
+}

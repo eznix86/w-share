@@ -1,0 +1,8 @@
+Package {
+    name: "qr.codewords"
+    caps: []
+    deps: [
+        Dep { name: "reed_solomon", caps: [] }
+        Dep { name: "qr.version", caps: [] }
+    ]
+}

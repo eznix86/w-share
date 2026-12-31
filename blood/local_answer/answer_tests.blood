@@ -1,0 +1,167 @@
+namespace local_answer
+
+test "an answer keeps its status, its body and its end to end headers" {
+    let headers: Vec<http1.Header> = [
+        field("Content-Type", "text/html"),
+        field("Content-Encoding", "br"),
+        field("Location", "/next"),
+        field("X-A", "1"),
+        field("x-a", "2"),
+        field("Connection", "close"),
+        field("Keep-Alive", "timeout=5"),
+        field("Content-Length", "2"),
+        field("Transfer-Encoding", "chunked"),
+        field("Trailer", "x"),
+        field("Upgrade", "h2c"),
+        field("Te", "trailers"),
+        field("Proxy-Authenticate", "Basic"),
+        field("Proxy-Authorization", "Basic"),
+        field("Host", "h"),
+        field("Forwarded", "for=1"),
+        field("X-Forwarded-For", "1"),
+        field("X-Forwarded-Host", "h"),
+        field("X-Forwarded-Port", "1"),
+        field("X-Forwarded-Proto", "http"),
+        field("X-Real-IP", "1"),
+        field("CF-Connecting-IP", "1"),
+        field("True-Client-IP", "1"),
+    ]
+    let answer = received(302u16, move headers, std.bytes.of_str("ok"), .Some(2u64))
+
+    let response = local_answer(asked("GET"), local()?, move answer)
+
+    let expected = protocol.TunnelResponse {
+        id: protocol.RequestId("r1"),
+        status: protocol.HttpStatus(302u16),
+        headers: [header("content-type", "text/html"), header("content-encoding", "br"), header("location", "/next"), header("x-a", "1, 2")],
+        body: std.bytes.of_str("ok"),
+        content_length: .None,
+    }
+    assert response == expected
+}
+
+test "every cookie is kept in its order through the tunnel protocol" {
+    let headers: Vec<http1.Header> = [
+        field("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT"),
+        field("X-A", "1"),
+        field("set-cookie", "b=2"),
+        field("SET-COOKIE", "c=3"),
+    ]
+    let answer = received(200u16, move headers, [], .Some(0u64))
+    let response = local_answer(asked("GET"), local()?, move answer)
+    let encoded = protocol.encode_client_message(.Response { response: move response })
+    let wire = std.bytes.of_str(encoded)
+
+    let decoded = protocol.decode_client_message(wire.view_of())
+
+    let .Accepted { message } = decoded else {
+        std.test.fail_msg("the message did not decode")
+        return
+    }
+    let .Response { response: back } = message else {
+        std.test.fail_msg("the message is not a response")
+        return
+    }
+    let cookies = [entry.value.clone() for entry in back.headers if entry.name == "set-cookie"]
+    let expected: Vec<str> = ["a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT", "b=2", "c=3"]
+    assert cookies == expected
+}
+
+test "only a HEAD answer carries the content length of the local site" {
+    let cases: [(str, Option<u64>, Option<u64>); 4] = [
+        ("HEAD", .Some(300000u64), .Some(300000u64)),
+        ("head", .Some(7u64), .Some(7u64)),
+        ("HEAD", .None, .None),
+        ("GET", .Some(300000u64), .None),
+    ]
+    for (method, declared, expected) in cases {
+        let answer = received(200u16, [], [], declared)
+
+        let response = local_answer(asked(method), local()?, move answer)
+
+        assert response.content_length == expected
+    }
+}
+
+test "a body at the limit passes" {
+    let answer = received(200u16, [], zeros(protocol.MAX_HTTP_BODY_BYTES), .None)
+
+    let response = local_answer(asked("GET"), local()?, move answer)
+
+    assert response.status == 200u16
+    assert response.body.len() == protocol.MAX_HTTP_BODY_BYTES
+}
+
+test "a body one byte above the limit becomes a 502" {
+    let answer = received(200u16, [], zeros(protocol.MAX_HTTP_BODY_BYTES + 1u64), .None)
+
+    let response = local_answer(asked("GET"), local()?, move answer)
+
+    assert response == plain_502("Upstream response too large")
+}
+
+test "a declared length above the limit becomes a 502 also for HEAD" {
+    let answer = received(200u16, [], [], .Some(protocol.MAX_HTTP_BODY_BYTES + 1u64))
+
+    let response = local_answer(asked("HEAD"), local()?, move answer)
+
+    assert response == plain_502("Upstream response too large")
+}
+
+test "a status that a response cannot carry becomes a 502" {
+    let answer = received(99u16, [], [], .None)
+
+    let response = local_answer(asked("GET"), local()?, move answer)
+
+    assert response == plain_502("The answer from http://127.0.0.1:8000 cannot be read")
+}
+
+test "a failure is a 502 that names only the target address" {
+    let target = addresses.parse_target("http://localhost:3000/private/path?token=1")?
+
+    let response = failure_answer(protocol.RequestId("r1"), .CannotConnect, target)
+
+    assert response == plain_502("Cannot connect to http://localhost:3000")
+}
+
+test "each failure reads as in its snapshot" {
+    let cases: Vec<(str, Failure)> = [
+        ("cannot-connect", .CannotConnect),
+        ("name-not-found", .NameNotFound),
+        ("certificate-refused", .CertificateRefused),
+        ("timed-out", .TimedOut),
+        ("broken-answer", .BrokenAnswer),
+        ("too-large", .TooLarge),
+        ("unsendable-request", .UnsendableRequest),
+    ]
+    let target = local()?
+    provide { std.sys.Host } {
+        for (name, failure) in cases {
+            let expected = std.sys.Fs.read_text("local_answer/snapshots/$name.txt")?
+
+            let text = failure.text(target)
+
+            assert "$text\n" == expected
+        }
+    }
+}
+
+test "an error of the response reader becomes a failure" {
+    let cases: Vec<(http1.client.ResponseError, Failure)> = [
+        (.BodyTooLarge { max: 1u64 }, .TooLarge),
+        (.HeadTooLarge { max: 1u64 }, .TooLarge),
+        (.NoResponse, .BrokenAnswer),
+        (.Cut { part: .Body }, .BrokenAnswer),
+        (.BadStatusLine, .BrokenAnswer),
+        (.BadHeader, .BrokenAnswer),
+        (.BadFraming, .BrokenAnswer),
+        (.UnsupportedCoding, .BrokenAnswer),
+        (.BadChunk, .BrokenAnswer),
+        (.UnexpectedUpgrade, .BrokenAnswer),
+    ]
+    for (error, expected) in cases {
+        let failure = failure_of(error)
+
+        assert failure == expected
+    }
+}

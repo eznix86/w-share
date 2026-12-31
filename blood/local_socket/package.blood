@@ -1,0 +1,14 @@
+Package {
+    name: "local_socket"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "headers", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "request_target", caps: [] }
+    ]
+}

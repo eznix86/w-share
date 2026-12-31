@@ -1,0 +1,2 @@
+Assigned URL \e[36mhttps://amber.share.example.com\e[39m
+\e[2mForwarding to http://127.0.0.1:8000/\e[22m

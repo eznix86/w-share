@@ -1,0 +1,2 @@
+01:01:01 POST   /login                                           302    7ms 12b
+\e[2m01:01:01\e[22m \e[36mPOST  \e[39m /login                                           \e[33m302\e[39m \e[90m   7ms\e[39m \e[90m12b\e[39m

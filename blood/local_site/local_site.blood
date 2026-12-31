@@ -1,0 +1,43 @@
+namespace local_site
+
+pub struct LocalSite {
+    pub target: addresses.Target,
+    pub host_mode: host_header.HostMode,
+}
+
+pub fn request_headers(site: LocalSite, tunnel_headers: Vec<protocol.Header>) -> Vec<http1.Header> {
+    let forwarded = protocol.header_value(tunnel_headers, "x-forwarded-host")
+    let host = host_header.forward_host(site.host_mode, host_header.HostText(site.target.host_header.clone()), forwarded)
+    let fields: Vec<http1.Header> = [http1.Header { name: "Host", value: move host }]
+    let listed = connection_names(tunnel_headers)
+    for header in tunnel_headers {
+        if !is_replaced(header.name) && !headers.is_hop_by_hop(header.name) && !is_listed(listed, header.name) {
+            fields.push(http1.Header { name: header.name.clone(), value: header.value.clone() })
+        }
+    }
+    fields.push(http1.Header { name: "Accept-Encoding", value: "identity" })
+    fields
+}
+
+priv fn is_replaced(name: str) -> bool {
+    headers.same_name(name, "host") || headers.same_name(name, "content-length") || headers.same_name(name, "accept-encoding")
+}
+
+priv fn connection_names(fields: Vec<protocol.Header>) -> Vec<str> {
+    let names: Vec<str> = []
+    for header in fields {
+        if headers.same_name(header.name, "connection") {
+            for item in headers.list_items(header.value) {
+                names.push(item.clone())
+            }
+        }
+    }
+    names
+}
+
+priv fn is_listed(names: Vec<str>, name: str) -> bool {
+    for listed in names {
+        if headers.same_name(listed, name) { return true }
+    }
+    false
+}

@@ -1,0 +1,113 @@
+namespace local_socket
+
+priv const KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+
+priv fn header(name: str, value: str) -> protocol.Header {
+    protocol.Header { name: name.clone(), value: value.clone() }
+}
+
+priv fn upgrade(move host_mode: host_header.HostMode, path: str, move headers: Vec<protocol.Header>) -> http1.client.ClientRequest fails { addresses.AddressError } {
+    let site = local_site.LocalSite { target: addresses.parse_target(":8000")?, host_mode: move host_mode }
+    upgrade_request(site, Opening { path: path.clone(), headers: move headers, key: KEY.clone() })
+}
+
+priv fn written(move host_mode: host_header.HostMode, path: str, move headers: Vec<protocol.Header>) -> str fails { addresses.AddressError, http1.client.RequestError, std.Malformed } {
+    let request = upgrade(move host_mode, path, move headers)?
+    http1.client.encode_request(request)?.to_str()?
+}
+
+test "an opening becomes an upgrade request with the offered subprotocols" {
+    let headers: Vec<protocol.Header> = [header("sec-websocket-protocol", " chat , ,superchat")]
+
+    let text = written(.Rewrite, "/live?x=1", move headers)?
+
+    assert text == "GET /live?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: chat, superchat\r\n\r\n"
+}
+
+test "the cookies and the Origin of the visitor reach the local site" {
+    let headers: Vec<protocol.Header> = [
+        header("cookie", "session=abc; theme=dark"),
+        header("origin", "https://name.share.test"),
+        header("connection", "Upgrade, x-private"),
+        header("upgrade", "websocket"),
+        header("x-private", "1"),
+        header("host", "name.share.test"),
+        header("content-length", "9"),
+    ]
+
+    let text = written(.Rewrite, "/", move headers)?
+
+    assert text == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\ncookie: session=abc; theme=dark\r\norigin: https://name.share.test\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+}
+
+test "the handshake headers of the browser are not sent to the local site" {
+    let headers: Vec<protocol.Header> = [
+        header("sec-websocket-key", "AAAAAAAAAAAAAAAAAAAAAA=="),
+        header("Sec-WebSocket-Version", "8"),
+        header("sec-websocket-accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        header("sec-websocket-extensions", "permessage-deflate"),
+    ]
+
+    let text = written(.Rewrite, "/", move headers)?
+
+    assert text == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+}
+
+test "a header with a line break makes an upgrade request that cannot be written" {
+    let headers: Vec<protocol.Header> = [header("cookie", "a=1\r\nHost: evil.test")]
+
+    let request = upgrade(.Rewrite, "/", move headers)?
+
+    assert !((try http1.client.encode_request(request)) is .Ok { .. })
+}
+
+test "the host mode picks the Host of the upgrade request" {
+    let cases: Vec<(host_header.HostMode, str)> = [
+        (.Rewrite, "127.0.0.1:8000"),
+        (.Preserve, "name.share.test"),
+        (.Fixed { host: host_header.HostText("storage.internal:9000") }, "storage.internal:9000"),
+    ]
+    for (mode, expected) in cases {
+        let headers: Vec<protocol.Header> = [header("x-forwarded-host", "name.share.test")]
+
+        let text = written(mode.clone(), "/", move headers)?
+
+        assert text == "GET / HTTP/1.1\r\nHost: $expected\r\nx-forwarded-host: name.share.test\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    }
+}
+
+test "a socket path that starts with two slashes stays a path on the target" {
+    let text = written(.Rewrite, "//evil.test/secret", [])?
+
+    assert text == "GET //evil.test/secret HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+}
+
+test "a local close becomes a tunnel close with its code and reason" {
+    let close: Option<LocalClose> = .Some(LocalClose { code: 4001u16, reason: "done" })
+
+    let message = close_message(protocol.RequestId("s1"), close)
+
+    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .Some(4001i64), reason: .Some("done") }
+    assert message == expected
+}
+
+test "a lost local socket becomes a tunnel close without code or reason" {
+    let message = close_message(protocol.RequestId("s1"), .None)
+
+    let expected = protocol.ClientMessage.ProxyClose { id: protocol.RequestId("s1"), code: .None, reason: .None }
+    assert message == expected
+}
+
+test "a close survives the tunnel protocol" {
+    let message = close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
+    let encoded = protocol.encode_client_message(message)
+    let wire = std.bytes.of_str(encoded)
+
+    let decoded = protocol.decode_client_message(wire.view_of())
+
+    let .Accepted { message: back } = decoded else {
+        std.test.fail_msg("the message did not decode")
+        return
+    }
+    assert back == close_message(protocol.RequestId("s1"), .Some(LocalClose { code: 1000u16, reason: "bye \"é\"\r\n" }))
+}

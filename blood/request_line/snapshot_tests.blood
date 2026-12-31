@@ -1,0 +1,164 @@
+namespace request_line
+
+test "a served request reads as the old client wrote it" {
+    provide { std.sys.Host } {
+        let expected = snapshot("served")?
+
+        let shown = both(52623u32, "GET", "/index.html", 200u16, 12u64, 1536u64)
+
+        assert shown == expected
+    }
+}
+
+test "an empty answer just after midnight reads as the old client wrote it" {
+    provide { std.sys.Host } {
+        let expected = snapshot("empty_body")?
+
+        let shown = both(0u32, "DELETE", "/items/7", 204u16, 0u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+test "a redirect reads as the old client wrote it" {
+    provide { std.sys.Host } {
+        let expected = snapshot("redirect")?
+
+        let shown = both(3661u32, "POST", "/login", 302u16, 7u64, 12u64)
+
+        assert shown == expected
+    }
+}
+
+test "a client error reads as the old client wrote it" {
+    provide { std.sys.Host } {
+        let expected = snapshot("client_error")?
+
+        let shown = both(86399u32, "OPTIONS", "/missing", 404u16, 1234u64, 1023u64)
+
+        assert shown == expected
+    }
+}
+
+test "a server error with a body shows its size in red" {
+    provide { std.sys.Host } {
+        let expected = snapshot("server_error")?
+
+        let shown = both(45296u32, "PUT", "/broken", 500u16, 45u64, 2048u64)
+
+        assert shown == expected
+    }
+}
+
+test "a server error without a body says error for its size" {
+    provide { std.sys.Host } {
+        let expected = snapshot("server_error_without_body")?
+
+        let shown = both(45296u32, "GET", "/down", 502u16, 30001u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+test "a path of 48 columns is shown whole" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_of_48")?
+        let path = repeated("/", "a", 47u64)
+
+        let shown = both(1u32, "GET", path, 200u16, 99999u64, 1048575u64)
+
+        assert shown == expected
+    }
+}
+
+test "a path of 49 columns is cut and marked" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_of_49")?
+        let path = repeated("/", "a", 48u64)
+
+        let shown = both(1u32, "PATCH", path, 101u16, 5u64, 1048576u64)
+
+        assert shown == expected
+    }
+}
+
+test "a long path with accents is cut between characters" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_with_accents")?
+        let path = repeated("/", "é", 60u64)
+
+        let shown = both(1u32, "GET", path, 200u16, 5u64, 10485760u64)
+
+        assert shown == expected
+    }
+}
+
+test "escape sequences in a path are shown and never sent to the terminal" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_with_escapes")?
+        let path = "/\u{1b}]0;owned\u{7}\u{1b}[2J\r\n"
+
+        let shown = both(1u32, "GET", path, 200u16, 5u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+test "a shown escape that does not fit is left out whole" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_cut_before_an_escape")?
+        let path = repeated("/", "a", 44u64)
+        path.push("\u{1b}tail")
+
+        let shown = both(1u32, "GET", path, 200u16, 5u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+test "a character of two columns that does not fit is left out whole" {
+    provide { std.sys.Host } {
+        let expected = snapshot("path_cut_before_an_emoji")?
+        let path = repeated("/", "a", 45u64)
+        path.push("\u{1f600}tail")
+
+        let shown = both(1u32, "GET", path, 200u16, 5u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+test "an escape in the method is shown and never sent to the terminal" {
+    provide { std.sys.Host } {
+        let expected = snapshot("method_with_escape")?
+
+        let shown = both(1u32, "G\u{1b}T", "/", 200u16, 5u64, 0u64)
+
+        assert shown == expected
+    }
+}
+
+priv fn repeated(head: str, unit: str, times: u64) -> str {
+    let out = head.clone()
+    for _ in 0u64..times {
+        out.push(unit)
+    }
+    out
+}
+
+priv fn both(at: u32, method: str, path: str, status: u16, duration_ms: u64, body_bytes: u64) -> str {
+    let finished = Finished {
+        at: SecondOfDay(at),
+        method: method.clone(),
+        path: path.clone(),
+        status: protocol.HttpStatus(status),
+        duration_ms,
+        body_bytes,
+    }
+    let coloured = write(finished, .Ansi).replace("\u{1b}", "\\e")
+    "${write(finished, .Plain)}\n$coloured\n"
+}
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("request_line/snapshots/$name.txt")?
+}

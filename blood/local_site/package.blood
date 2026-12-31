@@ -1,0 +1,11 @@
+Package {
+    name: "local_site"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "headers", caps: [] }
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "protocol", caps: [] }
+    ]
+}

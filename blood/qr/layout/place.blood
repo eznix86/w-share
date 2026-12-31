@@ -1,0 +1,26 @@
+namespace qr.layout
+
+priv const TIMING_COLUMN: u64 = 6u64
+
+priv fn place(mut layout: Layout, codewords: [u8]) {
+    let side = layout.modules.side()
+    let total = codewords.len() * 8u64
+    let next = 0u64
+    let right = side - 1u64
+    while right >= 1u64 {
+        if right == TIMING_COLUMN { right = TIMING_COLUMN - 1u64 }
+        let upward = (right + 1u64) & 2u64 == 0u64
+        for step in 0u64..side {
+            let y = if upward { side - 1u64 - step } else { step }
+            for x in [right, right - 1u64] {
+                if next < total && !layout.reserved.is_dark(x, y) {
+                    let shift = 7u64 - next % 8u64
+                    layout.modules.set(x, y, (codewords[next / 8u64] >> shift.to_u8()) & 1u8 == 1u8)
+                    next = next + 1u64
+                }
+            }
+        }
+        if right < 2u64 { break }
+        right = right - 2u64
+    }
+}

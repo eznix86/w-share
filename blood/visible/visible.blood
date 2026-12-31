@@ -1,0 +1,35 @@
+namespace visible
+
+pub fn text(outside: str) -> str {
+    let out = ""
+    for c in outside.chars() {
+        out.push(character(c))
+    }
+    out
+}
+
+pub fn character(c: std.text.Char) -> str {
+    let scalar: u32 = c
+    if !steers_the_terminal(scalar) {
+        let out = ""
+        std.text.push_char(mut out, c)
+        return out
+    }
+    let low = (scalar & 255u32).to_u8()
+    if scalar < 256u32 {
+        let bytes: Vec<u8> = [low]
+        return "\\x${std.enc.hex_str(bytes.view_of())}"
+    }
+    let bytes: Vec<u8> = [(scalar >> 8u32).to_u8(), low]
+    "\\u{${std.enc.hex_str(bytes.view_of())}}"
+}
+
+priv fn steers_the_terminal(scalar: u32) -> bool {
+    scalar < 32u32
+        || (scalar >= 127u32 && scalar <= 159u32)
+        || scalar == 1564u32
+        || scalar == 8206u32
+        || scalar == 8207u32
+        || (scalar >= 8232u32 && scalar <= 8238u32)
+        || (scalar >= 8294u32 && scalar <= 8297u32)
+}

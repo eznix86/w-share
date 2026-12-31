@@ -1,0 +1,48 @@
+namespace addresses
+
+priv fn server(secure: bool, host: str, port: u16, path: str, host_header: str) -> Server {
+    Server { secure, host: host.clone(), port: protocol.Port(port), path: path.clone(), host_header: host_header.clone() }
+}
+
+test "what a user types as a server becomes a checked address" {
+    let cases: Vec<(str, Server)> = [
+        ("share.example.com", server(true, "share.example.com", 443u16, "/ws", "share.example.com")),
+        ("share.example.com:8443", server(true, "share.example.com", 8443u16, "/ws", "share.example.com:8443")),
+        ("share.example.com/other?a=1", server(true, "share.example.com", 443u16, "/ws?a=1", "share.example.com")),
+        ("https://share.example.com/", server(true, "share.example.com", 443u16, "/ws", "share.example.com")),
+        ("http://127.0.0.1:8080/other", server(false, "127.0.0.1", 8080u16, "/ws", "127.0.0.1:8080")),
+        ("HTTP://Share.Example.Com:80", server(false, "share.example.com", 80u16, "/ws", "share.example.com")),
+        ("wss://share.example.com", server(true, "share.example.com", 443u16, "/", "share.example.com")),
+        ("ws://localhost:8080/custom/path?a=1", server(false, "localhost", 8080u16, "/custom/path?a=1", "localhost:8080")),
+        ("WSS://share.example.com?a=1", server(true, "share.example.com", 443u16, "/?a=1", "share.example.com")),
+        ("ws://localhost\\a\\b", server(false, "localhost", 80u16, "/a/b", "localhost")),
+        ("ws://localhost/a b", server(false, "localhost", 80u16, "/a%20b", "localhost")),
+        ("  ws://[::1]:8080/ws ", server(false, "::1", 8080u16, "/ws", "[::1]:8080")),
+    ]
+    for (text, expected) in cases {
+        let found = parse_server(text)?
+
+        assert found == expected
+    }
+}
+
+test "a server that cannot be used is refused with its reason" {
+    let cases: Vec<(str, AddressError)> = [
+        ("", .EmptyHost),
+        ("wss://", .EmptyHost),
+        (":8080", .EmptyHost),
+        ("wss://user:secret@share.example.com", .UserInfo),
+        ("share.example.com:0", .BadPort),
+        ("share.example.com:65536", .BadPort),
+        ("share example.com", .BadHost),
+        ("wss://share.example.com/\r\nX: 1", .ControlCharacter),
+        ("ftp://share.example.com", .UnknownScheme),
+        ("wss://share.example.com/ws#part", .Fragment),
+        ("https://share.example.com#part", .Fragment),
+    ]
+    for (text, expected) in cases {
+        let refusal = server_refusal(text)
+
+        assert refusal == .Some(expected)
+    }
+}

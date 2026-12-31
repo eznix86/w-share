@@ -1,0 +1,38 @@
+namespace addresses
+
+priv struct Parts {
+    scheme: Option<str>,
+    authority: str,
+    rest: str,
+}
+
+priv fn cleaned(text: str) -> str fails { AddressError } {
+    let trimmed = std.text.trim(text)
+    let bytes = std.bytes.of_str(trimmed)
+    for index in 0u64..bytes.len() {
+        let byte = bytes[index]
+        let high_control = byte == 194u8 && index + 1u64 < bytes.len() && bytes[index + 1u64] < 160u8
+        if byte < 32u8 || byte == 127u8 || high_control { fail AddressError.ControlCharacter }
+    }
+    trimmed
+}
+
+priv fn split_address(text: str) -> Parts {
+    let scheme: Option<str> = .None
+    let start: u64 = 0u64
+    let separator = std.text.find(text, "://") ?? text.len()
+    if separator < text.len() && authority_end(text, 0u64) > separator {
+        scheme = .Some(std.text.ascii_lower_str(text[0u64..separator].clone()))
+        start = separator + 3u64
+    }
+    let end = authority_end(text, start)
+    Parts { scheme, authority: text[start..end].clone(), rest: text[end..text.len()].clone() }
+}
+
+priv fn authority_end(text: str, from: u64) -> u64 {
+    for index in from..text.len() {
+        let byte = text.byte(index)
+        if byte == '/' || byte == '\\' || byte == '?' || byte == '#' { return index }
+    }
+    text.len()
+}

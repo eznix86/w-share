@@ -1,0 +1,10 @@
+namespace qr.matrix
+
+test "a module that was set reads back and its mirror stays light" {
+    let matrix = Matrix.new(3u64)
+
+    matrix.set(2u64, 0u64, true)
+
+    assert matrix.is_dark(2u64, 0u64)
+    assert !matrix.is_dark(0u64, 2u64)
+}

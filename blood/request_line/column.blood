@@ -1,0 +1,25 @@
+namespace request_line
+
+priv const CUT_MARK: str = "…"
+
+priv fn cut_to(outside: str, width: u64) -> str requires width > 0u64 {
+    let out = ""
+    let used = 0u64
+    let bytes_before_mark = 0u64
+    let used_before_mark = 0u64
+    for c in outside.chars() {
+        let piece = visible.character(c)
+        used = used + columns_of(piece)
+        if used > width {
+            let cut = out[0u64..bytes_before_mark].clone()
+            cut.push(CUT_MARK)
+            return padded_end(cut, used_before_mark + 1u64, width)
+        }
+        out.push(piece)
+        if used < width {
+            bytes_before_mark = out.len()
+            used_before_mark = used
+        }
+    }
+    padded_end(out, used, width)
+}

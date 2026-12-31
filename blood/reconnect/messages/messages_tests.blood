@@ -1,0 +1,183 @@
+namespace reconnect.messages
+
+test "the message for could not connect reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("could_not_connect")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .CouldNotConnect })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name not found reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_not_found")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .NameNotFound })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for connection lost reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("connection_lost")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .ConnectionLost })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for server silent reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("server_silent")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .ServerSilent })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name still open reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_still_open")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .NameStillOpen })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for upgrade rate limited reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("upgrade_rate_limited")?
+
+        let shown = message(.Again { after_ns: 60_000_000_000u64, trouble: .UpgradeRateLimited })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for registration failed reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("registration_failed")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .RegistrationFailed })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for other protocol reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("other_protocol")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .OtherProtocol })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for token refused reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("token_refused")?
+
+        let shown = message(.Stop { reason: .TokenRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for certificate refused reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("certificate_refused")?
+
+        let shown = message(.Stop { reason: .CertificateRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name in use reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_in_use")?
+
+        let shown = message(.Stop { reason: .NameInUse })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name of wrong length reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_of_wrong_length")?
+
+        let shown = message(.Stop { reason: .InvalidName { refusal: .Length } })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name of wrong characters reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_of_wrong_characters")?
+
+        let shown = message(.Stop { reason: .InvalidName { refusal: .Characters } })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for name with edge hyphen reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("name_with_edge_hyphen")?
+
+        let shown = message(.Stop { reason: .InvalidName { refusal: .EdgeHyphen } })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for auth rate limited reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("auth_rate_limited")?
+
+        let shown = message(.Again { after_ns: 300_000_000_000u64, trouble: .AuthRateLimited })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for redirected reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("redirected")?
+
+        let shown = message(.Again { after_ns: 2_000_000_000u64, trouble: .Redirected })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for origin refused reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("origin_refused")?
+
+        let shown = message(.Stop { reason: .OriginRefused })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "a wait that is not a whole second is told rounded up" {
+    let next = reconnect.Next.Again { after_ns: 1_500_000_000u64, trouble: .ConnectionLost }
+
+    let shown = message(next)
+
+    assert shown == "The connection was lost. Trying again in 2 s."
+}
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("reconnect/messages/snapshots/$name.txt")?
+}

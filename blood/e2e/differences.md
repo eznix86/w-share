@@ -55,6 +55,49 @@ The suite above judges the server only. These points are covered by `blood test`
 | Settings read | Broken and missing look the same | Both mean nothing saved, the result tells them apart |
 | Settings file over 64 KiB | Read | Not usable |
 
+## Client
+
+What the Blood client's request, answer and address packages do differently from the Bun client. No suite judges these points yet: the unit tests do.
+
+| Point | Bun today | Blood |
+|---|---|---|
+| `Accept-Encoding` to the local site | The browser's value, else `gzip, deflate, br, zstd`. The body is decoded and `content-encoding` is dropped | `identity`. If an encoded body comes anyway, it keeps its `content-encoding` |
+| Headers added to the local request | `User-Agent: Bun/x`, `Accept: */*` and `Connection: keep-alive` when missing | None |
+| Hop-by-hop headers from the tunnel, and headers named in `Connection` | Given to `fetch` | Not sent on |
+| `GET` or `HEAD` with a body | `fetch` refuses, the browser gets 502 | Sent with its `Content-Length` |
+| Path with `.` or `..`, `\`, a tab or a line break | Rewritten by the URL parser | Sent as it is. A byte that cannot stand on the request line is percent encoded |
+| `#` in a path | The rest is dropped | Sent as `%23` |
+| Header from the tunnel with a bad name or value | No answer | The request cannot be written, so it can be answered with 502 |
+| `preserve` with a forwarded host that is not a host | Sent as it is | The target host |
+| `--host-header` with port 0, a port above 65535 or a bad IPv6 literal | Accepted | Refused |
+| Failure text in the 502 | The message of the runtime | A fixed text that names at most the target address |
+| User name or password in the target or the server | Accepted | Refused |
+| Scheme such as `ftp://` in the target or the server | Read as a host name | Refused |
+| Host with non-ASCII letters or `%` | Converted | Refused |
+| Short IPv4 forms such as `8000` or `127.1`, long IPv6 forms | Rewritten to the full or short form | Kept as typed, in lower case |
+| Server path of a `ws` or `wss` URL with `.` or `..` | Normalised | Kept as typed |
+| Headers of the visitor on a local WebSocket | None: only the target `Host` and the subprotocols. `--host-header` does not apply | `Cookie`, `Origin` and the other end to end headers, as for a request, without `Sec-WebSocket-*`. The `Host` follows `--host-header` |
+| Subprotocol offered twice to the local site | The socket is closed | Sent as offered |
+| Control characters and escape sequences in a request method or path | Sent to the terminal as they are | Shown escaped, such as `\x1b` or `\u{202e}`. Marks that reorder or break a line too |
+| Cut of a long path | Can split a character of two UTF-16 units | Never splits a character or a shown escape |
+| When colour is off | `chalk` decides: terminal, `FORCE_COLOR`, `--no-color`, `TERM`, CI variables. `NO_COLOR` is not read | Off when `NO_COLOR` has a value or the output is not a terminal. Nothing else is read |
+| QR code of a text with only digits, or only capitals and ` $%*+-./:` | The shorter numeric or alphanumeric mode | Byte mode. A public URL has small letters, so it is drawn the same |
+| QR code of an empty text or of more than 200 bytes | Drawn | Refused |
+| Delay before the next try | Always 2 seconds | 2 seconds, doubled for each failure in a row up to 30. Back to 2 after a registered session |
+| Refused token | Tries again | Stops |
+| Refused server certificate | Tries again | Stops |
+| Name in use that this client never had | Tries again | Stops |
+| Name in use that this client had before | Tries again | Tries again |
+| Name the server calls invalid | Tries again | Stops |
+| Upgrade refused with 429 | Tries again after 2 seconds | Waits at least 60 seconds |
+| `RATE_LIMITED` after wrong tokens | Tries again after 2 seconds | Waits at least 300 seconds |
+| Upgrade refused with 403 (origin) | Tries again | Stops |
+| Redirect on the upgrade | Not verified whether it is followed | Not followed. Says to check the server address, then tries again |
+| Lines when a tunnel opens | Drawn by the prompt library, with its marks and gutter | The same text and colours, one item per line |
+| Escapes in the assigned URL | Sent to the terminal as they are | Shown escaped |
+| URL that does not fit in a QR code | Drawn up to the limit of the library | A line says that it does not fit |
+| Text for a lost or refused session | The text of the server or of the runtime | A fixed text of the client. It never holds text from the server |
+
 ## Linux
 
 Run `blood/e2e/linux/run.sh` (needs Docker). It builds with the pinned Blood release, runs the gates, this suite, checks of the native process and a stop as process 1. The last line starts with `LINUX OK` or `LINUX FAILED`.

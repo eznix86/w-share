@@ -1,0 +1,53 @@
+namespace addresses
+
+@derive(std.Eq, std.Show)
+pub struct Server {
+    pub secure: bool,
+    pub host: str,
+    pub port: protocol.Port,
+    pub path: str,
+    pub host_header: str,
+}
+
+@derive(Copy)
+priv struct Way {
+    secure: bool,
+    keeps_path: bool,
+}
+
+pub fn parse_server(text: str) -> Server fails { AddressError } {
+    let parts = split_address(cleaned(text)?)
+    let way = server_way(parts.scheme)?
+    let default_port: protocol.Port = if way.secure { protocol.Port(443u16) } else { protocol.Port(80u16) }
+    let endpoint = parse_endpoint(parts.authority, default_port)?
+    if std.text.find_byte_from(parts.rest, 0u64, { byte => byte == '#' }) is .Some(_) { fail AddressError.Fragment }
+    Server {
+        secure: way.secure,
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+        path: server_path(parts.rest, way.keeps_path),
+        host_header: endpoint.host_header.clone(),
+    }
+}
+
+priv fn server_way(scheme: Option<str>) -> Way fails { AddressError } {
+    let .Some(name) = scheme else { return Way { secure: true, keeps_path: false } }
+    match name {
+        "ws" => Way { secure: false, keeps_path: true }
+        "wss" => Way { secure: true, keeps_path: true }
+        "http" => Way { secure: false, keeps_path: false }
+        "https" => Way { secure: true, keeps_path: false }
+        _ => fail AddressError.UnknownScheme
+    }
+}
+
+priv fn server_path(rest: str, keeps_path: bool) -> str {
+    let query_start = std.text.find(rest, "?") ?? rest.len()
+    let path = if keeps_path {
+        std.text.replace_ascii_byte(rest[0u64..query_start].clone(), '\\', '/')
+    } else {
+        protocol.WS_PATH.clone()
+    }
+    let spelled = if path.len() == 0u64 { "/" } else { path.clone() }
+    request_target.from_path("$spelled${rest[query_start..rest.len()]}")
+}

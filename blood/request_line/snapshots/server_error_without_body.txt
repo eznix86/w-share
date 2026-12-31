@@ -1,0 +1,2 @@
+12:34:56 GET    /down                                            502 30001ms error
+\e[2m12:34:56\e[22m \e[36mGET   \e[39m /down                                            \e[31m502\e[39m \e[90m30001ms\e[39m \e[31merror\e[39m

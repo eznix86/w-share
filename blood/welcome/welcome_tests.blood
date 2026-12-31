@@ -1,0 +1,64 @@
+namespace welcome
+
+test "an opened tunnel tells its URL and its target" {
+    provide { std.sys.Host } {
+        let expected = snapshot("without_qr")?
+
+        let shown = opened("https://amber.share.example.com", .Hidden, .Plain)
+
+        assert shown == expected
+    }
+}
+
+test "the QR code stands between the URL and the target when asked for" {
+    provide { std.sys.Host } {
+        let expected = snapshot("with_qr")?
+
+        let shown = opened("https://amber.share.example.com", .Shown, .Plain)
+
+        assert shown == expected
+    }
+}
+
+test "the URL is cyan and the target line is dim" {
+    provide { std.sys.Host } {
+        let expected = snapshot("in_colour")?
+
+        let shown = opened("https://amber.share.example.com", .Hidden, .Ansi)
+
+        assert shown == expected
+    }
+}
+
+test "escapes in the URL from the server are shown and never sent to the terminal" {
+    provide { std.sys.Host } {
+        let expected = snapshot("url_with_escapes")?
+
+        let shown = opened("https://a\u{1b}[2J\r\n.example.com", .Hidden, .Plain)
+
+        assert shown == expected
+    }
+}
+
+test "a URL too long for a QR code is still told and the code is said to be missing" {
+    provide { std.sys.Host } {
+        let expected = snapshot("url_too_long_for_qr")?
+        let url = "https://"
+        for _ in 0u64..200u64 {
+            url.push("a")
+        }
+
+        let shown = opened(url, .Shown, .Plain)
+
+        assert shown == expected
+    }
+}
+
+priv fn opened(url: str, qr: QrChoice, palette: style.Palette) -> str {
+    let shown = lines(Opened { url: url.clone(), target: "http://127.0.0.1:8000/", qr }, palette)
+    shown.replace("\u{1b}", "\\e")
+}
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("welcome/snapshots/$name.txt")?
+}

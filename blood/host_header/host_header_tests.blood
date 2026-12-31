@@ -1,0 +1,75 @@
+namespace host_header
+
+priv fn refused(option: str) -> bool {
+    !((try parse_host_mode(option)) is .Ok { .. })
+}
+
+priv fn fixed(host: str) -> HostMode { .Fixed { host: HostText(host.clone()) } }
+
+test "the host header option is read as one of three modes" {
+    let cases: Vec<(str, HostMode)> = [
+        ("", .Rewrite),
+        ("rewrite", .Rewrite),
+        ("  rewrite  ", .Rewrite),
+        ("preserve", .Preserve),
+        ("example.com", fixed("example.com")),
+        (" storage.internal:9000 ", fixed("storage.internal:9000")),
+        ("[::1]", fixed("[::1]")),
+        ("[::1]:8080", fixed("[::1]:8080")),
+        ("example.com:65535", fixed("example.com:65535")),
+    ]
+    for (option, expected) in cases {
+        let mode = parse_host_mode(option)?
+
+        assert mode == expected
+    }
+}
+
+test "a host header option that is not a host is refused" {
+    let cases: [str; 12] = [
+        "bad value/with spaces",
+        "a_b",
+        "example.com/path",
+        "user@example.com",
+        "example.com:",
+        "example.com:0",
+        "example.com:65536",
+        "example.com:000080",
+        "[::::]",
+        "::1",
+        "a\r\nX: 1",
+        "bücher.test",
+    ]
+    for option in cases {
+        assert refused(option)
+    }
+}
+
+test "each mode decides the Host that the local site gets" {
+    let cases: Vec<(HostMode, Option<str>, str)> = [
+        (.Rewrite, .None, "127.0.0.1:8000"),
+        (.Rewrite, .Some("name.share.test"), "127.0.0.1:8000"),
+        (.Preserve, .Some("name.share.test"), "name.share.test"),
+        (.Preserve, .Some("name.share.test:4443"), "name.share.test:4443"),
+        (.Preserve, .None, "127.0.0.1:8000"),
+        (.Preserve, .Some(""), "127.0.0.1:8000"),
+        (.Preserve, .Some("a.test, b.test"), "127.0.0.1:8000"),
+        (fixed("storage.internal:9000"), .Some("name.share.test"), "storage.internal:9000"),
+        (fixed("storage.internal:9000"), .None, "storage.internal:9000"),
+    ]
+    for (mode, forwarded, expected) in cases {
+        let host = forward_host(mode, HostText("127.0.0.1:8000"), forwarded)
+
+        assert host == expected
+    }
+}
+
+test "the refusal of a host header option reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = std.sys.Fs.read_text("host_header/snapshots/bad-host-mode.txt")?
+
+        let text = BadHostMode {}.text()
+
+        assert "$text\n" == expected
+    }
+}

@@ -1,0 +1,70 @@
+namespace qr.version
+
+pub type Version = u8 where self >= 1u8 && self <= 9u8
+
+pub const LARGEST: u8 = 9u8
+
+pub fn side(version: Version) -> u64 {
+    number(version) * 4u64 + 17u64
+}
+
+pub fn block_count(version: Version) -> u64 {
+    if number(version) <= 5u64 { 1u64 } else { 2u64 }
+}
+
+pub fn correction_per_block(version: Version) -> u64 {
+    match number(version) {
+        1 => 7u64
+        2 => 10u64
+        3 => 15u64
+        4 => 20u64
+        5 => 26u64
+        6 => 18u64
+        7 => 20u64
+        8 => 24u64
+        _ => 30u64
+    }
+}
+
+pub fn total_codewords(version: Version) -> u64 {
+    match number(version) {
+        1 => 26u64
+        2 => 44u64
+        3 => 70u64
+        4 => 100u64
+        5 => 134u64
+        6 => 172u64
+        7 => 196u64
+        8 => 242u64
+        _ => 292u64
+    }
+}
+
+pub fn data_codewords(version: Version) -> u64 {
+    total_codewords(version) - block_count(version) * correction_per_block(version)
+}
+
+pub fn byte_capacity(version: Version) -> u64 {
+    data_codewords(version) - 2u64
+}
+
+pub fn smallest_for(bytes: u64) -> Option<Version> {
+    for candidate in 1u8..=LARGEST {
+        let version = Version(candidate)
+        if bytes <= byte_capacity(version) { return .Some(version) }
+    }
+    .None
+}
+
+pub fn alignment_centres(version: Version) -> Vec<u64> {
+    let n = number(version)
+    if n == 1u64 { return [] }
+    let last = side(version) - 7u64
+    if n < 7u64 { return [6u64, last] }
+    [6u64, (6u64 + last) / 2u64, last]
+}
+
+priv fn number(version: Version) -> u64 {
+    let value: u8 = version
+    value.to_u64()
+}

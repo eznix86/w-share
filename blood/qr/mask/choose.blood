@@ -1,0 +1,22 @@
+namespace qr.mask
+
+pub fn best(layout: qr.layout.Layout) -> qr.matrix.Matrix {
+    let chosen = masked(layout, qr.layout.Mask(0u8))
+    let lowest = penalty(chosen)
+    for number in 1u8..8u8 {
+        let candidate = masked(layout, qr.layout.Mask(number))
+        let score = penalty(candidate)
+        if score < lowest {
+            chosen = move candidate
+            lowest = score
+        }
+    }
+    chosen
+}
+
+priv fn masked(layout: qr.layout.Layout, mask: qr.layout.Mask) -> qr.matrix.Matrix {
+    let modules = layout.modules.clone()
+    apply(mut modules, layout.reserved, mask)
+    qr.layout.write_format(mut modules, mask)
+    modules
+}
