@@ -1,4 +1,4 @@
-namespace protocol
+namespace headers
 
 test "a single character is a token only if it is a token character" {
     let token_characters = "!#$$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"

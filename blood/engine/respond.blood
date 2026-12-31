@@ -55,9 +55,9 @@ priv fn encoded(move response: http1.Response, framing: Framing) -> (u16, Vec<u8
     }
 }
 
-priv fn declares_length(headers: Vec<http1.Header>) -> bool {
-    for header in headers {
-        if header.name == "content-length" { return true }
+priv fn declares_length(fields: Vec<http1.Header>) -> bool {
+    for header in fields {
+        if headers.same_name(header.name, "content-length") { return true }
     }
     false
 }

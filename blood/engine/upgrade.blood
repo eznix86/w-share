@@ -6,19 +6,19 @@ priv struct Handshake {
     host: str,
 }
 
-priv fn handshake_of(headers: Vec<protocol.Header>) -> Option<str> {
-    if (header_of(headers, "sec-websocket-version") ?? "") != "13" { return .None }
-    let .Some(key) = header_of(headers, "sec-websocket-key") else { return .None }
+priv fn handshake_of(fields: Vec<protocol.Header>) -> Option<str> {
+    if (protocol.header_value(fields, "sec-websocket-version") ?? "") != "13" { return .None }
+    let .Some(key) = protocol.header_value(fields, "sec-websocket-key") else { return .None }
     try { .Some(websocket.accept_key(key)?) } catch {
         websocket.InvalidKey { .. } => .None
     }
 }
 
-priv fn switching_protocols(accept: str, headers: Vec<protocol.Header>) -> Option<Vec<u8>> {
+priv fn switching_protocols(accept: str, fields: Vec<protocol.Header>) -> Option<Vec<u8>> {
     let offered: Vec<http1.Header> = []
-    if header_of(headers, "sec-websocket-protocol") is .Some(list) {
-        let first = list.split(",")[0u64].trim()
-        if protocol.is_token(first) { offered.push(http1.Header { name: "Sec-WebSocket-Protocol", value: first.clone() }) }
+    if protocol.header_value(fields, "sec-websocket-protocol") is .Some(list) {
+        let first = headers.list_items(list)[0u64].clone()
+        if headers.is_token(first) { offered.push(http1.Header { name: "Sec-WebSocket-Protocol", value: move first }) }
     }
     try { .Some(http1.encode_upgrade(accept, offered)?) } catch {
         http1.EncodeError.BadStatus { .. }
@@ -35,7 +35,7 @@ priv fn serve_tunnel_upgrade(mut engine: Engine, mut turn: Turn, serial: u64, vi
         let _ = respond(mut engine, mut turn, serial, visit.framing, plain(429u16, "Too many WebSocket upgrade attempts"))
         return
     }
-    let origin = header_of(visit.headers, "origin")
+    let origin = protocol.header_value(visit.headers, "origin")
     if !access.origin_allowed(origin, engine.settings.domain) {
         log_origin_rejected(mut turn, client_ip, origin ?? "")
         let _ = respond(mut engine, mut turn, serial, visit.framing, plain(403u16, "WebSocket origin not allowed"))

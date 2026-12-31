@@ -1,10 +1,10 @@
-namespace protocol
+namespace headers
 
-pub fn is_token(text: str) -> bool {
-    for index in 0u64..text.len() {
-        if !is_token_byte(text.byte(index)) { return false }
+pub fn is_token(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if !is_token_byte(bytes[i]) { return false }
     }
-    text.len() > 0u64
+    bytes.len > 0
 }
 
 priv fn is_token_byte(byte: u8) -> bool {

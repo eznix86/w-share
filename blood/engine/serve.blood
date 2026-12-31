@@ -14,7 +14,7 @@ priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>
         serve_tunnel_upgrade(mut engine, mut turn, serial, visit, move upgrade)
         return
     }
-    let host = header_of(visit.headers, "host") ?? ""
+    let host = protocol.header_value(visit.headers, "host") ?? ""
     let .Some(subdomain) = routing.subdomain_of(host, engine.settings.domain) else {
         serve_root(mut engine, mut turn, serial, visit)
         return
@@ -24,7 +24,7 @@ priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>
         let _ = respond(mut engine, mut turn, serial, visit.framing, not_found())
         return
     }
-    if route.auth is .Some(required) && !access.basic_auth_accepts(required, header_of(visit.headers, "authorization")) {
+    if route.auth is .Some(required) && !access.basic_auth_accepts(required, protocol.header_value(visit.headers, "authorization")) {
         let _ = respond(mut engine, mut turn, serial, visit.framing, challenge())
         return
     }
@@ -49,10 +49,6 @@ priv fn visit_of(engine: Engine, peer: Option<u32>, move request: http1.Request)
 priv fn path_of(target: str) -> str {
     let end = std.text.find(target, "?") ?? target.len()
     target[0u64..end].clone()
-}
-
-priv fn header_of(headers: Vec<protocol.Header>, name: str) -> Option<str> {
-    protocol.header_value(headers, name)
 }
 
 priv fn serve_root(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit) {

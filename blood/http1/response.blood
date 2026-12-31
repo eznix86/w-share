@@ -75,26 +75,26 @@ pub fn encode_continue() -> Vec<u8> {
     out
 }
 
-pub fn encode_upgrade(accept_key: str, headers: Vec<Header>) -> Vec<u8> fails { EncodeError } {
-    let .Some(key) = field_bytes(accept_key) else { fail EncodeError.BadAcceptKey }
+pub fn encode_upgrade(accept_key: str, fields: Vec<Header>) -> Vec<u8> fails { EncodeError } {
+    let .Some(key) = headers.field_bytes(accept_key) else { fail EncodeError.BadAcceptKey }
     let out: Vec<u8> = []
     out.push_str("HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
     push_field(mut out, "Sec-WebSocket-Accept", key.view_of())
-    let _ = push_caller_headers(mut out, headers)?
+    let _ = push_caller_headers(mut out, fields)?
     out.push_str("\r\n")
     out
 }
 
-priv fn push_caller_headers(mut out: Vec<u8>, headers: Vec<Header>) -> Vec<u64> fails { EncodeError } {
-    let named = connection_names(headers)?
+priv fn push_caller_headers(mut out: Vec<u8>, fields: Vec<Header>) -> Vec<u64> fails { EncodeError } {
+    let named = connection_names(fields)?
     let lengths: Vec<u64> = []
-    for i in 0..headers.len() {
-        let name = headers[i].name
-        if !is_token(std.bytes.of_str(name)) { fail EncodeError.BadHeaderName { index: i } }
-        let .Some(value) = field_bytes(headers[i].value) else { fail EncodeError.BadHeaderValue { index: i } }
-        if std.text.eq_ignore_ascii_case(name, "content-length") {
+    for i in 0..fields.len() {
+        let name = fields[i].name
+        if !headers.is_token(name) { fail EncodeError.BadHeaderName { index: i } }
+        let .Some(value) = headers.field_bytes(fields[i].value) else { fail EncodeError.BadHeaderValue { index: i } }
+        if headers.same_name(name, "content-length") {
             lengths.push(i)
-        } else if !is_hop_by_hop(name, named) {
+        } else if !headers.is_hop_by_hop(name) && !is_named(name, named) {
             push_field(mut out, name, value.view_of())
         }
     }
@@ -108,11 +108,11 @@ priv fn push_field(mut out: Vec<u8>, name: str, value: [u8]) {
     out.push_str("\r\n")
 }
 
-priv fn connection_names(headers: Vec<Header>) -> Vec<str> fails { EncodeError } {
+priv fn connection_names(fields: Vec<Header>) -> Vec<str> fails { EncodeError } {
     let names: Vec<str> = []
-    for i in 0..headers.len() {
-        if std.text.eq_ignore_ascii_case(headers[i].name, "connection") {
-            for item in move list_items(headers[i].value) {
+    for i in 0..fields.len() {
+        if headers.same_name(fields[i].name, "connection") {
+            for item in move headers.list_items(fields[i].value) {
                 if names.len() == MAX_CONNECTION_ITEMS { fail EncodeError.BadHeaderValue { index: i } }
                 names.push(move item)
             }
@@ -121,16 +121,9 @@ priv fn connection_names(headers: Vec<Header>) -> Vec<str> fails { EncodeError }
     names
 }
 
-priv fn is_hop_by_hop(name: str, named: Vec<str>) -> bool {
-    let fixed = [
-        "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-        "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
-    ]
-    for other in fixed {
-        if std.text.eq_ignore_ascii_case(name, other) { return true }
-    }
+priv fn is_named(name: str, named: Vec<str>) -> bool {
     for other in named {
-        if std.text.eq_ignore_ascii_case(name, other) { return true }
+        if headers.same_name(name, other) { return true }
     }
     false
 }

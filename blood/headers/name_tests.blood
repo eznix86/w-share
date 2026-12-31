@@ -1,0 +1,17 @@
+namespace headers
+
+test "names that differ only in case are the same name" {
+    let sent = "Content-LENGTH"
+
+    let same = same_name(sent, "content-length")
+
+    assert same
+}
+
+test "a name is not the same as a longer one" {
+    let sent = "content-length-hint"
+
+    let same = same_name(sent, "content-length")
+
+    assert !same
+}

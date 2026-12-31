@@ -1,0 +1,48 @@
+namespace headers
+
+test "a field value may hold a tab, visible characters and high bytes" {
+    let value: Vec<u8> = [9u8, 32u8, 126u8, 128u8, 255u8]
+
+    let allowed = is_field_text(value.view_of())
+
+    assert allowed
+}
+
+test "a field value may hold no line break, NUL or other control byte" {
+    let values = ["a\r", "a\n", "a\r\nset-cookie: x", "\0", "\u{1F}", "\u{7F}"]
+
+    for value in values {
+        let bytes = std.bytes.of_str(value)
+
+        let allowed = is_field_text(bytes.view_of())
+
+        assert !allowed
+    }
+}
+
+test "a value is sent as one byte for each character up to latin one" {
+    let value = "a\u{80}é\u{FF}"
+
+    let bytes = field_bytes(value)
+
+    let expected: Vec<u8> = [97u8, 128u8, 233u8, 255u8]
+    assert bytes == .Some(expected)
+}
+
+test "a value above latin one or with a line break has no bytes" {
+    let values = ["\u{100}", "€", "a\r\nb"]
+
+    for value in values {
+        let bytes = field_bytes(value)
+
+        assert bytes is .None
+    }
+}
+
+test "each received byte reads as the latin one character" {
+    let received: Vec<u8> = [97u8, 128u8, 233u8, 255u8]
+
+    let text = latin1_text(received.view_of())
+
+    assert text == "a\u{80}é\u{FF}"
+}

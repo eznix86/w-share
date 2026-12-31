@@ -1,0 +1,15 @@
+namespace headers
+
+pub fn trim_blanks(bytes: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = bytes.len
+    while from < to && is_blank(bytes[from]) {
+        from += 1
+    }
+    while to > from && is_blank(bytes[to - 1]) {
+        to -= 1
+    }
+    bytes[from..to]
+}
+
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == 9u8 }

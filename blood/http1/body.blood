@@ -83,7 +83,7 @@ priv fn parse_chunk_size(line: [u8]) -> u64 fails { BodyError } {
         digits += 1
     }
     if digits == 0 { fail BodyError.BadChunk }
-    if digits < line.len && (line[digits] != ';' || !is_field_text(line[digits..line.len])) {
+    if digits < line.len && (line[digits] != ';' || !headers.is_field_text(line[digits..line.len])) {
         fail BodyError.BadChunk
     }
     size

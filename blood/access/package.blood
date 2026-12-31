@@ -1,5 +1,8 @@
 Package {
     name: "access"
     caps: []
-    deps: [Dep { name: "protocol", caps: [] }]
+    deps: [
+        Dep { name: "headers", caps: [] }
+        Dep { name: "protocol", caps: [] }
+    ]
 }

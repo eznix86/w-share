@@ -3,60 +3,60 @@ namespace routing
 @derive(Copy)
 priv enum Leg { Request, Socket }
 
-pub fn combined_headers(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
+pub fn combined_headers(fields: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
     let names: Vec<str> = []
-    for header in headers {
+    for header in fields {
         names.push(std.text.ascii_lower_str(header.name))
     }
     let leaders = first_appearances(names)
     let slots: Vec<u64> = []
     let combined: Vec<protocol.Header> = []
-    for index in 0u64..headers.len() {
+    for index in 0u64..fields.len() {
         let leader = leaders[index]
         if leader == index {
             slots.push(combined.len())
-            combined.push(protocol.Header { name: names[index].clone(), value: headers[index].value.clone() })
+            combined.push(protocol.Header { name: names[index].clone(), value: fields[index].value.clone() })
         } else {
             let slot = slots[leader]
             slots.push(slot)
             combined[slot].value.push(if names[index] == "cookie" { "; " } else { ", " })
-            combined[slot].value.push(headers[index].value)
+            combined[slot].value.push(fields[index].value)
         }
     }
     combined
 }
 
-pub fn request_headers_for_tunnel(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
-    headers_for_tunnel(headers, .Request)
+pub fn request_headers_for_tunnel(fields: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
+    headers_for_tunnel(fields, .Request)
 }
 
-pub fn socket_headers_for_tunnel(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
-    headers_for_tunnel(headers, .Socket)
+pub fn socket_headers_for_tunnel(fields: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
+    headers_for_tunnel(fields, .Socket)
 }
 
-pub fn append_forwarded_headers(mut headers: Vec<protocol.Header>, host: str) {
-    headers.push(protocol.Header { name: "x-forwarded-host", value: host.clone() })
-    headers.push(protocol.Header { name: "x-forwarded-proto", value: "http" })
-    headers.push(protocol.Header { name: "x-forwarded-port", value: forwarded_port(host) })
+pub fn append_forwarded_headers(mut fields: Vec<protocol.Header>, host: str) {
+    fields.push(protocol.Header { name: "x-forwarded-host", value: host.clone() })
+    fields.push(protocol.Header { name: "x-forwarded-proto", value: "http" })
+    fields.push(protocol.Header { name: "x-forwarded-port", value: forwarded_port(host) })
 }
 
-pub fn response_headers_for_browser(headers: Vec<protocol.Header>) -> Option<Vec<protocol.Header>> {
-    for header in headers {
-        if !protocol.is_token(header.name) || !is_field_value(header.value) { return .None }
+pub fn response_headers_for_browser(fields: Vec<protocol.Header>) -> Option<Vec<protocol.Header>> {
+    for header in fields {
+        if !headers.is_token(header.name) || headers.field_bytes(header.value) is .None { return .None }
     }
-    let named = connection_names(headers)
+    let named = connection_names(fields)
     let kept: Vec<protocol.Header> = []
-    for header in headers {
+    for header in fields {
         let name = std.text.ascii_lower_str(header.name)
-        if !is_framing(name) && !is_listed(named, name) {
+        if !headers.is_hop_by_hop(name) && name != "content-length" && !is_listed(named, name) {
             kept.push(protocol.Header { name: move name, value: header.value.clone() })
         }
     }
     .Some(last_values(kept))
 }
 
-priv fn headers_for_tunnel(headers: Vec<protocol.Header>, leg: Leg) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
-    let combined = combined_headers(headers)
+priv fn headers_for_tunnel(fields: Vec<protocol.Header>, leg: Leg) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
+    let combined = combined_headers(fields)
     let named = connection_names(combined)
     let kept: Vec<protocol.Header> = []
     for header in combined {
@@ -67,20 +67,20 @@ priv fn headers_for_tunnel(headers: Vec<protocol.Header>, leg: Leg) -> Vec<proto
     kept
 }
 
-priv fn last_values(headers: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= headers.len() } {
-    let names = [header.name.clone() for header in headers]
+priv fn last_values(fields: Vec<protocol.Header>) -> Vec<protocol.Header> ensures { r => r.len() <= fields.len() } {
+    let names = [header.name.clone() for header in fields]
     let leaders = first_appearances(names)
     let latest: Vec<u64> = []
-    for _ in 0u64..headers.len() {
+    for _ in 0u64..fields.len() {
         latest.push(0u64)
     }
-    for index in 0u64..headers.len() {
+    for index in 0u64..fields.len() {
         latest[leaders[index]] = index
     }
     let kept: Vec<protocol.Header> = []
-    for index in 0u64..headers.len() {
+    for index in 0u64..fields.len() {
         if names[index] == "set-cookie" || latest[leaders[index]] == index {
-            kept.push(protocol.Header { name: names[index].clone(), value: headers[index].value.clone() })
+            kept.push(protocol.Header { name: names[index].clone(), value: fields[index].value.clone() })
         }
     }
     kept
@@ -111,12 +111,12 @@ priv fn first_appearances(names: Vec<str>) -> Vec<u64> ensures { r => r.len() ==
     leaders
 }
 
-priv fn connection_names(headers: Vec<protocol.Header>) -> Vec<str> {
+priv fn connection_names(fields: Vec<protocol.Header>) -> Vec<str> {
     let names: Vec<str> = []
-    for header in headers {
-        if std.text.eq_ignore_ascii_case(header.name, "connection") {
-            for item in std.text.split(header.value, ",") {
-                names.push(std.text.ascii_lower_str(std.text.trim(item)))
+    for header in fields {
+        if headers.same_name(header.name, "connection") {
+            for item in headers.list_items(header.value) {
+                names.push(std.text.ascii_lower_str(item))
             }
         }
     }
@@ -150,17 +150,6 @@ priv fn is_blocked(name: str, leg: Leg) -> bool {
     }
 }
 
-priv fn is_framing(name: str) -> bool {
-    let framing = [
-        "connection", "content-length", "keep-alive", "proxy-authenticate", "proxy-authorization",
-        "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
-    ]
-    for other in framing {
-        if name == other { return true }
-    }
-    false
-}
-
 priv fn forwarded_port(host: str) -> str {
     let colon = std.text.find(host, ":") ?? host.len()
     if colon == host.len() || colon + 1u64 == host.len() { return "80" }
@@ -172,12 +161,4 @@ priv fn forwarded_port(host: str) -> str {
         if port > 65_535u64 { return "80" }
     }
     "$port"
-}
-
-priv fn is_field_value(value: str) -> bool {
-    for index in 0u64..value.len() {
-        let byte = value.byte(index)
-        if (byte < 32u8 && byte != 9u8) || byte == 127u8 || byte > 0xC3u8 { return false }
-    }
-    true
 }

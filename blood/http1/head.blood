@@ -47,7 +47,7 @@ priv fn parse_request_line(line: [u8]) -> Request fails { Refusal } {
     let .Some(target_end) = index_of(after_method, ' ') else { fail Refusal { status: 400 } }
     let method = line[0..method_end]
     let target = after_method[0..target_end]
-    if !is_token(method) || !is_target(target) { fail Refusal { status: 400 } }
+    if !headers.is_token(method) || !is_target(target) { fail Refusal { status: 400 } }
     let protocol = text(after_method[target_end + 1..after_method.len])?
     let version: Version = if protocol == "HTTP/1.1" {
         .Http11
@@ -105,7 +105,7 @@ priv struct Connection {
 priv fn new_connection() -> Connection { Connection { close: false, keep_alive: false, upgrade: false } }
 
 priv fn note_connection(mut connection: Connection, value: str) {
-    for item in list_items(value) {
+    for item in headers.list_items(value) {
         if std.text.eq_ignore_ascii_case(item, "close") { connection.close = true }
         if std.text.eq_ignore_ascii_case(item, "keep-alive") { connection.keep_alive = true }
         if std.text.eq_ignore_ascii_case(item, "upgrade") { connection.upgrade = true }
@@ -132,23 +132,23 @@ priv fn classify(move request: Request) -> Head fails { Refusal } {
     let websocket = false
     let expects_continue = false
     for header in request.headers {
-        if std.text.eq_ignore_ascii_case(header.name, "host") {
+        if headers.same_name(header.name, "host") {
             hosts += 1
             host = .Some(parse_authority(header.value)?)
-        } else if std.text.eq_ignore_ascii_case(header.name, "content-length") {
+        } else if headers.same_name(header.name, "content-length") {
             length = .Some(agreed_length(length, header.value)?)
-        } else if std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") {
+        } else if headers.same_name(header.name, "transfer-encoding") {
             transfer_encoded = true
-            for item in move list_items(header.value) {
+            for item in move headers.list_items(header.value) {
                 codings.push(move item)
             }
-        } else if std.text.eq_ignore_ascii_case(header.name, "connection") {
+        } else if headers.same_name(header.name, "connection") {
             note_connection(mut connection, header.value)
-        } else if std.text.eq_ignore_ascii_case(header.name, "upgrade") {
-            for item in list_items(header.value) {
+        } else if headers.same_name(header.name, "upgrade") {
+            for item in headers.list_items(header.value) {
                 if std.text.eq_ignore_ascii_case(item, "websocket") { websocket = true }
             }
-        } else if std.text.eq_ignore_ascii_case(header.name, "expect") {
+        } else if headers.same_name(header.name, "expect") {
             expects_continue = expects_continue || std.text.eq_ignore_ascii_case(header.value, "100-continue")
         }
     }
@@ -158,7 +158,7 @@ priv fn classify(move request: Request) -> Head fails { Refusal } {
     let framing: Framing = if transfer_encoded {
         if !modern || length is .Some { .. } { fail Refusal { status: 400 } }
         check_codings(codings)?
-        request.headers.retain { header => !std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") }
+        request.headers.retain { header => !headers.same_name(header.name, "transfer-encoding") }
         .Chunked
     } else {
         .Sized { length: length ?? 0 }

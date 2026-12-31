@@ -7,37 +7,37 @@ pub enum ClientIpSource {
 }
 
 pub fn ClientIpSource.header(name: str) -> Option<ClientIpSource> {
-    if !protocol.is_token(name) { return .None }
+    if !headers.is_token(name) { return .None }
     .Some(ClientIpSource.Header { name: std.text.ascii_lower_str(name) })
 }
 
-pub fn client_ip(peer: Option<u32>, headers: Vec<protocol.Header>, source: ClientIpSource) -> str ensures { r => r.len() > 0u64 } {
+pub fn client_ip(peer: Option<u32>, fields: Vec<protocol.Header>, source: ClientIpSource) -> str ensures { r => r.len() > 0u64 } {
     let .Some(bits) = peer else { return "unknown" }
     let address: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_bits(bits))
     if !is_trusted_address(address) { return address.text() }
-    forwarded_client(headers, source).unwrap_or(address).text()
+    forwarded_client(fields, source).unwrap_or(address).text()
 }
 
-priv fn forwarded_client(headers: Vec<protocol.Header>, source: ClientIpSource) -> Option<std.sys.IpAddr> {
+priv fn forwarded_client(fields: Vec<protocol.Header>, source: ClientIpSource) -> Option<std.sys.IpAddr> {
     match source {
         .ForwardedFor => {
-            let .Some(value) = protocol.header_value(headers, "x-forwarded-for") else { return .None }
+            let .Some(value) = protocol.header_value(fields, "x-forwarded-for") else { return .None }
             from_forwarded_for(value)
         }
         .Header { name } => {
-            let .Some(value) = protocol.header_value(headers, std.text.ascii_lower_str(name)) else { return .None }
+            let .Some(value) = protocol.header_value(fields, std.text.ascii_lower_str(name)) else { return .None }
             parse_hop(value.trim())
         }
     }
 }
 
 priv fn from_forwarded_for(value: str) -> Option<std.sys.IpAddr> {
-    let hops = std.text.split(value, ",")
+    let hops = headers.list_items(value)
     let reached: Option<std.sys.IpAddr> = .None
     let remaining = hops.len()
     while remaining > 0u64 {
         remaining -= 1u64
-        let .Some(address) = parse_hop(hops[remaining].trim()) else { break }
+        let .Some(address) = parse_hop(hops[remaining]) else { break }
         reached = .Some(address)
         if !is_trusted_address(address) { break }
     }

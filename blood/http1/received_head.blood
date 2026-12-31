@@ -42,7 +42,7 @@ priv fn parse_status_line(line: [u8]) -> Received fails { ResponseError }
         status = status * 10 + (line[i] - '0').to_u16()
     }
     if status < 100 || status > 599 { fail ResponseError.BadStatusLine }
-    if line.len > 12 && (line[12] != ' ' || !is_field_text(line[12..line.len])) { fail ResponseError.BadStatusLine }
+    if line.len > 12 && (line[12] != ' ' || !headers.is_field_text(line[12..line.len])) { fail ResponseError.BadStatusLine }
     Received { status, version, headers: [], body: [], content_length: .None }
 }
 
@@ -51,14 +51,14 @@ priv fn delimit(asked: Asked, mut response: Received, max_body: u64) -> Delimite
     let codings: Vec<str> = []
     let transfer_encoded = false
     for header in response.headers {
-        if std.text.eq_ignore_ascii_case(header.name, "content-length") {
+        if headers.same_name(header.name, "content-length") {
             response.content_length = .Some(declared_length(response.content_length, header.value, max_body)?)
-        } else if std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") {
+        } else if headers.same_name(header.name, "transfer-encoding") {
             transfer_encoded = true
-            for item in move list_items(header.value) {
+            for item in move headers.list_items(header.value) {
                 codings.push(move item)
             }
-        } else if std.text.eq_ignore_ascii_case(header.name, "connection") {
+        } else if headers.same_name(header.name, "connection") {
             note_connection(mut connection, header.value)
         }
     }
@@ -74,7 +74,7 @@ priv fn delimit(asked: Asked, mut response: Received, max_body: u64) -> Delimite
         try { check_codings(codings)? } catch {
             Refusal { status } => fail if status == 501 { ResponseError.UnsupportedCoding } else { ResponseError.BadFraming },
         }
-        response.headers.retain { header => !std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") }
+        response.headers.retain { header => !headers.same_name(header.name, "transfer-encoding") }
         return Delimited { decoding: .Some(.ChunkSize { seen: 0 }), persistence }
     }
     match response.content_length {

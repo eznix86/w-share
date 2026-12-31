@@ -1,0 +1,21 @@
+namespace headers
+
+test "a hop by hop name is recognised in any case" {
+    let names = ["Connection", "KEEP-ALIVE", "Proxy-Connection", "TE", "Transfer-Encoding"]
+
+    for name in names {
+        let hop_by_hop = is_hop_by_hop(name)
+
+        assert hop_by_hop
+    }
+}
+
+test "a name that only resembles a hop by hop one is end to end" {
+    let names = ["connections", "keep-alive-timeout", "tea", "content-length", "content-type"]
+
+    for name in names {
+        let hop_by_hop = is_hop_by_hop(name)
+
+        assert !hop_by_hop
+    }
+}
