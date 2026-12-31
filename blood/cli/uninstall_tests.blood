@@ -1,0 +1,38 @@
+namespace w
+
+priv fn ran_uninstall(words: Vec<str>, home: str) -> Ran fails { std.sys.IoError, std.Malformed } {
+    provide { Machine } {
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.set("PATH", "/h/bin")
+        std.sys.Fs.make_dir_all("/h/.config/w-share")?
+        ran_here(words, .None)?
+    }
+}
+
+test "warnings go to stderr and what was done to stdout" {
+    let words: Vec<str> = ["uninstall", "--purge"]
+
+    let result = ran_uninstall(words, "/h")?
+
+    assert result.code == 0u8
+    assert result.out == "Removed saved configuration: /h/.config/w-share\nw-share uninstalled\n"
+    assert result.err == "warning: w-share was not found in PATH\n"
+}
+
+test "uninstall with no home is an error" {
+    let words: Vec<str> = ["uninstall"]
+
+    let result = ran_uninstall(words, "")?
+
+    assert result.code == 1u8
+    assert result.out == ""
+    assert result.err == "error: HOME must be set to an absolute path, nothing was removed\n"
+}
+
+test "the help of this program passes the check that uninstall makes" {
+    let words: Vec<str> = ["--help"]
+
+    let result = ran(words, .None)?
+
+    assert removal_plan.is_w_share_help(result.out)
+}

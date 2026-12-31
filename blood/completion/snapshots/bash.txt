@@ -1,0 +1,41 @@
+# bash completion for w-share
+_w_share_completion() {
+  local cur prev command commands options
+
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  command="${COMP_WORDS[1]}"
+  commands="version serve http share config update uninstall completion help"
+
+  case "$prev" in
+    --auth|--client-ip-header|--domain|--host-header|--name|--port|--server)
+      return 0
+      ;;
+  esac
+
+  case "$command" in
+    version)
+      options="--json --text --help"
+      ;;
+    serve)
+      options="--domain --port --client-ip-header --help"
+      ;;
+    http|share)
+      options="--auth --host-header --name --qr --server --help"
+      ;;
+    uninstall)
+      options="--purge --help"
+      ;;
+    completion)
+      options="bash zsh fish --help"
+      ;;
+    *)
+      options="$commands --help"
+      ;;
+  esac
+
+  COMPREPLY=( $(compgen -W "$options" -- "$cur") )
+}
+
+complete -F _w_share_completion w-share

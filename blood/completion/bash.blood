@@ -1,0 +1,62 @@
+namespace completion
+
+priv fn bash_script() -> str {
+    let entries = table()
+    let commands: Vec<str> = []
+    let valued_options: Vec<str> = []
+    let arms: str = ""
+    for entry in entries {
+        for name in entry.names {
+            commands.push(name.clone())
+        }
+        for choice in entry.choices {
+            if !(choice.value is .Flag) { valued_options.push("--${choice.name}") }
+        }
+        if completes_something(entry) { arms.push(bash_arm(entry)) }
+    }
+    commands.push("help")
+    valued_options.sort()
+    let command_words = std.text.join(commands, " ")
+    let valued_pattern = std.text.join(valued_options, "|")
+    """
+        # bash completion for w-share
+        _w_share_completion() {
+          local cur prev command commands options
+
+          COMPREPLY=()
+          cur="$${COMP_WORDS[COMP_CWORD]}"
+          prev="$${COMP_WORDS[COMP_CWORD-1]}"
+          command="$${COMP_WORDS[1]}"
+          commands="$command_words"
+
+          case "$$prev" in
+            $valued_pattern)
+              return 0
+              ;;
+          esac
+
+          case "$$command" in
+        $arms    *)
+              options="$$commands --help"
+              ;;
+          esac
+
+          COMPREPLY=( $$(compgen -W "$$options" -- "$$cur") )
+        }
+
+        complete -F _w_share_completion w-share
+
+        """
+}
+
+priv fn bash_arm(entry: Entry) -> str {
+    let words: Vec<str> = []
+    if entry.operand is .Shells { words.push(SHELLS.clone()) }
+    for choice in entry.choices {
+        words.push("--${choice.name}")
+    }
+    words.push("--help")
+    let pattern = std.text.join(entry.names, "|")
+    let options = std.text.join(words, " ")
+    "    $pattern)\n      options=\"$options\"\n      ;;\n"
+}

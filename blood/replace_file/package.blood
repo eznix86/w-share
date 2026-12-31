@@ -1,0 +1,5 @@
+Package {
+    name: "replace_file"
+    caps: [.Env, .Fs]
+    ffi: Ffi {}
+}

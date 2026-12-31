@@ -1,12 +1,16 @@
 Package {
     name: "cli"
     entry: "w.main"
-    caps: [.Clock, .Env, .Net, .Process, .Random, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
     test_caps: [.Fs]
     ffi: Ffi {}
     deps: [
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }
+        Dep { name: "completion", caps: [] }
+        Dep { name: "removal_plan", caps: [] }
+        Dep { name: "replace_file", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "uninstall", caps: [.Env, .Fs, .Process], allow_ffi: true }
         Dep { name: "server", caps: [.Clock, .Net, .Process, .Random, .Stdio] }
     ]
 }

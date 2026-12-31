@@ -1,4 +1,4 @@
-Usage: w serve [options]
+Usage: w-share serve [options]
 
 Start the public tunnel server
 

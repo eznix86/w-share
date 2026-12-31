@@ -32,6 +32,29 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Unknown method such as `BREW` | 501 from Bun itself | Not decided | not tested |
 | Bare LF line ends | 505 | Not decided | not tested |
 
+## Local commands
+
+The suite above judges the server only. These points are covered by `blood test`.
+
+| Point | Bun today | Blood |
+|---|---|---|
+| `completion serve` options | `--domain`, `--port` | Also `--client-ip-header` |
+| zsh completion of the options after `version`, `serve`, `uninstall`, `completion` | Offers nothing | Offers them |
+| Unknown shell | `Unsupported shell. Expected one of: bash, zsh, fish` | `error: unsupported shell, expected one of: bash, zsh, fish` |
+| `uninstall` output | Decorated, warnings on stdout | Plain lines, warnings on stderr |
+| `HOME` empty or relative | The home of the user account is used | Refused, nothing is removed |
+| Relative `PATH` entries | Searched | Skipped |
+| `--help` check of a program | No time limit | 10 seconds |
+| Environment of the program under the `--help` check | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
+| Old `w` that is a link to `w-share` | Left as a broken link | Removed |
+| zsh block markers | Found anywhere in a line, first start to last end | Whole lines, one block at a time |
+| zsh block with no end marker | Left, no message | Left, with a warning |
+| `.zshrc` that cannot be read or is not UTF-8 | No message, other bytes may be rewritten | Left, with a warning |
+| `.zshrc` write | In place | Atomic replace, the rights and a link are kept |
+| Settings write | In place, rights set after the write | Atomic replace, the new file is 0600 before it holds the token |
+| Settings read | Broken and missing look the same | Both mean nothing saved, the result tells them apart |
+| Settings file over 64 KiB | Read | Not usable |
+
 ## Linux
 
 Run `blood/e2e/linux/run.sh` (needs Docker). It builds with the pinned Blood release, runs the gates, this suite, checks of the native process and a stop as process 1. The last line starts with `LINUX OK` or `LINUX FAILED`.

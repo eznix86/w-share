@@ -1,0 +1,231 @@
+namespace saved_settings
+
+priv const SECRET: str = "tok-hunter2"
+
+priv fn assert_private(fd: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    assert std.sys.Fs.stat_fd(fd)?.mode & 63u16 == 0u16
+}
+
+priv layer Watched: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Fs.open(path, how)?
+        if how != .Read && how != .ReadNonBlock { assert_private(fd) ?? () }
+        fd
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Fs.open_mode_os(path, how, mode)?
+        assert_private(fd) ?? ()
+        fd
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        assert_private(fd)?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        std.sys.Fs.write(path, bytes)?
+        assert std.sys.Fs.stat(path)?.mode & 63u16 == 0u16
+    }
+    ..
+}
+
+priv fn example() -> Settings {
+    Settings { server: .Some("https://share.example"), token: .Some(std.Redacted.new(SECRET.clone())) }
+}
+
+priv fn rights(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lstat(path)?.mode & 511u16
+}
+
+priv fn loaded_from(text: str) -> Reading fails { std.sys.IoError } {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.config/w-share")?
+        std.sys.write_text("/h/.config/w-share/config.json", text)?
+        load()
+    }
+}
+
+test "what is saved is read back" {
+    provide { std.sys.MemFs, std.sys.Env.Test, replace_file.FileRights.Ignored } {
+        std.sys.Env.Test.set("HOME", "/h")
+        save(example())?
+
+        let found = load().settings()
+
+        assert found.server == .Some("https://share.example")
+        assert token_is(found, SECRET)
+    }
+}
+
+priv fn token_is(settings: Settings, expected: str) -> bool {
+    match settings.token {
+        .Some(token) => token.eq_str(expected),
+        .None => false,
+    }
+}
+
+test "the file is written as the Bun program writes it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, replace_file.FileRights.Ignored } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let settings = example()
+
+        save(settings)?
+
+        let written = std.sys.Fs.read_text("/h/.config/w-share/config.json")?
+        assert written == "{\n  \"server\": \"https://share.example\",\n  \"token\": \"tok-hunter2\"\n}\n"
+    }
+}
+
+test "a part that is not set is left out of the file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, replace_file.FileRights.Ignored } {
+        std.sys.Env.Test.set("HOME", "/h")
+        let settings = Settings { server: .Some("https://share.example") }
+
+        save(settings)?
+
+        let written = std.sys.Fs.read_text("/h/.config/w-share/config.json")?
+        assert written == "{\n  \"server\": \"https://share.example\"\n}\n"
+    }
+}
+
+test "a key that is not known is passed over" {
+    let text = r#"{"server":"https://a.example","theme":"dark"}"#
+
+    let found = loaded_from(text)?.settings()
+
+    assert found.server == .Some("https://a.example")
+}
+
+test "no file reads as missing" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/h")
+
+        let found = load()
+
+        assert "$found" == "Reading.Missing"
+    }
+}
+
+test "a broken file is told apart from a missing one and its token is not shown" {
+    let texts: Vec<str> = [
+        "tok-hunter2",
+        "{\"token\":\"tok-hunter2\",",
+        "[\"tok-hunter2\"]",
+        "{\"token\":\"tok-hunter2\",\"server\":7}",
+        "{\"token\":\"tok-hunter2\",\"server\":\"\"}",
+        "{\"token\":\"tok-hunter2\",\"server\":null}",
+    ]
+    let shown: str = ""
+    let unusable: u64 = 0u64
+
+    for text in texts {
+        let found = loaded_from(text)?
+        if found is .Unusable { .. } { unusable += 1u64 }
+        shown.push("$found\n")
+    }
+
+    assert unusable == 6u64
+    assert !shown.contains("hunter2")
+}
+
+test "settings that are printed do not show the token" {
+    let reading: Reading = .Saved { settings: example() }
+
+    let shown: str = "$reading"
+
+    assert shown.contains("share.example")
+    assert !shown.contains("hunter2")
+}
+
+test "a save that fails names the file and not the token" {
+    provide { std.sys.MemFs, std.sys.Env.Test, replace_file.FileRights.Ignored } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.config/w-share/config.json/inside")?
+
+        let shown: str = try {
+            save(example())?
+            "saved"
+        } catch {
+            error => "$error",
+        }
+
+        assert shown.contains("NotWritten")
+        assert !shown.contains("hunter2")
+        assert std.sys.Fs.list("/h/.config/w-share")?.len() == 1u64
+    }
+}
+
+test "without a home nothing is written" {
+    provide { std.sys.MemFs, std.sys.Env.Test, replace_file.FileRights.Ignored } {
+        let settings = example()
+
+        let shown: str = try {
+            save(settings)?
+            "saved"
+        } catch {
+            error => "$error",
+        }
+
+        assert shown == "SaveError.NoHome"
+        assert std.sys.Fs.list("/")?.is_empty()
+    }
+}
+
+test "a new file and its folder are private from the start" {
+    provide { std.sys.Host } {
+        let scratch = std.r#test.TempDir.with_prefix("w-share-settings")?
+        defer scratch.close()?
+        let home: str = scratch.path()
+        provide { std.sys.Env.Test, std.os.Libc, replace_file.FileRights.Live, Watched } {
+            std.sys.Env.Test.set("HOME", home)
+
+            save(example())?
+
+            assert rights("$home/.config/w-share")? == 448u16
+            assert rights("$home/.config/w-share/config.json")? == 384u16
+        }
+    }
+}
+
+test "a folder and a file with wider rights are narrowed, and the token never goes into the wide file" {
+    provide { std.sys.Host } {
+        let scratch = std.r#test.TempDir.with_prefix("w-share-settings")?
+        defer scratch.close()?
+        let home: str = scratch.path()
+        std.sys.Fs.make_dir_all("$home/.config/w-share")?
+        std.sys.write_text("$home/.config/w-share/config.json", "{}")?
+        provide { std.os.Libc, replace_file.FileRights.Live } {
+            replace_file.FileRights.set("$home/.config/w-share", 511u32)?
+            replace_file.FileRights.set("$home/.config/w-share/config.json", 438u32)?
+        }
+        provide { std.sys.Env.Test, std.os.Libc, replace_file.FileRights.Live, Watched } {
+            std.sys.Env.Test.set("HOME", home)
+
+            save(example())?
+
+            assert rights("$home/.config/w-share")? == 448u16
+            assert rights("$home/.config/w-share/config.json")? == 384u16
+        }
+    }
+}
+
+test "a settings file that is a link stays a link and its target is written" {
+    provide { std.sys.Host } {
+        let scratch = std.r#test.TempDir.with_prefix("w-share-settings")?
+        defer scratch.close()?
+        let home: str = scratch.path()
+        std.sys.Fs.make_dir_all("$home/.config/w-share")?
+        std.sys.Fs.make_dir_all("$home/dotfiles")?
+        std.sys.write_text("$home/dotfiles/w.json", "{}")?
+        std.sys.Fs.symlink("$home/dotfiles/w.json", "$home/.config/w-share/config.json")?
+        provide { std.sys.Env.Test, std.os.Libc, replace_file.FileRights.Live } {
+            std.sys.Env.Test.set("HOME", home)
+
+            save(example())?
+
+            assert std.sys.Fs.lstat("$home/.config/w-share/config.json")?.kind == .Symlink
+            assert std.sys.Fs.read_text("$home/dotfiles/w.json")?.contains("share.example")
+            assert rights("$home/dotfiles/w.json")? == 384u16
+        }
+    }
+}

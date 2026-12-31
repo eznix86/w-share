@@ -1,0 +1,7 @@
+namespace removal_plan
+
+pub fn is_w_share_help(help: str) -> bool {
+    help.contains("Lightweight HTTP tunnel for local sites")
+        || help.contains("Show the installed w-share version")
+        || help.contains("Show the installed w version")
+}

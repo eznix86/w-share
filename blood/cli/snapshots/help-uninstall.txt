@@ -1,0 +1,7 @@
+Usage: w-share uninstall [options]
+
+Uninstall w-share from this machine
+
+Options:
+  --purge     Also remove saved client configuration
+  -h, --help  display help for command

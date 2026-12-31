@@ -1,0 +1,65 @@
+namespace zsh_setup
+
+priv fn outcome(text: str) -> str {
+    match without_block(text) {
+        .Unchanged => "unchanged",
+        .Changed { text: after } => "changed:$after",
+        .Unterminated => "unterminated",
+    }
+}
+
+test "the block that install.sh appends is cut and the lines around it stay" {
+    let text = "export A=1\n\n# w-share completions\nfpath=($$HOME/.zsh/completions $$fpath)\nautoload -Uz compinit\ncompinit\n# end w-share completions\nalias g=git\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:export A=1\n\nalias g=git\n"
+}
+
+test "a block at the very end leaves the file with its line break" {
+    let text = "a\n# w-share completions\ncompinit\n# end w-share completions"
+
+    let found = outcome(text)
+
+    assert found == "changed:a"
+}
+
+test "two complete blocks are cut and the lines between them stay" {
+    let text = "# w-share completions\n# end w-share completions\nmine\n# w-share completions\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:mine\n"
+}
+
+test "a block with no end marker leaves the file as it is" {
+    let text = "a\n# w-share completions\ncompinit\nalias g=git\n"
+
+    let found = outcome(text)
+
+    assert found == "unterminated"
+}
+
+test "a broken block before a complete one does not take the lines between them" {
+    let text = "# w-share completions\nmine\n# w-share completions\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "unterminated"
+}
+
+test "a marker inside a longer line is not a marker" {
+    let text = "echo '# w-share completions'\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "unchanged"
+}
+
+test "markers with Windows line ends are still found" {
+    let text = "a\r\n# w-share completions\r\ncompinit\r\n# end w-share completions\r\nb\r\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:a\r\nb\r\n"
+}

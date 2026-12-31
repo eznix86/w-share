@@ -1,0 +1,4 @@
+Package {
+    name: "zsh_setup"
+    caps: []
+}

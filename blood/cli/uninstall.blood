@@ -1,0 +1,26 @@
+namespace w
+
+pub fn parse_uninstall(words: [str]) -> Command {
+    let shape = Shape { options: [OptionShape { name: "--purge", takes: .Nothing }] }
+    match read_arguments(shape, words) {
+        .HelpWanted => .Help { topic: .Uninstall },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "uninstall", mistake: move mistake } },
+        .Accepted { arguments } => .Uninstall { purge: arguments.has("--purge") },
+    }
+}
+
+priv fn run_uninstall(purge: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, replace_file.FileRights } {
+    try {
+        let code = 0u8
+        for note in uninstall.run(purge)? {
+            if note.is_warning() {
+                std.sys.Stdio.eprintln("warning: ${note.text()}")
+            } else if print(note.text()) != 0u8 {
+                code = 1u8
+            }
+        }
+        code
+    } catch {
+        uninstall.NoHome { .. } => fail_with("error: HOME must be set to an absolute path, nothing was removed"),
+    }
+}

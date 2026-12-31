@@ -1,0 +1,117 @@
+namespace completion
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("completion/snapshots/$name.txt")?
+}
+
+priv fn shell_output(program: str, arguments: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let .Some(found) = std.sys.which(program, .BinaryOnly) else { return .None }
+    let command = std.sys.command(found)
+    command.args = arguments.clone()
+    command.env = .Some(["PATH=/usr/bin:/bin", "HOME=/nonexistent"])
+    let output = std.sys.Process.run_status(command)?
+    if output.status == (std.sys.Exit.Code { code: 0u8 }) { .Some(output.stdout) } else { .Some("failed: ${output.stderr}") }
+}
+
+priv fn assert_accepted(said: Option<str>, shell: str) needs { std.test.Asserts } {
+    match said {
+        .Some(complaint) => assert complaint == "",
+        .None => std.test.skip("$shell is not installed"),
+    }
+}
+
+priv fn bash_offers(words: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let typed: str = "COMP_WORDS=($words); COMP_CWORD=$$(($${#COMP_WORDS[@]} - 1)); _w_share_completion; echo \"$${COMPREPLY[*]}\""
+    let program: str = "${script(.Bash)}\n$typed"
+    shell_output("bash", ["--norc", "--noprofile", "-c", program])? ?? "bash is missing"
+}
+
+test "the bash script reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("bash")?
+
+        let found = script(.Bash)
+
+        assert found == expected
+    }
+}
+
+test "the zsh script reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("zsh")?
+
+        let found = script(.Zsh)
+
+        assert found == expected
+    }
+}
+
+test "the fish script reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("fish")?
+
+        let found = script(.Fish)
+
+        assert found == expected
+    }
+}
+
+test "bash accepts the bash script" {
+    provide { std.sys.Host } {
+        let written = script(.Bash)
+
+        let said = shell_output("bash", ["-n", "-c", written])? ?? "bash is missing"
+
+        assert said == ""
+    }
+}
+
+test "zsh accepts the zsh script" {
+    provide { std.sys.Host } {
+        let written = script(.Zsh)
+
+        let said = shell_output("zsh", ["-f", "-n", "-c", written])?
+
+        assert_accepted(said, "zsh")
+    }
+}
+
+test "fish accepts the fish script" {
+    provide { std.sys.Host } {
+        let written = script(.Fish)
+
+        let said = shell_output("fish", ["--no-config", "-n", "-c", written])?
+
+        assert_accepted(said, "fish")
+    }
+}
+
+test "bash completes the start of a command name" {
+    provide { std.sys.Host } {
+        let words = "w-share un"
+
+        let offered = bash_offers(words)?
+
+        assert offered == "uninstall\n"
+    }
+}
+
+test "bash completes the options of the command that was typed" {
+    provide { std.sys.Host } {
+        let words = "w-share serve --cl"
+
+        let offered = bash_offers(words)?
+
+        assert offered == "--client-ip-header\n"
+    }
+}
+
+test "bash offers nothing where an option waits for its value" {
+    provide { std.sys.Host } {
+        let words = "w-share serve --client-ip-header ''"
+
+        let offered = bash_offers(words)?
+
+        assert offered == "\n"
+    }
+}

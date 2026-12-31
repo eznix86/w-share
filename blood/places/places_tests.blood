@@ -1,0 +1,23 @@
+namespace places
+
+test "a home that is missing, empty or relative is no home" {
+    let values: Vec<Option<str>> = [.None, .Some(""), .Some("home/ada"), .Some("."), .Some("~")]
+    let accepted: u64 = 0u64
+
+    for value in values {
+        if Home.parse(value).is_some() { accepted += 1u64 }
+    }
+
+    assert accepted == 0u64
+}
+
+test "a trailing slash on the home does not double the slash" {
+    let value: Option<str> = .Some("/home/ada/")
+
+    let found = match Home.parse(value) {
+        .Some(home) => home.settings_file(),
+        .None => "refused",
+    }
+
+    assert found == "/home/ada/.config/w-share/config.json"
+}

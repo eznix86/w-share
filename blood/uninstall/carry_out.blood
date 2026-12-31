@@ -1,0 +1,42 @@
+namespace uninstall
+
+priv fn carry_out(step: removal_plan.Step) -> Option<removal_plan.Note> needs { std.sys.Fs, replace_file.FileRights } {
+    match step {
+        .Tell { note } => .Some(note.clone()),
+        .Remove { item, path } => remove(item, path),
+        .EditZshrc { path } => edit_zshrc(path),
+    }
+}
+
+priv fn remove(item: removal_plan.Item, path: str) -> Option<removal_plan.Note> needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        if std.sys.Fs.lstat(path)?.kind != .Dir {
+            std.sys.Fs.remove(path)?
+        } else if item == .Settings {
+            std.sys.Fs.remove_tree(path)?
+        } else {
+            return .Some(.NotRemoved { path: path.clone(), kind: .IsDir })
+        }
+        .Some(.Removed { item, path: path.clone() })
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(.NotRemoved { path: path.clone(), kind }),
+    }
+}
+
+priv fn edit_zshrc(path: str) -> Option<removal_plan.Note> needs { std.sys.Fs, replace_file.FileRights } {
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        match zsh_setup.without_block(std.sys.Fs.read_text(path)?) {
+            .Unchanged => .None,
+            .Unterminated => .Some(.ZshBlockUnterminated { path: path.clone() }),
+            .Changed { text } => {
+                replace_file.keeping_rights(path, std.bytes.of_str(text).view_of())?
+                .Some(.Removed { item: .ZshSetup, path: path.clone() })
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .NotFound { .None } else { .Some(.ZshrcNotEdited { path: path.clone(), kind }) },
+        std.Malformed { .. } => .Some(.ZshrcNotEdited { path: path.clone(), kind: .Invalid }),
+    }
+}

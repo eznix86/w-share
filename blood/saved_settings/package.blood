@@ -1,0 +1,9 @@
+Package {
+    name: "saved_settings"
+    caps: [.Env, .Fs]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "places", caps: [] }
+        Dep { name: "replace_file", caps: [.Env, .Fs], allow_ffi: true }
+    ]
+}

@@ -10,19 +10,21 @@ pub enum Refusal {
     BadClientIpHeader,
     TokenMissing,
     TokenEmpty,
+    UnsupportedShell,
 }
 
 pub fn Refusal.message(refusal: Refusal) -> str {
     match refusal {
         .NoCommand => help_text(.Root),
-        .UnknownCommand => "error: unknown command, see 'w --help'",
-        .UnknownRootOption => "error: unknown option, see 'w --help'",
+        .UnknownCommand => "error: unknown command, see 'w-share --help'",
+        .UnknownRootOption => "error: unknown option, see 'w-share --help'",
         .BadArguments { command, mistake } => mistake_message(command, mistake),
         .MissingOption { option, placeholder } => "error: required option '$option $placeholder' not specified",
         .BadPort => "error: --port must be a number from 1 to 65535",
         .BadClientIpHeader => "error: --client-ip-header must be a valid header name",
         .TokenMissing => "error: $TOKEN_VARIABLE is required",
         .TokenEmpty => "error: $TOKEN_VARIABLE must not be empty",
+        .UnsupportedShell => "error: unsupported shell, expected one of: bash, zsh, fish",
     }
 }
 

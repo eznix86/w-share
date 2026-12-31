@@ -1,0 +1,34 @@
+namespace uninstall
+
+priv const HELP_BUDGET_NS: u64 = 10_000_000_000u64
+priv const TOKEN_VARIABLE: str = "W_SHARE_TOKEN"
+
+priv fn find_program() -> removal_plan.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(path) = std.sys.which("w-share", .BinaryOnly) else { return .Missing }
+    if !answers_as_w_share(path) { return .Foreign { path } }
+    let beside = std.path.join(std.path.parent(path) ?? "/", "w")
+    let legacy: Option<str> = if answers_as_w_share(beside) { .Some(beside.clone()) } else { .None }
+    .Ours { path, legacy }
+}
+
+priv fn answers_as_w_share(program: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args.push("--help")
+    command.stderr = .Null
+    command.env = .Some(environment_without_token())
+    command.timeout_ns = HELP_BUDGET_NS
+    try {
+        let output = std.sys.Process.run_status(command)?
+        output.status == (std.sys.Exit.Code { code: 0u8 }) && removal_plan.is_w_share_help(output.stdout)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn environment_without_token() -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name != TOKEN_VARIABLE { entries.push("$name=$value") }
+    }
+    entries
+}

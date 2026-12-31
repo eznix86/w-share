@@ -1,0 +1,5 @@
+Package {
+    name: "completion"
+    caps: []
+    test_caps: [.Env, .Fs, .Process]
+}

@@ -1,0 +1,22 @@
+namespace replace_file
+
+pub service FileRights {
+    fn set(path: str, mode: u32) fails { std.sys.IoError };
+}
+
+pub layer FileRights.Live: FileRights needs { std.sys.Fs, std.os.Libc } {
+    fn set(path: str, mode: u32) fails { std.sys.IoError } {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.native_fd(fd).is_none() { fail std.sys.io_of(std.os.ENOTSUP, path) }
+        try {
+            std.os.fchmod(fd.borrow().raw_fd(), mode)?
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+    }
+}
+
+pub layer FileRights.Ignored: FileRights {
+    fn set(path: str, mode: u32) fails { std.sys.IoError } {}
+}

@@ -1,0 +1,32 @@
+namespace zsh_setup
+
+priv const START: str = "# w-share completions"
+priv const END: str = "# end w-share completions"
+
+pub enum Edit {
+    Unchanged,
+    Changed { text: str },
+    Unterminated,
+}
+
+pub fn without_block(text: str) -> Edit {
+    let kept: Vec<str> = []
+    let inside = false
+    let removed = false
+    for line in std.text.split(text, "\n") {
+        let marker = line.trim()
+        if marker == START {
+            if inside { return .Unterminated }
+            inside = true
+        } else if !inside {
+            kept.push(line.clone())
+        } else if marker == END {
+            inside = false
+            removed = true
+        }
+    }
+    if inside { return .Unterminated }
+    if !removed { return .Unchanged }
+    if text.ends_with("\n") && !kept.is_empty() && kept[kept.len() - 1u64] != "" { kept.push("") }
+    .Changed { text: std.text.join(kept, "\n") }
+}

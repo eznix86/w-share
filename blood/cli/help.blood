@@ -5,6 +5,8 @@ pub enum Topic {
     Root,
     Serve,
     Version,
+    Completion,
+    Uninstall,
 }
 
 pub fn parse_help(words: [str]) -> Command {
@@ -13,6 +15,8 @@ pub fn parse_help(words: [str]) -> Command {
     match name {
         "serve" => .Help { topic: .Serve },
         "version" => .Help { topic: .Version },
+        "completion" => .Help { topic: .Completion },
+        "uninstall" => .Help { topic: .Uninstall },
         "-h" | "--help" => .Help { topic: .Root },
         _ => .Refused { refusal: .NoCommand },
     }
@@ -21,20 +25,22 @@ pub fn parse_help(words: [str]) -> Command {
 pub fn help_text(topic: Topic) -> str {
     match topic {
         .Root => """
-            Usage: w [options] [command]
+            Usage: w-share [options] [command]
 
             Lightweight HTTP tunnel for local sites
 
             Options:
-              -h, --help         display help for command
+              -h, --help           display help for command
 
             Commands:
-              version [options]  Show the installed w-share version
-              serve [options]    Start the public tunnel server
-              help [command]     display help for command
+              version [options]    Show the installed w-share version
+              serve [options]      Start the public tunnel server
+              uninstall [options]  Uninstall w-share from this machine
+              completion <shell>   Generate shell completion script
+              help [command]       display help for command
             """,
         .Serve => """
-            Usage: w serve [options]
+            Usage: w-share serve [options]
 
             Start the public tunnel server
 
@@ -45,13 +51,33 @@ pub fn help_text(topic: Topic) -> str {
               -h, --help                 display help for command
             """,
         .Version => """
-            Usage: w version [options]
+            Usage: w-share version [options]
 
             Show the installed w-share version
 
             Options:
               --json      Print version information as JSON
               --text      Print only the version number
+              -h, --help  display help for command
+            """,
+        .Completion => """
+            Usage: w-share completion [options] <shell>
+
+            Generate shell completion script
+
+            Arguments:
+              shell       Shell to generate completions for: bash, zsh, or fish
+
+            Options:
+              -h, --help  display help for command
+            """,
+        .Uninstall => """
+            Usage: w-share uninstall [options]
+
+            Uninstall w-share from this machine
+
+            Options:
+              --purge     Also remove saved client configuration
               -h, --help  display help for command
             """,
     }

@@ -6,7 +6,7 @@ test "help goes to stdout with exit code 0" {
     let result = ran(words, .None)?
 
     assert result.code == 0u8
-    assert result.out.starts_with("Usage: w [options] [command]\n")
+    assert result.out.starts_with("Usage: w-share [options] [command]\n")
     assert result.err == ""
 }
 
@@ -17,7 +17,7 @@ test "no command shows the help on stderr with exit code 1" {
 
     assert result.code == 1u8
     assert result.out == ""
-    assert result.err.starts_with("Usage: w [options] [command]\n")
+    assert result.err.starts_with("Usage: w-share [options] [command]\n")
 }
 
 test "a missing required option goes to stderr with exit code 1" {
@@ -37,6 +37,8 @@ test "the token never appears, also when it is given as an argument" {
         ["--hunter2"],
         ["help", "hunter2"],
         ["version", "hunter2"],
+        ["completion", "hunter2"],
+        ["uninstall", "hunter2"],
         ["serve", "hunter2"],
         ["serve", "--hunter2"],
         ["serve", "--token", "hunter2"],
@@ -56,7 +58,7 @@ test "the token never appears, also when it is given as an argument" {
     }
 
     assert !shown.contains("hunter2")
-    assert refused == 12u64
+    assert refused == 14u64
 }
 
 test "a port that is taken goes to stderr with exit code 1" {

@@ -1,4 +1,4 @@
-Usage: w version [options]
+Usage: w-share version [options]
 
 Show the installed w-share version
 

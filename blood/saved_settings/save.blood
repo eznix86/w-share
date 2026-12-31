@@ -1,0 +1,48 @@
+namespace saved_settings
+
+priv const OWNER_FOLDER: u32 = 448u32
+priv const OWNER_FILE: u32 = 384u32
+
+@derive(std.Show)
+pub enum SaveError {
+    NoHome,
+    EmptyValue,
+    NotWritten { path: str, kind: std.sys.IoKind },
+}
+
+@derive(std.Json)
+priv struct OnDisk {
+    @std.Json(omit_empty)
+    server: Option<str>,
+    @std.Json(omit_empty)
+    token: Option<str>,
+}
+
+pub fn save(settings: Settings) needs { std.sys.Env, std.sys.Fs, replace_file.FileRights } fails { SaveError } {
+    let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { fail .NoHome }
+    let text = file_text(settings)?
+    try {
+        make_private_folder(home.settings_folder())?
+        replace_file.with_rights(home.settings_file(), std.bytes.of_str(text).view_of(), OWNER_FILE)?
+    } catch {
+        std.sys.IoError { path, kind } => fail SaveError.NotWritten { path: path.clone(), kind },
+    }
+}
+
+priv fn file_text(settings: Settings) -> str fails { SaveError } {
+    let token: Option<str> = match settings.token {
+        .Some(secret) => .Some(secret.expose().to_owned()),
+        .None => .None,
+    }
+    if settings.server == .Some("") || token == .Some("") { fail SaveError.EmptyValue }
+    let document = OnDisk { server: settings.server.clone(), token }
+    "${std.json.encode_pretty(document)}\n"
+}
+
+priv fn make_private_folder(folder: str) needs { std.sys.Fs, replace_file.FileRights } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+        std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?
+    }
+    replace_file.FileRights.set(folder, OWNER_FOLDER)?
+}

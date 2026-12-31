@@ -33,6 +33,28 @@ test "the version help reads as in its snapshot" {
     }
 }
 
+test "the completion help reads as in its snapshot" {
+    let words: Vec<str> = ["help", "completion"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-completion")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the uninstall help reads as in its snapshot" {
+    let words: Vec<str> = ["uninstall", "--help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-uninstall")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
 test "the version banner reads as in its snapshot" {
     let words: Vec<str> = ["--version"]
     provide { std.sys.Host } {
@@ -57,6 +79,9 @@ test "every error reads as in its snapshot" {
         ["serve", "--domain", "a", "--client-ip-header", "bad name"],
         ["serve", "--domain", "a"],
         ["version", "--json=1"],
+        ["completion"],
+        ["completion", "tcsh"],
+        ["uninstall", "now"],
     ]
     provide { std.sys.Host } {
         let expected = snapshot("errors")?
@@ -64,10 +89,10 @@ test "every error reads as in its snapshot" {
 
         for line in lines {
             let result = ran(line.clone(), .None)?
-            shown.push("$$ w ${std.text.join(line.clone(), " ")}\n${result.err}")
+            shown.push("$$ w-share ${std.text.join(line.clone(), " ")}\n${result.err}")
         }
         let empty = ran(["serve", "--domain", "a"], .Some(""))?
-        shown.push("$$ W_SHARE_TOKEN= w serve --domain a\n${empty.err}")
+        shown.push("$$ W_SHARE_TOKEN= w-share serve --domain a\n${empty.err}")
 
         assert shown == expected
     }

@@ -1,0 +1,31 @@
+namespace places
+
+pub struct Home {
+    priv root: str,
+}
+
+pub fn Home.parse(value: Option<str>) -> Option<Home> {
+    let .Some(root) = value else { return .None }
+    if !root.starts_with("/") { return .None }
+    .Some(Home { root: root.clone() })
+}
+
+pub fn Home.settings_folder(home: Home) -> str {
+    std.path.join(home.root, ".config/w-share")
+}
+
+pub fn Home.settings_file(home: Home) -> str {
+    std.path.join(home.settings_folder(), "config.json")
+}
+
+pub fn Home.completion_files(home: Home) -> Vec<str> {
+    [
+        std.path.join(home.root, ".local/share/bash-completion/completions/w-share"),
+        std.path.join(home.root, ".zsh/completions/_w-share"),
+        std.path.join(home.root, ".config/fish/completions/w-share.fish"),
+    ]
+}
+
+pub fn Home.zshrc(home: Home) -> str {
+    std.path.join(home.root, ".zshrc")
+}
