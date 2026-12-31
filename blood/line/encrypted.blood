@@ -1,0 +1,64 @@
+namespace line
+
+priv const SEAL_LIMIT: u64 = 16_384u64
+
+priv fn flushed(move stream: tls.io.Stream, local: bool) -> Channel needs { std.sys.Net, tls.Tls } {
+    match stream.flush() {
+        .Failed { error } => broken(move stream, from_tls(move error))
+        .Done | .Pending => .Encrypted { stream: move stream, local }
+    }
+}
+
+priv fn broken(move stream: tls.io.Stream, move failure: line_failure.Failure) -> Channel needs { tls.Tls } {
+    .Failed { wire: stream.close_notify(), failure }
+}
+
+priv fn receive(
+    move stream: tls.io.Stream,
+    mut held: std.bytes.Bytes,
+    local: bool,
+) -> (Channel, bool) needs { std.sys.Net, tls.Tls } {
+    let (next, flow) = stream.read(mut held)
+    match move flow {
+        .Failed { error } => (broken(move next, from_tls(move error)), false)
+        .Ended => (.Encrypted { stream: move next, local }, true)
+        .Moved { .. } | .Blocked => (.Encrypted { stream: move next, local }, false)
+    }
+}
+
+priv fn send(move stream: tls.io.Stream, bytes: [u8], local: bool) -> (Channel, Write) needs { std.sys.Net, tls.Tls } {
+    let accepted = 0u64
+    loop (current: tls.io.Stream = stream) {
+        if accepted >= bytes.len() { break (.Encrypted { stream: move current, local }, .Accepted { n: accepted }) }
+        let end = std.num.min(bytes.len(), accepted + SEAL_LIMIT)
+        let (next, flow) = current.write(bytes[accepted..end])
+        match move flow {
+            .Moved { .. } => {
+                accepted = end
+                continue(next)
+            }
+            .Blocked => break (.Encrypted { stream: move next, local }, .Accepted { n: accepted })
+            .Ended => break (.Encrypted { stream: move next, local }, .Accepted { n: accepted })
+            .Failed { error } => {
+                let failure = from_tls(move error)
+                break (broken(move next, failure.clone()), .Failed { failure })
+            }
+        }
+    }
+}
+
+priv fn finish(move stream: tls.io.Stream) -> Channel needs { std.sys.Net, tls.Tls } {
+    drain_ending(stream.close_notify(), false)
+}
+
+priv fn drain_ending(move wire: tls.io.Wire, shut: bool) -> Channel needs { std.sys.Net } {
+    if shut { return .Ending { wire: move wire, shut } }
+    match wire.flush() {
+        .Failed { error } => .Failed { wire: move wire, failure: from_tls(move error) }
+        .Pending => .Ending { wire: move wire, shut: false }
+        .Done => {
+            wire.half_close() ?? ()
+            .Ending { wire: move wire, shut: true }
+        }
+    }
+}

@@ -136,6 +136,10 @@ What the Blood client's request, answer and address packages do differently from
 | Escapes in the assigned URL | Sent to the terminal as they are | Shown escaped |
 | URL that does not fit in a QR code | Drawn up to the limit of the library | A line says that it does not fit |
 | Text for a lost or refused session | The text of the server or of the runtime | A fixed text of the client. It never holds text from the server |
+| `https` site with a name that is not local and only TLS 1.2 | Accepted | Refused. The checked rule needs TLS 1.3 and there is no other rule |
+| Local `https` site with a trusted certificate and only TLS 1.2 | Reached and checked | Reached with the local rule, which does not check the certificate |
+| Server that speaks only TLS 1.2 | Accepted | Refused. The checked rule needs TLS 1.3 |
+| Local `https` or server connection that stops without a TLS end | Not verified | A cut connection, reported as reset |
 
 ## Linux
 

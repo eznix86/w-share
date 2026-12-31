@@ -1,0 +1,10 @@
+namespace line
+
+priv enum Channel {
+    Connecting { fd: std.os.Fd, security: Security, wall: std.time.Timestamp }
+    Handshake { wire: tls.io.Wire, conn: tls.Conn, local: bool }
+    Plain { fd: std.os.Fd }
+    Encrypted { stream: tls.io.Stream, local: bool }
+    Ending { wire: tls.io.Wire, shut: bool }
+    Failed { wire: tls.io.Wire, failure: line_failure.Failure }
+}

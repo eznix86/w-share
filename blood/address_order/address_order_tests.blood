@@ -1,0 +1,136 @@
+namespace address_order
+
+const SECOND: u64 = 1_000_000_000u64
+
+priv fn v4(last: u32) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + last), 80u16)
+}
+
+priv fn v6() -> std.sys.SocketAddr {
+    std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0u64, lo: 1u64 }, port: 80u16 }
+}
+
+priv fn address_of(step: Step) -> Option<std.sys.SocketAddr> {
+    match step {
+        .Try { address, .. } => .Some(address)
+        .GiveUp { .. } => .None
+    }
+}
+
+test "addresses of both families are tried in the order they came, each once" {
+    let order = Order.new([v6(), v4(1u32), v6(), v4(2u32), v4(1u32)], 0u64)
+    let tried: Vec<std.sys.SocketAddr> = []
+
+    let step = order.first(0u64)
+    while address_of(step) is .Some(address) {
+        tried.push(address)
+        step = order.after(.Refused, 0u64)
+    }
+
+    let expected: Vec<std.sys.SocketAddr> = [v6(), v4(1u32), v4(2u32)]
+    assert tried == expected
+}
+
+test "one address gets 3 seconds while others are left and the last one gets the rest" {
+    let order = Order.new([v4(1u32), v4(2u32)], SECOND)
+
+    let first = order.first(SECOND)
+    let second = order.after(.TimedOut, 4u64 * SECOND)
+
+    assert first == Step.Try { address: v4(1u32), until_ns: 4u64 * SECOND }
+    assert second == Step.Try { address: v4(2u32), until_ns: 11u64 * SECOND }
+}
+
+test "the only address gets all 10 seconds" {
+    let order = Order.new([v4(1u32)], 0u64)
+
+    let step = order.first(0u64)
+
+    assert step == Step.Try { address: v4(1u32), until_ns: 10u64 * SECOND }
+}
+
+test "one address does not get more than what is left of the 10 seconds" {
+    let order = Order.new([v4(1u32), v4(2u32), v4(3u32)], 0u64)
+    let _ = order.first(0u64)
+
+    let step = order.after(.TimedOut, 9u64 * SECOND)
+
+    assert step == Step.Try { address: v4(2u32), until_ns: 10u64 * SECOND }
+}
+
+test "after 10 seconds no other address is tried" {
+    let order = Order.new([v4(1u32), v4(2u32)], 0u64)
+    let _ = order.first(0u64)
+
+    let step = order.after(.TimedOut, 10u64 * SECOND)
+
+    assert step == Step.GiveUp { failure: .TimedOut }
+}
+
+test "a name with no address gives up as unreachable" {
+    let order = Order.new([], 0u64)
+
+    let step = order.first(0u64)
+
+    assert step == Step.GiveUp { failure: .Unreachable { reason: "no address" } }
+}
+
+test "the reported failure is the one of the address that got furthest, in any order" {
+    let ranked: Vec<line_failure.Failure> = [
+        .Unreachable { reason: "no route" },
+        .TimedOut,
+        .Refused,
+        .Reset,
+        .Tls { reason: "handshake failure" },
+        .Version { reason: "protocol version" },
+        .Certificate { reason: "expired" },
+    ]
+    for low in 0u64..ranked.len() {
+        for high in low + 1u64..ranked.len() {
+            assert given_up(ranked[low], ranked[high]) == ranked[high]
+            assert given_up(ranked[high], ranked[low]) == ranked[high]
+        }
+    }
+}
+
+test "of two equally useful failures the first one is reported" {
+    let found = given_up(.Certificate { reason: "expired" }, .Certificate { reason: "wrong name" })
+
+    assert found == line_failure.Failure.Certificate { reason: "expired" }
+}
+
+priv fn given_up(first: line_failure.Failure, second: line_failure.Failure) -> line_failure.Failure {
+    let order = Order.new([v4(1u32), v4(2u32)], 0u64)
+    let _ = order.first(0u64)
+    let _ = order.after(first, 0u64)
+    match order.after(second, 0u64) {
+        .GiveUp { failure } => failure
+        .Try { .. } => .Reset
+    }
+}
+
+test "random address lists are each tried once within the time, whatever the clock does" {
+    for seed in 0u64..200u64 {
+        let pool: Vec<std.sys.SocketAddr> = [v4(1u32), v4(2u32), v4(3u32), v6()]
+        let found: Vec<std.sys.SocketAddr> = []
+        let mixed = seed * 2654435761u64 + 17u64
+        for i in 0u64..seed % 9u64 { found.push(pool[(mixed >> (i * 2u64)) % 4u64]) }
+        let order = Order.new(found.view_of(), 0u64)
+        let tried: Vec<std.sys.SocketAddr> = []
+        let now = 0u64
+
+        let step = order.first(now)
+        while step is .Try { address, until_ns } {
+            assert until_ns > now && until_ns <= TOTAL_LIMIT_NS
+            assert !holds(tried, address)
+            tried.push(address)
+            now += (mixed % 4u64) * SECOND
+            step = order.after(.Refused, now)
+        }
+
+        for address in tried { assert holds(found, address) }
+        if now < TOTAL_LIMIT_NS {
+            for address in found { assert holds(tried, address) }
+        }
+    }
+}

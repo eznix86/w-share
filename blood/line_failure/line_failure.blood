@@ -1,0 +1,12 @@
+namespace line_failure
+
+@derive(std.Eq, std.Show)
+pub enum Failure {
+    Refused
+    Unreachable { reason: str }
+    TimedOut
+    Certificate { reason: str }
+    Version { reason: str }
+    Tls { reason: str }
+    Reset
+}

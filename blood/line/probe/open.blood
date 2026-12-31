@@ -1,0 +1,77 @@
+namespace line_probe
+
+priv fn checked(host: str, roots: std.sync.Shared<tls.TrustStore>) -> line.Security fails { tls.BadServerName } {
+    .Checked { name: tls.ServerName.parse(host)?, roots: roots.share() }
+}
+
+pub enum Attempt {
+    Server { rule: tls_choice.ServerRule }
+    Site { site: tls_choice.Site<localtls.LocalName> }
+}
+
+priv fn first_attempt(spec: Spec) -> Attempt {
+    match spec.rule {
+        "site" => .Site { site: tls_choice.site<localtls.LocalName>(true, localtls.parse_local_name(spec.host)) }
+        "local" => {
+            let found = localtls.parse_local_name(spec.host)
+            match found {
+                .Some(name) => .Site { site: .Local { name: move name } }
+                .None => .Server { rule: tls_choice.server(true) }
+            }
+        }
+        "checked" => .Server { rule: tls_choice.server(true) }
+        _ => .Server { rule: tls_choice.server(false) }
+    }
+}
+
+priv fn next_attempt(move attempt: Attempt, failure: line_failure.Failure) -> Option<Attempt> {
+    match move attempt {
+        .Server { .. } => .None
+        .Site { site } => match move site.after(failure) {
+            .Some(next) => .Some(.Site { site: move next })
+            .None => .None
+        }
+    }
+}
+
+priv fn security_for(
+    attempt: Attempt,
+    host: str,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> line.Security fails { tls.BadServerName } {
+    match attempt {
+        .Server { rule } => match rule {
+            .Plain => .Plain
+            .Checked => checked(host, roots)?
+        }
+        .Site { site } => match site {
+            .Plain => .Plain
+            .Checked { .. } => checked(host, roots)?
+            .Local { name } => .Local { name: name.clone() }
+        }
+    }
+}
+
+priv fn rule_name(attempt: Attempt) -> str {
+    match attempt {
+        .Server { rule } => match rule {
+            .Plain => "plain"
+            .Checked => "checked"
+        }
+        .Site { site } => match site {
+            .Plain => "plain"
+            .Checked { .. } => "checked"
+            .Local { .. } => "local"
+        }
+    }
+}
+
+priv fn open_line(
+    attempt: Attempt,
+    spec: Spec,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> line.Line needs { std.sys.Net, std.sys.Clock } fails { tls.BadServerName, line_failure.Failure } {
+    let security = security_for(attempt, spec.host, roots)?
+    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), spec.port)
+    line.start(address, move security, std.sys.Clock.wall())?
+}

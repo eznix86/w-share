@@ -1,0 +1,42 @@
+namespace line_probe
+
+priv fn jobs_from(
+    args: Vec<str>,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> Vec<Job> needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let jobs = Vec.new_linear<Job>()
+    let token = 0u64
+    for i in 2u64..args.len() {
+        let spec = spec_from(args[i])
+        if spec.rule.starts_with("~") {
+            spec.close_output = true
+            spec.rule = spec.rule[1u64..spec.rule.len()].clone()
+        }
+        let copies = if spec.rule.starts_with("*") { 50u64 } else { 1u64 }
+        if copies > 1u64 { spec.rule = spec.rule[1u64..spec.rule.len()].clone() }
+        for _ in 0u64..copies {
+            token += 1u64
+            let attempt = first_attempt(spec)
+            let opened: Option<line.Line> = try open_line(attempt, spec, roots)
+            match move opened {
+                .Some(line) => jobs.push_linear(Job { spec: spec.clone(), line: move line, attempt: move attempt, token, sent: 0u64, received: 0u64, same: true, closing: false })
+                .None => say("$token not started")
+            }
+        }
+    }
+    jobs
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, tls.Error } {
+    provide { std.sys.Host, tls.awslc.Sys, localtls.Sys } {
+    let args = std.os.args()
+    if args.len() < 3u64 { return 2u8 }
+    let .Some(local) = localtls.parse_local_name(args[1u64]) else { return 2u8 }
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.from_pem(std.sys.Fs.read(args[0u64])?.view_of())?)
+        provide { tls.awslc.Live, localtls.Live(local) } {
+            run(jobs_from(args, roots), roots)
+        }
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+        0u8
+    }
+}

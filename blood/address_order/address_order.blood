@@ -1,0 +1,68 @@
+namespace address_order
+
+pub const TOTAL_LIMIT_NS: u64 = 10_000_000_000u64
+pub const ADDRESS_LIMIT_NS: u64 = 3_000_000_000u64
+
+pub struct Order {
+    priv addresses: Vec<std.sys.SocketAddr>,
+    priv next: u64,
+    priv end_ns: u64,
+    priv worst: line_failure.Failure,
+}
+
+@derive(std.Eq, std.Show)
+pub enum Step {
+    Try { address: std.sys.SocketAddr, until_ns: u64 }
+    GiveUp { failure: line_failure.Failure }
+}
+
+pub fn Order.new(found: [std.sys.SocketAddr], now_ns: u64) -> Order {
+    let addresses: Vec<std.sys.SocketAddr> = []
+    for address in found {
+        if !holds(addresses, address) { addresses.push(address) }
+    }
+    Order { addresses, next: 0u64, end_ns: now_ns.saturating_add(TOTAL_LIMIT_NS), worst: .Unreachable { reason: "no address" } }
+}
+
+pub fn Order.first(mut order: Order, now_ns: u64) -> Step
+    requires order.next == 0u64
+{
+    advance(mut order, now_ns)
+}
+
+pub fn Order.after(mut order: Order, failure: line_failure.Failure, now_ns: u64) -> Step
+    requires order.next > 0u64
+{
+    if order.next == 1u64 || usefulness(failure) > usefulness(order.worst) { order.worst = failure.clone() }
+    advance(mut order, now_ns)
+}
+
+priv fn advance(mut order: Order, now_ns: u64) -> Step {
+    if order.next >= order.addresses.len() || now_ns >= order.end_ns {
+        return .GiveUp { failure: order.worst.clone() }
+    }
+    let address = order.addresses[order.next]
+    order.next += 1u64
+    let others_left = order.next < order.addresses.len()
+    let until_ns = if others_left { std.num.min(order.end_ns, now_ns.saturating_add(ADDRESS_LIMIT_NS)) } else { order.end_ns }
+    .Try { address, until_ns }
+}
+
+priv fn holds(addresses: Vec<std.sys.SocketAddr>, wanted: std.sys.SocketAddr) -> bool {
+    for address in addresses {
+        if address == wanted { return true }
+    }
+    false
+}
+
+priv fn usefulness(failure: line_failure.Failure) -> u8 {
+    match failure {
+        .Unreachable { .. } => 0u8
+        .TimedOut => 1u8
+        .Refused => 2u8
+        .Reset => 3u8
+        .Tls { .. } => 4u8
+        .Version { .. } => 5u8
+        .Certificate { .. } => 6u8
+    }
+}

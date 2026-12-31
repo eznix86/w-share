@@ -1,0 +1,90 @@
+namespace line
+
+priv const ALPN: str = "http/1.1"
+
+priv fn begin(
+    move fd: std.os.Fd,
+    move security: Security,
+    wall: std.time.Timestamp,
+) -> Channel needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
+    match move security {
+        .Plain => .Plain { fd: move fd }
+        .Checked { name, roots } => open_client(tls.io.Wire.new(move fd), name, move roots, wall, false)
+        .Local { name } => {
+            let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+            let wire = tls.io.Wire.new(move fd)
+            provide { AsTls } {
+                open_client(move wire, name.server_name(), move roots, wall, true)
+            }
+        }
+    }
+}
+
+priv fn open_client(
+    move wire: tls.io.Wire,
+    name: tls.ServerName,
+    move roots: std.sync.Shared<tls.TrustStore>,
+    wall: std.time.Timestamp,
+    local: bool,
+) -> Channel needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    let seed: [u8; 32] = [0; 32]
+    try {
+        let drawn = std.sys.Random.bytes(32u64)?
+        for i in 0u64..32u64 { seed[i] = drawn[i] }
+    } catch {
+        error => {
+            std.sync.Shared.release<tls.TrustStore>(move roots)
+            return .Failed { wire: move wire, failure: .Tls { reason: "$error" } }
+        }
+    }
+    let offered: Vec<str> = [ALPN]
+    let opened = try tls.Tls.open_client(name, roots, offered.view_of(), [], seed, wall)
+    std.sync.Shared.release<tls.TrustStore>(move roots)
+    match move opened {
+        .Ok(conn) => shake(move wire, move conn, local)
+        .Err(error) => .Failed { wire: move wire, failure: from_tls(move error) }
+    }
+}
+
+priv fn shake(
+    move wire: tls.io.Wire,
+    move conn: tls.Conn,
+    local: bool,
+) -> Channel needs { std.sys.Net, tls.Tls } {
+    loop {
+        let stepped: Result<tls.Step, tls.Error> = try wire.step_handshake(conn)
+        let step = match move stepped {
+            .Ok(step) => step
+            .Err(error) => return abandon(move wire, move conn, from_tls(move error))
+        }
+        match move step {
+            .NeedMore => {
+                if wire.drain() is .Err(error) { return abandon(move wire, move conn, from_tls(move error)) }
+                if wire.needs_recv() {
+                    match wire.receive() {
+                        .Moved { .. } => continue
+                        .Blocked => ()
+                        .Ended => return abandon(move wire, move conn, .Reset)
+                        .Failed { error } => return abandon(move wire, move conn, from_tls(move error))
+                    }
+                }
+                return .Handshake { wire: move wire, conn: move conn, local }
+            }
+            .Established { peer } => {
+                let stream = tls.io.Stream.from_conn(move wire, move conn, peer.alpn)
+                return flushed(move stream, local)
+            }
+            .ServerEstablished { .. } => return abandon(move wire, move conn, .Tls { reason: "a server handshake on a client line" })
+        }
+    }
+}
+
+priv fn abandon(
+    move wire: tls.io.Wire,
+    move conn: tls.Conn,
+    move failure: line_failure.Failure,
+) -> Channel needs { std.sys.Net, tls.Tls } {
+    tls.Tls.close(move conn)
+    let _ = wire.flush()
+    .Failed { wire: move wire, failure }
+}

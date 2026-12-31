@@ -1,5 +1,5 @@
 diff --git a/live.blood b/live.blood
-index 808eb8a..3f53e2a 100644
+index 808eb8a..875bbe0 100644
 --- a/live.blood
 +++ b/live.blood
 @@ -1,6 +1,6 @@
@@ -27,7 +27,7 @@ index 808eb8a..3f53e2a 100644
  /// live connections intact), wipe `ServerConfig` on every exit path, and send no session tickets.
  /// Unlike `tls.Unaudited`, AEAD keys are not rotated automatically at `2^23` records.
 -pub layer Live: tls.Tls needs { Sys } {
-+pub layer Live(local: LocalName): tls.Tls needs { Sys } {
++pub layer Live(local: LocalName): UncheckedTls needs { Sys } {
      let issuer: tls.Conn.Issuer = tls.Conn.Issuer.next()
      let ctx: OwnedCtx = open_ctx()
      let state: std.sync.Mutex<std.SlotMap<ConnSlot>> = new_state()

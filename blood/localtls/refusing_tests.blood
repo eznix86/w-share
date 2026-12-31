@@ -1,0 +1,36 @@
+namespace localtls
+
+test "the refusing layer opens no client, no server and no accepted connection" {
+    provide { UncheckedTls.Refusing } {
+        let server = try {
+            let opened = UncheckedTls.open_server(tls.ServerConfig { identities: [] })?
+            tls.Server.abandon(move opened)
+            false
+        } catch {
+            tls.Error.Disabled => true
+            other => fail other
+        }
+        let name = tls.ServerName.Dns { name: "example.com" }
+        let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+        let listener = tls.Server.mint(tls.Conn.Issuer.next(), 0u32, 0u32)
+
+        let client = try UncheckedTls.open_client(name, roots, [], [], [0; 32], std.time.Timestamp { ns: 0i64 })
+        let accepted = try UncheckedTls.accept(listener, [0; 32])
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+        UncheckedTls.close_server(move listener)
+
+        assert refused(move client)
+        assert server
+        assert refused(move accepted)
+    }
+}
+
+priv fn refused(move opened: Result<tls.Conn, tls.Error>) -> bool {
+    match move opened {
+        .Ok(conn) => {
+            tls.Conn.abandon(move conn)
+            false
+        }
+        .Err(error) => error == tls.Error.Disabled
+    }
+}

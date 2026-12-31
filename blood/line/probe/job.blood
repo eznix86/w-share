@@ -1,0 +1,53 @@
+namespace line_probe
+
+pub struct Spec {
+    rule: str,
+    host: str,
+    port: u16,
+    send: u64,
+    max: u64,
+    expect: u64,
+    close_output: bool,
+}
+
+pub struct Job {
+    spec: Spec,
+    line: line.Line,
+    attempt: Attempt,
+    token: u64,
+    sent: u64,
+    received: u64,
+    same: bool,
+    closing: bool,
+}
+
+pub enum After {
+    Going { job: Job }
+    Finished
+}
+
+priv fn number(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+priv fn spec_from(text: str) -> Spec {
+    let parts: Vec<str> = []
+    for part in text.split(",") { parts.push(part.clone()) }
+    assert parts.len() == 6u64
+    Spec {
+        rule: parts[0u64].clone(),
+        host: parts[1u64].clone(),
+        port: number(parts[2u64]).to_u16(),
+        send: number(parts[3u64]),
+        max: number(parts[4u64]),
+        expect: number(parts[5u64]),
+        close_output: false,
+    }
+}
+
+priv fn byte_at(position: u64, length: u64) -> u8 {
+    if position + 1u64 == length { 33u8 } else { 97u8 + (position % 23u64).to_u8() }
+}

@@ -1,0 +1,40 @@
+namespace line
+
+priv fn from_socket(error: std.sys.IoError) -> line_failure.Failure {
+    let std.sys.IoError { kind, .. } = error
+    match kind {
+        .TimedOut => .TimedOut
+        .BrokenPipe => .Reset
+        .Other { code } => if code == std.os.ECONNREFUSED {
+            .Refused
+        } else if code == std.os.ECONNRESET {
+            .Reset
+        } else if code == std.os.ETIMEDOUT {
+            .TimedOut
+        } else {
+            .Unreachable { reason: kind.message() }
+        }
+        _ => .Unreachable { reason: kind.message() }
+    }
+}
+
+priv const ALERT_PROTOCOL_VERSION: u8 = 70
+
+priv fn from_tls(move error: tls.Error) -> line_failure.Failure {
+    match move error {
+        .Cert { fault, depth } => .Certificate { reason: "${tls.Error.Cert { fault, depth }}" }
+        .Io { fault } => from_socket(fault)
+        .Truncated { .. } => .Reset
+        .Protocol { rule, at } => if rule is .VersionDowngrade {
+            .Version { reason: "${tls.Error.Protocol { rule, at }}" }
+        } else {
+            .Tls { reason: "${tls.Error.Protocol { rule, at }}" }
+        }
+        .Alert { code, at } => if code == ALERT_PROTOCOL_VERSION && !(at is .Connected) {
+            .Version { reason: "${tls.Error.Alert { code, at }}" }
+        } else {
+            .Tls { reason: "${tls.Error.Alert { code, at }}" }
+        }
+        other => .Tls { reason: "$other" }
+    }
+}

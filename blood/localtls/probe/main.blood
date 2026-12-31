@@ -29,17 +29,17 @@ pub fn main() -> u8 fails { std.sys.IoError, localtls.Failure } {
             return 1
         }
         match mode {
-            "get" => provide { localtls.Live(local) } { get(local, port)? }
-            "guard" => provide { localtls.Live(local) } { other_host(local, args[3], port)? }
-            "upload" => provide { localtls.Live(local) } { upload(local, port, number(args[3]))? }
-            "small" => provide { localtls.Live(local) } { small(local, port, number(args[3]))? }
-            "churn" => provide { localtls.Live(local) } { churn(local, port, number(args[3]))? }
+            "get" => provide { localtls.Live(local), AsTls } { get(local, port)? }
+            "guard" => provide { localtls.Live(local), AsTls } { other_host(local, args[3], port)? }
+            "upload" => provide { localtls.Live(local), AsTls } { upload(local, port, number(args[3]))? }
+            "small" => provide { localtls.Live(local), AsTls } { small(local, port, number(args[3]))? }
+            "churn" => provide { localtls.Live(local), AsTls } { churn(local, port, number(args[3]))? }
             "both" => verify_while_local_is_open(local, port, args[3], ports_from(args, 4))?
             "both-inside-awslc" => provide { tls.awslc.Live } {
                 verify_while_local_is_open(local, port, args[3], ports_from(args, 4))?
                 for verified_port in ports_from(args, 4) { verified("localhost", args[3], verified_port)? }
             }
-            "inspect" => provide { localtls.Live(local) } { inspect(local, port)? }
+            "inspect" => provide { localtls.Live(local), AsTls } { inspect(local, port)? }
             _ => return 2
         }
         0

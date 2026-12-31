@@ -6,7 +6,7 @@ It does not check the certificate. The connection that carries the user's token 
 ```blood
 let .Some(local) = localtls.parse_local_name(host) else { return }
 provide { localtls.Sys, localtls.Live(local) } {
-    let stream = localtls.connect(local, move fd, ["http/1.1"], 3000)?
+    let opened = line.start(address, .Local { name: local }, std.sys.Clock.wall())?
 }
 ```
 
@@ -23,6 +23,8 @@ The name does not prove where `fd` is connected. The caller opens the socket to 
 - `connect` takes a timeout of at most one day.
 - Under TLS 1.2, `PeerInfo.suite` shows the 1.3 suite with the same AEAD and hash.
 - `Live` takes a `LocalName` and refuses every other server name.
+- `Live` implements `localtls.UncheckedTls`, not `tls.Tls`. Only `line` turns it into TLS, around its local connections.
+- `UncheckedTls.Refusing` refuses every opening. Use it when the target is not local.
 - C symbols start with `localtls_`.
 
 The copied code keeps its comments. Where they say that only TLS 1.3 is used or that names are checked, this list wins.
