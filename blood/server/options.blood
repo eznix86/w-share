@@ -1,0 +1,91 @@
+namespace server
+
+pub type Port = u16 where self >= 1u16
+
+pub struct Options {
+    pub port: Port,
+    pub domain: str,
+    pub client_ip: access.ClientIpSource,
+    pub token: str,
+}
+
+pub const TOKEN_VARIABLE: str = "W_SHARE_TOKEN"
+
+priv struct Given {
+    domain: Option<str> = .None,
+    port: Option<str> = .None,
+    header: Option<str> = .None,
+}
+
+pub fn parse_options(arguments: Vec<str>, token: Option<str>) -> Result<Options, str> {
+    let given = match collect_given(arguments) {
+        .Ok(found) => found,
+        .Err(reason) => return .Err(reason),
+    }
+    let .Some(domain) = given.domain else { return .Err("--domain is required") }
+    let port = Port(protocol.DEFAULT_SERVER_PORT)
+    if given.port is .Some(text) {
+        let .Some(chosen) = parse_port(text) else { return .Err("--port must be a number from 1 to 65535") }
+        port = chosen
+    }
+    let client_ip: access.ClientIpSource = .ForwardedFor
+    if given.header is .Some(name) {
+        let .Some(source) = access.ClientIpSource.header(name) else { return .Err("--client-ip-header must be a valid header name") }
+        client_ip = source
+    }
+    let .Some(secret) = token else { return .Err("$TOKEN_VARIABLE is required") }
+    if secret.is_empty() { return .Err("$TOKEN_VARIABLE must not be empty") }
+    .Ok(Options { port, domain: domain.clone(), client_ip, token: secret.clone() })
+}
+
+priv fn collect_given(arguments: Vec<str>) -> Result<Given, str> {
+    let given = Given {}
+    let index: u64 = 0u64
+    while index < arguments.len() {
+        let parts = std.text.split(arguments[index].clone(), "=")
+        let name: str = parts[0u64].clone()
+        if name != "--domain" && name != "--port" && name != "--client-ip-header" {
+            return .Err("unknown argument at position ${index + 1u64}")
+        }
+        let value: str = ""
+        if parts.len() > 1u64 {
+            value = arguments[index][name.len() + 1u64..arguments[index].len()].clone()
+        } else if index + 1u64 < arguments.len() && !arguments[index + 1u64].starts_with("--") {
+            index += 1u64
+            value = arguments[index].clone()
+        }
+        if value.is_empty() { return .Err("$name needs a value") }
+        let repeated = match name {
+            "--domain" => {
+                let before = given.domain.is_some()
+                given.domain = .Some(value.clone())
+                before
+            }
+            "--port" => {
+                let before = given.port.is_some()
+                given.port = .Some(value.clone())
+                before
+            }
+            _ => {
+                let before = given.header.is_some()
+                given.header = .Some(value.clone())
+                before
+            }
+        }
+        if repeated { return .Err("$name is given twice") }
+        index += 1u64
+    }
+    .Ok(given)
+}
+
+priv fn parse_port(text: str) -> Option<Port> {
+    if text.is_empty() || text.len() > 5u64 { return .None }
+    let number: u64 = 0u64
+    for index in 0u64..text.len() {
+        let byte = text.byte(index)
+        if byte < 48u8 || byte > 57u8 { return .None }
+        number = number * 10u64 + (byte - 48u8).to_u64()
+    }
+    if number == 0u64 || number > 65_535u64 { return .None }
+    Port.check(number.to_u16())
+}

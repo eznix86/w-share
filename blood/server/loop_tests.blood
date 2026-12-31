@@ -1,0 +1,568 @@
+namespace server
+
+test "a new connection is announced with its serial and peer address" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let first = dial(server)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = dial(server)?
+        defer std.sys.Net.close_quiet(move second)
+
+        turns(mut server, 1u64)?
+
+        let announced: Vec<str> = ["connected 1 $PEER", "connected 2 $PEER"]
+        assert Script.events() == announced
+    }
+}
+
+test "a serial is not used again after its connection ends" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        std.sys.Net.close_quiet(dial(server)?)
+        turns(mut server, 2u64)?
+        let second = dial(server)?
+        defer std.sys.Net.close_quiet(move second)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "connected 2 $PEER") == 1u64
+        assert count_of(Script.events(), "connected 1 $PEER") == 1u64
+    }
+}
+
+test "bytes read reach the session and what it sends reaches the client" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "send:hello")?
+
+        turns(mut server, 1u64)?
+
+        assert heard_text(hear(client)) == "hello"
+        assert count_of(Script.events(), "received 1 send:hello") == 1u64
+    }
+}
+
+test "partial writes deliver every byte once and in order" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.limit_sends(3u64)
+        say(client, "send:abcdefghij")?
+
+        turns(mut server, 6u64)?
+
+        assert heard_text(hear(client)) == "abcdefghij"
+    }
+}
+
+test "an idle server sleeps until the next tick once its queue has drained" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.limit_sends(3u64)
+        say(client, "send:abcdefghij")?
+        turns(mut server, 6u64)?
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 5u64)?
+
+        assert std.sys.Clock.now() - before >= 4u64 * TICK_NS
+    }
+}
+
+test "finish writes what is queued, then ends the stream and waits for the client" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.limit_sends(2u64)
+        say(client, "finish:goodbye")?
+
+        turns(mut server, 6u64)?
+
+        let heard = hear(client)
+        assert heard_text(heard) == "goodbye"
+        assert heard.closed
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}
+
+test "a finished connection closes when the client does and is reported once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        say_and_leave(server, "finish:goodbye")?
+
+        turns(mut server, 6u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "a client that never closes a finished connection is cut off after five seconds" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "finish:goodbye")?
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(FINISH_LIMIT_NS - SECOND)
+        turns(mut server, 1u64)?
+        let early = count_of(Script.events(), "disconnected 1")
+
+        std.sim.ClockCtrl.advance(SECOND)
+        turns(mut server, 2u64)?
+
+        assert early == 0u64
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "bytes that arrive on a finished connection never reach the session" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "finish:too large")?
+        turns(mut server, 1u64)?
+        say(client, "the rest of the upload")?
+
+        turns(mut server, 2u64)?
+
+        let story: Vec<str> = ["connected 1 $PEER", "received 1 finish:too large"]
+        assert Script.events() == story
+    }
+}
+
+test "a finished connection is read at most the limit per turn" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "finish:too large")?
+        turns(mut server, 1u64)?
+        std.sys.Net.send(client, Vec.filled(200_000u64, 98u8).view_of())?
+        let before = Faults.read_sizes().len()
+
+        turns(mut server, 1u64)?
+
+        let sizes = Faults.read_sizes()
+        assert sizes.len() == before + 1u64
+        assert sizes[before] == READ_LIMIT
+    }
+}
+
+test "a finished connection with nothing to read lets the server sleep" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "finish:goodbye")?
+        turns(mut server, 2u64)?
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 5u64)?
+
+        assert std.sys.Clock.now() - before >= 4u64 * TICK_NS
+    }
+}
+
+test "a client that stops sending during a finish still gets the rest and is read no more" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "finish:goodbye")?
+        std.sys.Net.shutdown_write(client)?
+        turns(mut server, 3u64)?
+        let reads = Faults.read_sizes().len()
+        turns(mut server, 3u64)?
+        let later = Faults.read_sizes().len()
+
+        Faults.stall_sends(false)
+        turns(mut server, 1u64)?
+
+        assert later == reads
+        assert heard_text(hear(client)) == "goodbye"
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "a read error on a finished connection closes it" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "finish:goodbye")?
+        turns(mut server, 1u64)?
+        Faults.break_next_read()
+        say(client, "more")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "finish gives a stalled client five seconds and no more" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "finish:goodbye")?
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(FINISH_LIMIT_NS - SECOND)
+        turns(mut server, 1u64)?
+        let early = count_of(Script.events(), "disconnected 1")
+
+        std.sim.ClockCtrl.advance(SECOND)
+        turns(mut server, 1u64)?
+
+        assert early == 0u64
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert hear(client).closed
+    }
+}
+
+test "a client that goes away is reported once and nothing is received after" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        say_and_leave(server, "last words")?
+
+        turns(mut server, 4u64)?
+
+        let story: Vec<str> = ["connected 1 $PEER", "received 1 last words", "disconnected 1"]
+        assert Script.events() == story
+    }
+}
+
+test "a read error ends only that connection" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let broken = dial(server)?
+        defer std.sys.Net.close_quiet(move broken)
+        turns(mut server, 1u64)?
+        let healthy = dial(server)?
+        defer std.sys.Net.close_quiet(move healthy)
+        turns(mut server, 1u64)?
+        Faults.break_next_read()
+        say(broken, "boom")?
+        turns(mut server, 1u64)?
+        say(healthy, "send:still here")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert count_of(Script.events(), "disconnected 2") == 0u64
+        assert heard_text(hear(healthy)) == "still here"
+    }
+}
+
+test "a broken pipe on write ends only that connection" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let broken = dial(server)?
+        defer std.sys.Net.close_quiet(move broken)
+        turns(mut server, 1u64)?
+        let healthy = dial(server)?
+        defer std.sys.Net.close_quiet(move healthy)
+        turns(mut server, 1u64)?
+        Faults.break_next_write()
+        say(broken, "send:lost")?
+        turns(mut server, 1u64)?
+        say(healthy, "send:still here")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert count_of(Script.events(), "disconnected 2") == 0u64
+        assert heard_text(hear(healthy)) == "still here"
+    }
+}
+
+test "one turn reads at most the limit from a busy connection and serves the others" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let busy = dial(server)?
+        defer std.sys.Net.close_quiet(move busy)
+        let quiet = dial(server)?
+        defer std.sys.Net.close_quiet(move quiet)
+        turns(mut server, 1u64)?
+        std.sys.Net.send(busy, Vec.filled(200_000u64, 98u8).view_of())?
+        say(quiet, "hi")?
+
+        turns(mut server, 1u64)?
+
+        let reads = Script.reads()
+        assert reads.len() == 2u64
+        assert reads.contains(READ_LIMIT)
+        assert reads.contains(2u64)
+    }
+}
+
+test "one turn accepts at most a batch and the next takes the rest" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        for _ in 0u64..ACCEPT_BATCH + 6u64 {
+            clients.push_linear(dial(server)?)
+        }
+
+        turns(mut server, 1u64)?
+
+        let first = Script.events().len()
+        turns(mut server, 1u64)?
+        assert first == ACCEPT_BATCH
+        assert Script.events().len() == ACCEPT_BATCH + 6u64
+    }
+}
+
+test "out of file descriptors keeps existing connections and tries to accept again later" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let existing = dial(server)?
+        defer std.sys.Net.close_quiet(move existing)
+        turns(mut server, 1u64)?
+        Faults.fail_accepts(std.os.EMFILE, 1u64)
+        let waiting = dial(server)?
+        defer std.sys.Net.close_quiet(move waiting)
+        turns(mut server, 1u64)?
+        let calls = Faults.accept_calls()
+        say(existing, "send:served")?
+
+        turns(mut server, 1u64)?
+
+        assert heard_text(hear(existing)) == "served"
+        assert Faults.accept_calls() == calls
+        turns(mut server, 2u64)?
+        assert count_of(Script.events(), "connected 2 $PEER") == 1u64
+    }
+}
+
+test "while out of file descriptors the server sleeps instead of spinning" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Faults.fail_accepts(std.os.EMFILE, 100u64)
+        let waiting = dial(server)?
+        defer std.sys.Net.close_quiet(move waiting)
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 20u64)?
+
+        assert std.sys.Clock.now() - before >= 9u64 * ACCEPT_PAUSE_NS
+    }
+}
+
+test "an aborted connection in the queue does not pause accepting" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Faults.fail_accepts(std.os.ECONNABORTED, 1u64)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "connected 1 $PEER") == 1u64
+    }
+}
+
+test "a connection reset before it could be accepted does not pause accepting" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Faults.fail_accepts(std.os.EINVAL, 1u64)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "connected 1 $PEER") == 1u64
+    }
+}
+
+test "a connection with more than the queue limit waiting is dropped" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "flood:${QUEUE_LIMIT + 1u64}")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "a connection with exactly the queue limit waiting is kept" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "flood:$QUEUE_LIMIT")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}
+
+test "time passes at least every 250 milliseconds under constant traffic" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        let start = std.sys.Clock.now()
+
+        for _ in 0u64..40u64 {
+            say(client, "noise")?
+            std.sim.ClockCtrl.advance(50_000_000u64)
+            turns(mut server, 1u64)?
+        }
+
+        let last = start
+        for tick in Script.ticks() {
+            assert tick - last <= 250_000_000u64
+            last = tick
+        }
+        assert std.sys.Clock.now() - last <= 250_000_000u64
+    }
+}
+
+test "outputs for a connection that does not exist are dropped" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "stranger:psst")?
+
+        turns(mut server, 2u64)?
+
+        let heard = hear(client)
+        assert heard.bytes.is_empty()
+        assert !heard.closed
+    }
+}
+
+test "a log output is written to standard error" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "log:a tunnel opened")?
+
+        turns(mut server, 1u64)?
+
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("a tunnel opened\n")
+    }
+}
+
+test "the server logs the port once it is ready" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let port = std.sys.Net.local_port(server.listener)?
+
+        let logged = std.sys.Stdio.Capture.stderr_text()?
+
+        assert logged == "wshare-server: listening on 0.0.0.0:$port\n"
+    }
+}
+
+test "a taken port refuses to start and names the port" {
+    provide { Simulated } {
+        let first = listen_on(8080u16)?
+        defer std.sys.Net.close_quiet(move first)
+        let message = ""
+
+        try {
+            let second = listen_on(8080u16)?
+            std.sys.Net.close_quiet(move second)
+        } catch {
+            StartError { message: reason } => message = reason.clone(),
+        }
+
+        assert message.starts_with("cannot listen on 0.0.0.0:8080: ")
+    }
+}
+
+test "a stop signal ends the loop and reports every connection once" {
+    provide { Simulated } {
+        let server = started()?
+        errdefer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        std.sys.Signals.Test.inject(.Term)
+
+        let running = turn(mut server)?
+
+        close_server(move server)
+        assert !running
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert hear(client).closed
+        assert std.sys.Signals.TestControl.open_count() == 0u64
+    }
+}
+
+test "an interrupt signal also ends the loop" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        std.sys.Signals.Test.inject(.Int)
+
+        let running = turn(mut server)?
+
+        assert !running
+    }
+}

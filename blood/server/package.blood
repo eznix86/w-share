@@ -1,11 +1,11 @@
 Package {
     name: "server"
     entry: "server.main"
-    caps: [.Stdio]
+    caps: [.Clock, .Env, .Net, .Process, .Random, .Stdio]
+    ffi: Ffi {}
     deps: [
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }
-        Dep { name: "routing", caps: [] }
-        Dep { name: "lifecycle", caps: [] }
+        Dep { name: "engine", caps: [.Random] }
     ]
 }

@@ -1,0 +1,69 @@
+namespace server
+
+priv fn take(mut outbox: Outbox, count: u64, mut written: Vec<u8>) {
+    written.push_bytes(outbox.bytes.view_of()[outbox.sent..outbox.sent + count])
+    outbox.advance(count)
+}
+
+priv fn numbered(from: u64, count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for index in from..from + count {
+        bytes.push((index % 251u64).to_u8())
+    }
+    bytes
+}
+
+test "a new outbox is empty" {
+    let outbox = Outbox.new()
+
+    let queued = outbox.queued()
+
+    assert queued == 0u64
+    assert outbox.is_empty()
+}
+
+test "a partial write leaves exactly the rest queued" {
+    let outbox = Outbox.new()
+    outbox.push(std.bytes.of_str("abcdef").view_of())
+    let written: Vec<u8> = []
+
+    take(mut outbox, 2u64, mut written)
+
+    assert outbox.queued() == 4u64
+    take(mut outbox, 4u64, mut written)
+    assert written == std.bytes.of_str("abcdef")
+    assert outbox.is_empty()
+}
+
+test "a large partial write compacts the buffer and keeps the order" {
+    let outbox = Outbox.new()
+    outbox.push(numbered(0u64, 200_000u64).view_of())
+    let written: Vec<u8> = []
+
+    take(mut outbox, 150_000u64, mut written)
+
+    assert outbox.bytes.len() == 50_000u64
+    take(mut outbox, 50_000u64, mut written)
+    assert written == numbered(0u64, 200_000u64)
+}
+
+test "random pushes and partial writes send every byte once and in order" (seed: u64, mut t: std.Tape) {
+    let outbox = Outbox.compacting_at(64u64)
+    let written: Vec<u8> = []
+    let pushed: u64 = 0u64
+    let compactions: u64 = 0u64
+
+    for round in 0u64..24u64 {
+        let count = 200u64 + t.pick(200u64)
+        outbox.push(numbered(pushed, count).view_of())
+        pushed += count
+        let queued = outbox.queued()
+        let portion = if round == 1u64 { queued / 2u64 + t.pick(queued / 2u64) } else { t.pick(queued + 1u64) }
+        take(mut outbox, portion, mut written)
+        if outbox.sent == 0u64 && !outbox.is_empty() { compactions += 1u64 }
+    }
+    take(mut outbox, outbox.queued(), mut written)
+
+    assert compactions > 0u64
+    assert written == numbered(0u64, pushed)
+}

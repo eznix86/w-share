@@ -1,0 +1,125 @@
+namespace server
+
+priv fn accepted(arguments: Vec<str>) -> Options {
+    match parse_options(arguments, .Some("secret")) {
+        .Ok(options) => Options { port: options.port, domain: options.domain.clone(), client_ip: options.client_ip.clone(), token: options.token.clone() },
+        .Err(reason) => Options { port: Port(1u16), domain: reason.clone(), client_ip: .ForwardedFor, token: "" },
+    }
+}
+
+priv fn refusal(arguments: Vec<str>, token: Option<str>) -> str {
+    match parse_options(arguments, token) {
+        .Ok(_) => "accepted",
+        .Err(reason) => reason.clone(),
+    }
+}
+
+test "a domain alone gives the default port and the forwarded-for header" {
+    let arguments: Vec<str> = ["--domain", "share.example"]
+
+    let options = accepted(arguments)
+
+    assert options.domain == "share.example"
+    assert options.port == 8080u16
+    assert options.client_ip == access.ClientIpSource.ForwardedFor
+    assert options.token == "secret"
+}
+
+test "a value may follow its option after a space or an equals sign" {
+    let spaced: Vec<str> = ["--domain", "a.example", "--port", "1"]
+    let joined: Vec<str> = ["--domain=a.example", "--port=1"]
+
+    let from_spaced = accepted(spaced)
+    let from_joined = accepted(joined)
+
+    assert from_spaced.port == 1u16
+    assert from_joined.port == 1u16
+    assert from_joined.domain == "a.example"
+}
+
+test "a client IP header is checked and lowercased" {
+    let arguments: Vec<str> = ["--domain", "a", "--client-ip-header", "CF-Connecting-IP"]
+
+    let options = accepted(arguments)
+
+    assert options.client_ip == access.ClientIpSource.Header { name: "cf-connecting-ip" }
+}
+
+test "a client IP header that is not a header name is refused" {
+    let arguments: Vec<str> = ["--domain", "a", "--client-ip-header", "bad name"]
+
+    let reason = refusal(arguments, .Some("secret"))
+
+    assert reason == "--client-ip-header must be a valid header name"
+}
+
+test "the highest port is accepted" {
+    let arguments: Vec<str> = ["--domain", "a", "--port", "65535"]
+
+    let options = accepted(arguments)
+
+    assert options.port == 65535u16
+}
+
+test "a port outside 1 to 65535 or not a number is refused" {
+    let ports: Vec<str> = ["0", "65536", "99999999999999999999", "+80", "8a", "-1"]
+    let reasons: Vec<str> = []
+
+    for port in ports {
+        let arguments: Vec<str> = ["--domain", "a", "--port=$port"]
+        reasons.push(refusal(arguments, .Some("secret")))
+    }
+
+    for reason in reasons {
+        assert reason == "--port must be a number from 1 to 65535"
+    }
+    assert reasons.len() == 6u64
+}
+
+test "the domain is required" {
+    let arguments: Vec<str> = []
+
+    let reason = refusal(arguments, .Some("secret"))
+
+    assert reason == "--domain is required"
+}
+
+test "an option without a value is refused" {
+    let arguments: Vec<str> = ["--domain", "--port", "80"]
+
+    let reason = refusal(arguments, .Some("secret"))
+
+    assert reason == "--domain needs a value"
+}
+
+test "an option given twice is refused" {
+    let arguments: Vec<str> = ["--domain", "a", "--domain", "b"]
+
+    let reason = refusal(arguments, .Some("secret"))
+
+    assert reason == "--domain is given twice"
+}
+
+test "an unknown argument is refused by position and never repeated" {
+    let arguments: Vec<str> = ["--domain", "a", "--token=hunter2"]
+
+    let reason = refusal(arguments, .Some("hunter2"))
+
+    assert reason == "unknown argument at position 3"
+}
+
+test "a missing token is refused" {
+    let arguments: Vec<str> = ["--domain", "a"]
+
+    let reason = refusal(arguments, .None)
+
+    assert reason == "W_SHARE_TOKEN is required"
+}
+
+test "an empty token is refused" {
+    let arguments: Vec<str> = ["--domain", "a"]
+
+    let reason = refusal(arguments, .Some(""))
+
+    assert reason == "W_SHARE_TOKEN must not be empty"
+}

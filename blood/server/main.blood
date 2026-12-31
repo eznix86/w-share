@@ -1,6 +1,20 @@
 namespace server
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("wshare-server: the poll loop is not written yet")
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, Peers } {
+    let options = match parse_options(std.os.args(), std.sys.Env.var(TOKEN_VARIABLE)) {
+        .Ok(parsed) => parsed,
+        .Err(reason) => return refuse(reason),
+    }
+    try {
+        serve(move options)?
+        0u8
+    } catch {
+        StartError { message } => refuse(message),
+        std.sys.IoError { kind, .. } => refuse(kind.message()),
+    }
+}
+
+priv fn refuse(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("wshare-server: $reason")
     1u8
 }

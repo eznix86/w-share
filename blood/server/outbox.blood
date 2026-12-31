@@ -1,0 +1,42 @@
+namespace server
+
+priv const COMPACT_AT: u64 = 65_536u64
+
+pub struct Outbox {
+    priv bytes: std.bytes.Bytes,
+    priv sent: u64,
+    priv compact_at: u64,
+}
+
+pub fn Outbox.new() -> Outbox {
+    Outbox.compacting_at(COMPACT_AT)
+}
+
+pub fn Outbox.compacting_at(compact_at: u64) -> Outbox {
+    Outbox { bytes: std.bytes.Bytes.new(), sent: 0u64, compact_at }
+}
+
+pub fn Outbox.queued(outbox: Outbox) -> u64 {
+    outbox.bytes.len() - outbox.sent
+}
+
+pub fn Outbox.is_empty(outbox: Outbox) -> bool {
+    outbox.queued() == 0u64
+}
+
+pub fn Outbox.push(mut outbox: Outbox, bytes: [u8]) {
+    outbox.bytes.push_bytes(bytes)
+}
+
+pub fn Outbox.advance(mut outbox: Outbox, count: u64) requires count <= outbox.queued() {
+    outbox.sent += count
+    if outbox.sent == outbox.bytes.len() {
+        outbox.bytes = std.bytes.Bytes.new()
+        outbox.sent = 0u64
+    } else if outbox.sent >= outbox.compact_at && outbox.sent >= outbox.queued() {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(outbox.bytes.view_of()[outbox.sent..outbox.bytes.len()])
+        outbox.bytes = move rest
+        outbox.sent = 0u64
+    }
+}
