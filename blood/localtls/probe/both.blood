@@ -1,0 +1,22 @@
+namespace probe
+
+priv fn refusals(ca_path: str, ports: [u16]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, tls.awslc.Sys, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { tls.awslc.Live } {
+        for port in ports { verified("localhost", ca_path, port)? }
+    }
+}
+
+priv fn verify_while_local_is_open(local: localtls.LocalName, port: u16, ca_path: str, ports: [u16]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, localtls.Sys, tls.awslc.Sys, std.sys.Stdio } fails { std.sys.IoError, localtls.Failure } {
+    provide { localtls.Live(local) } {
+        let held = open_local(local, port)?
+        refusals(ca_path, ports) catch {
+            fault => {
+                held.close()
+                fail fault
+            }
+        }
+        let (done, outcome) = exchange(move held, get_request(local.host()).view_of(), CHUNK)?
+        done.close()
+        report("local", outcome)?
+    }
+}

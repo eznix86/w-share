@@ -1,0 +1,13 @@
+Package {
+    name: "probe"
+    src: "."
+    entry: "probe.main"
+    caps: [.Fs, .Net, .Random, .Clock, .Env, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

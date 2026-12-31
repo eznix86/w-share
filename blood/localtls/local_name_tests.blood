@@ -1,0 +1,91 @@
+namespace localtls
+
+priv fn accepted_as(host: str) -> str {
+    match parse_local_name(host) {
+        .Some(local) => local.host()
+        .None => "refused"
+    }
+}
+
+test "local dev names are accepted in lower case" {
+    let table: [(str, str); 9] = [
+        ("localhost", "localhost"),
+        ("LocalHost", "localhost"),
+        ("my-app.test", "my-app.test"),
+        ("MY-APP.TEST", "my-app.test"),
+        ("api.my-app.test", "api.my-app.test"),
+        ("app.localhost", "app.localhost"),
+        ("printer.local", "printer.local"),
+        ("localhost.evil.test", "localhost.evil.test"),
+        ("127.0.0.1.evil.test", "127.0.0.1.evil.test"),
+    ]
+
+    for (host, expected) in table {
+        std.test.assert_eq(host, accepted_as(host), expected)
+    }
+}
+
+test "every other name is refused" {
+    let table: [str; 26] = [
+        "",
+        ".",
+        ".test",
+        "test",
+        "local",
+        "example.com",
+        "evil.com",
+        "localhost.evil.com",
+        "my-app.test.evil.com",
+        "mytest",
+        "evillocalhost",
+        "my-app.test.",
+        "localhost.",
+        "evil.test#localhost",
+        "evil.com#.test",
+        "evil.com/.test",
+        "evil.com?.test",
+        "user@my-app.test",
+        "evil.com:443.test",
+        "my-app.test ",
+        " my-app.test",
+        "evil.com .test",
+        "evil.com\u{0}.test",
+        "evil.com%00.test",
+        "my-app..test",
+        "caf\u{e9}.test",
+    ]
+
+    for host in table {
+        std.test.assert_eq(host, accepted_as(host), "refused")
+    }
+}
+
+test "IP addresses are refused, as the Bun client refuses them" {
+    let table: [str; 10] = [
+        "127.0.0.1",
+        "127.1",
+        "0x7f.0.0.1",
+        "10.0.0.1",
+        "192.168.1.10",
+        "172.16.0.1",
+        "8.8.8.8",
+        "::1",
+        "[::1]",
+        "127.0.0.1.",
+    ]
+
+    for host in table {
+        std.test.assert_eq(host, accepted_as(host), "refused")
+    }
+}
+
+test "the server name of a local name is that name" {
+    let .Some(local) = parse_local_name("My-App.test") else {
+        assert false
+        return
+    }
+
+    let server_name = local.server_name()
+
+    assert server_name == tls.ServerName.Dns { name: "my-app.test" }
+}

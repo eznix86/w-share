@@ -1,0 +1,98 @@
+namespace probe
+
+priv const CHUNK: u64 = 65_536
+
+pub enum Outcome {
+    Exchanged { received: std.bytes.Bytes }
+    Failed { why: str }
+}
+
+priv fn exchange(move stream: tls.io.Stream, request: [u8], piece: u64) -> (tls.io.Stream, Outcome) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open() catch {
+        fault => {
+            stream.close()
+            fail fault
+        }
+    }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let received = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    loop (current: tls.io.Stream = stream) {
+        if sent < request.len() && current.pending_write() == 0 {
+            let end = std.num.min(request.len(), sent + piece)
+            let (written, flow) = current.write(request[sent..end])
+            if flow is .Failed { error } {
+                break (written, Outcome.Failed { why: "$error" })
+            }
+            if flow is .Moved { .. } { sent = end }
+            continue(written)
+        }
+        if current.flush() is .Failed { error } {
+            break (current, Outcome.Failed { why: "$error" })
+        }
+        let (read, flow) = current.read(mut received)
+        match flow {
+            .Failed { error } => break (read, Outcome.Failed { why: "$error" })
+            .Ended => break (read, Outcome.Exchanged { received })
+            .Moved { .. } => {
+                if complete(received.view_of()) { break (read, Outcome.Exchanged { received }) }
+                continue(read)
+            }
+            .Blocked => {
+                if sent < request.len() && !read.wants_write() { continue(read) }
+                if !wait_for(mut poller, mut events, read.borrow_fd(), read.wants_write()) {
+                    break (read, Outcome.Failed { why: "no answer in time" })
+                }
+                continue(read)
+            }
+        }
+    }
+}
+
+priv fn head_length(reply: [u8]) -> u64 {
+    std.bytes.find(reply, 0, reply.len(), std.bytes.of_str("\r\n\r\n").view_of())
+}
+
+priv fn complete(reply: [u8]) -> bool {
+    let head_end = head_length(reply)
+    if head_end == reply.len() { return false }
+    let head = std.text.from_utf8_slice(reply[0..head_end]) catch { std.Malformed { .. } => return false }
+    let lower = std.text.ascii_lower_str(head)
+    let marker = "content-length: "
+    let at = lower.find(marker) catch { NotFound { .. } => return false }
+    let rest = lower[at + marker.len()..lower.len()].clone()
+    let line = rest.split("\r\n")
+    let length = std.num.parse_u64(line[0]) catch {
+        std.Malformed { .. } => return false
+        std.Overflow { .. } => return false
+    }
+    reply.len() >= head_end + 4 + length
+}
+
+priv fn body_of(reply: [u8]) -> [u8] {
+    let head_end = head_length(reply)
+    if head_end == reply.len() { return reply }
+    reply[head_end + 4..reply.len()]
+}
+
+priv fn get_request(host: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("GET / HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n")
+    out
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn report(label: str, outcome: Outcome) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match outcome {
+        .Exchanged { received } => {
+            let text = std.text.from_utf8_slice(received.view_of()) catch { std.Malformed { .. } => "<binary>" }
+            say("$label ok bytes=${received.len()}")?
+            say(text)?
+        }
+        .Failed { why } => say("$label broken $why")?
+    }
+}

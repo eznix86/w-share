@@ -1,0 +1,101 @@
+namespace probe
+
+priv fn open_by_hand(local: localtls.LocalName, port: u16) -> (tls.io.Stream, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { tls.Error } {
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+    let opened: Result<tls.Conn, tls.Error> = try tls.Tls.open_client(local.server_name(), roots, [], [], [0; 32], std.sys.Clock.wall())
+    std.sync.Shared.release<tls.TrustStore>(move roots)
+    let conn = match move opened {
+        .Ok(conn) => conn
+        .Err(error) => fail error
+    }
+    let fd = dial(port) catch {
+        fault => {
+            tls.Tls.close(move conn)
+            fail tls.Error.Io { fault }
+        }
+    }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        fault => {
+            tls.Tls.close(move conn)
+            std.sys.Net.close(move fd) ?? ()
+            fail tls.Error.Io { fault }
+        }
+    }
+    let wire = tls.io.Wire.new(move fd)
+    handshake_by_hand(move conn, move wire)?
+}
+
+priv fn handshake_by_hand(move conn: tls.Conn, move wire: tls.io.Wire) -> (tls.io.Stream, str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { tls.Error } {
+    let poller = std.sys.Poll.open() catch {
+        fault => {
+            tls.Tls.close(move conn)
+            wire.close()
+            fail tls.Error.Io { fault }
+        }
+    }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    loop (current: tls.Conn = conn, io: tls.io.Wire = wire) {
+        let stepped: Result<tls.Step, tls.Error> = try io.step_handshake(current)
+        match move stepped {
+            .Ok(.Established { peer }) => {
+                let suite = "${peer.suite}"
+                let tx: Vec<u8> = []
+                let updated: Result<(), tls.Error> = try tls.Tls.update_keys(current, .NotRequested, mut tx)
+                io.queue_write(tx.view_of())
+                let keys = match updated {
+                    .Ok(_) => "rotated"
+                    .Err(error) => "$error"
+                }
+                break (tls.io.Stream.from_conn(move io, move current, peer.alpn), "suite=$suite update_keys=$keys")
+            }
+            .Ok(.NeedMore) | .Ok(.ServerEstablished { .. }) => {
+                let drained = io.drain()
+                let flow = io.receive()
+                if drained is .Err(error) {
+                    tls.Tls.close(move current)
+                    io.close()
+                    fail error
+                }
+                match flow {
+                    .Moved { .. } => continue(current, io)
+                    .Blocked => {
+                        if !wait_for(mut poller, mut events, io.borrow(), io.wants_write()) {
+                            tls.Tls.close(move current)
+                            io.close()
+                            fail tls.Error.Truncated { at: .ServerHello }
+                        }
+                        continue(current, io)
+                    }
+                    .Ended | .Failed { .. } => {
+                        tls.Tls.close(move current)
+                        io.close()
+                        fail tls.Error.Truncated { at: .ServerHello }
+                    }
+                }
+            }
+            .Err(error) => {
+                tls.Tls.close(move current)
+                io.close()
+                fail error
+            }
+        }
+    }
+}
+
+priv fn inspect(local: localtls.LocalName, port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    match try { open_by_hand(local, port)? } {
+        .Ok((stream, facts)) => {
+            say(facts) catch {
+                fault => {
+                    stream.close()
+                    fail fault
+                }
+            }
+            let (done, outcome) = exchange(move stream, get_request(local.host()).view_of(), CHUNK)?
+            done.close()
+            report("local", outcome)?
+        }
+        .Err(failure) => say("local refused $failure")?
+    }
+}
