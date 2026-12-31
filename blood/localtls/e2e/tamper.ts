@@ -10,7 +10,7 @@ export function flipOneCiphertextByte(upstream: number): Promise<number> {
     const origin = connect(upstream, "127.0.0.1");
     let pending = Buffer.alloc(0);
     let flipped = false;
-    origin.on("data", (chunk) => {
+    origin.on("data", (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
       while (pending.length >= HEADER && pending.length >= HEADER + pending.readUInt16BE(3)) {
         const length = pending.readUInt16BE(3);
