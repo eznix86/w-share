@@ -14,6 +14,10 @@ priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Vis
     routing.append_forwarded_headers(mut headers, host)
     let summary = activity.Request { client_ip, subdomain, request_id: "", method: method.clone(), path }
     let exchange = Exchange { framing, request: move summary, started_ns: turn.now_ns }
+    if turned_away(engine, tunnel) is .Some(refusal) {
+        complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
+        return
+    }
     let sent = lifecycle.Request { method: move method, path: move target, headers: move headers, body: move body, now_ns: turn.now_ns }
     match move engine.lifecycle.forward(lifecycle.BrowserId { serial }, tunnel, move sent) {
         .Sent { id, message } => {
@@ -25,6 +29,26 @@ priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Vis
         }
         .Refused { refusal } => complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
         .Ignored => wait_for_answer(mut engine, serial, move exchange)
+    }
+}
+
+priv fn turned_away(engine: Engine, tunnel: lifecycle.TunnelId) -> Option<lifecycle.Refusal> {
+    if is_congested(engine, tunnel.serial) { return .Some(.Busy) }
+    engine.lifecycle.forward_refusal(tunnel)
+}
+
+priv fn busy() -> http1.server.Response {
+    answers.plain(503u16, "Server is busy")
+}
+
+priv fn on_response(mut engine: Engine, mut turn: Turn, serial: u64, move response: protocol.TunnelResponse) {
+    match move engine.lifecycle.respond(lifecycle.TunnelId { serial }, move response) {
+        .Delivered { browser, response: answer } => deliver(mut engine, mut turn, browser.serial, move answer)
+        .NotRegistered => {
+            note(mut turn, .UnregisteredResponse { client_ip: client_ip_of(engine, serial) })
+            refuse_tunnel(mut engine, mut turn, serial, .NotRegistered)
+        }
+        .Ignored => {}
     }
 }
 
@@ -47,7 +71,7 @@ priv fn take_exchange(mut engine: Engine, serial: u64) -> Option<Exchange> {
         .Http { http } => {
             match move std.mem.replace(mut http.stage, .Reading) {
                 .Waiting { exchange: waiting } => exchange = .Some(move waiting)
-                .Reading => {}
+                .Reading | .Receiving { .. } => {}
             }
             .Http { http }
         }

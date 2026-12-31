@@ -16,6 +16,8 @@ pub enum Output {
     Send { to: ConnectionId, bytes: Vec<u8> },
     Finish { connection: ConnectionId },
     Log { line: str },
+    Proven { connection: ConnectionId },
+    Registered { connection: ConnectionId },
 }
 
 pub struct Engine {
@@ -26,19 +28,27 @@ pub struct Engine {
     priv connections: std.SecureMap<u64, State>,
     priv alarms: alarms.Alarms,
     priv spare: Option<protocol.RequestedName>,
+    priv passwords: access.PasswordGuard,
+    priv unfinished: budget.Budget,
 }
 
 pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random, names.Names } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
+    Engine.with_unfinished_limit(move settings, MAX_UNFINISHED_BYTES)
+}
+
+pub fn Engine.with_unfinished_limit(move settings: Settings, max_unfinished_bytes: u64) -> Engine needs { std.sys.Random, names.Names } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
     let key = secret_key()
     let domain: str = settings.domain.clone()
     Engine {
         settings,
-        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain, lifecycle.Limits { pending_requests: protocol.MAX_PENDING_REQUESTS, pending_per_tunnel: protocol.MAX_PENDING_REQUESTS_PER_TUNNEL }),
+        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain, lifecycle.Limits { pending_requests: protocol.MAX_PENDING_REQUESTS, pending_per_tunnel: protocol.MAX_PENDING_REQUESTS_PER_TUNNEL, sockets_per_tunnel: MAX_SOCKETS_PER_TUNNEL }),
         upgrades: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_UPGRADE_RATE_LIMIT_MAX, protocol.WS_UPGRADE_RATE_LIMIT_WINDOW_NS),
         failures: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_AUTH_FAILURE_LIMIT_MAX, protocol.WS_AUTH_FAILURE_LIMIT_WINDOW_NS),
         connections: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)),
         alarms: alarms.Alarms.new(),
         spare: names.Names.fresh(),
+        passwords: access.PasswordGuard.new(std.crypto.SipKey.from_bytes(key), MAX_WRONG_PASSWORDS, WRONG_PASSWORD_WINDOW_NS, MAX_GUESSING_CLIENTS),
+        unfinished: budget.Budget.new(max_unfinished_bytes),
     }
 }
 

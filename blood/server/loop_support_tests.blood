@@ -8,9 +8,12 @@ priv struct ScriptState {
     events: Vec<str> = [],
     ticks: Vec<u64> = [],
     reads: Vec<u64> = [],
+    reads_at_tick: Vec<u64> = [],
+    sockets: Vec<u64> = [],
 }
 
 priv service Script {
+    fn reads_at_tick() -> Vec<u64>;
     fn events() -> Vec<str>;
     fn ticks() -> Vec<u64>;
     fn reads() -> Vec<u64>;
@@ -30,7 +33,19 @@ priv layer Scripted: Sessions, Script {
         std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| {
             st.reads.push(bytes.len())
         })
+        if text == "socket:" {
+            std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| { st.sockets.push(connection.serial) })
+        }
         script(connection, text)
+    }
+    fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "overflowed ${connection.serial}")
+        let is_socket = std.sync.Shared.with_mutex<ScriptState, bool>(state, |mut st: ScriptState| -> bool { st.sockets.contains(connection.serial) })
+        if !is_socket { return [] }
+        [.Send { to: connection, bytes: std.bytes.of_str("1013") }, .Finish { connection }]
+    }
+    fn took_bytes(connection: engine.ConnectionId, now_ns: u64) {
+        record(state, "alive ${connection.serial}")
     }
     fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
         record(state, "disconnected ${connection.serial}")
@@ -39,8 +54,23 @@ priv layer Scripted: Sessions, Script {
     fn time_passed(now_ns: u64) -> Vec<engine.Output> {
         std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| {
             st.ticks.push(now_ns)
+            st.reads_at_tick.push(st.reads.len())
         })
         []
+    }
+    fn input_ended(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "input ended ${connection.serial}")
+        []
+    }
+    fn congested(connection: engine.ConnectionId, is_congested: bool) {
+        record(state, "congested ${connection.serial} $is_congested")
+    }
+    fn stopping(now_ns: u64) -> Vec<engine.Output> {
+        record(state, "stopping")
+        []
+    }
+    fn reads_at_tick() -> Vec<u64> {
+        std.sync.Shared.with_mutex<ScriptState, Vec<u64>>(state, |mut st: ScriptState| -> Vec<u64> { st.reads_at_tick.clone() })
     }
     fn events() -> Vec<str> {
         std.sync.Shared.with_mutex<ScriptState, Vec<str>>(state, |mut st: ScriptState| -> Vec<str> { st.events.clone() })
@@ -85,6 +115,19 @@ priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output>
         outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
         outputs.push(.Finish { connection })
     }
+    if argument(text, "twice:") is .Some(reply) {
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+    }
+    if text == "register:" {
+        outputs.push(.Registered { connection })
+    }
+    if text == "prove:" {
+        outputs.push(.Proven { connection })
+    }
+    if argument(text, "end:") is .Some(serial) {
+        outputs.push(.Finish { connection: engine.ConnectionId { serial: size(serial) } })
+    }
     if argument(text, "log:") is .Some(line) {
         outputs.push(.Log { line: line.clone() })
     }
@@ -109,6 +152,11 @@ priv struct FaultState {
     broken_reads: bool = false,
     broken_writes: bool = false,
     read_sizes: Vec<u64> = [],
+    send_calls: u64 = 0u64,
+    refused_registrations: u64 = 0u64,
+    sends_before_last_read: u64 = 0u64,
+    batch: u64 = 64u64,
+    poll_cost_ns: u64 = 0u64,
 }
 
 @derive(Copy)
@@ -130,6 +178,14 @@ priv shareable service Faults {
     fn take_broken_read() -> bool;
     fn note_read(size: u64);
     fn read_sizes() -> Vec<u64>;
+    fn send_calls() -> u64;
+    fn refuse_registrations(times: u64);
+    fn take_refused_registration() -> bool;
+    fn sends_before_last_read() -> u64;
+    fn set_batch(size: u64);
+    fn batch() -> u64;
+    fn set_poll_cost(ns: u64);
+    fn poll_cost() -> u64;
 }
 
 priv layer FaultStore: Faults {
@@ -166,9 +222,23 @@ priv layer FaultStore: Faults {
     }
     fn next_send_rule() -> SendRule {
         std.sync.Shared.with_mutex<FaultState, SendRule>(state, |mut st: FaultState| -> SendRule {
+            st.send_calls += 1u64
             let rule = SendRule { cap: st.send_cap, stalled: st.stalled, broken: st.broken_writes }
             st.broken_writes = false
             rule
+        })
+    }
+    fn send_calls() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.send_calls })
+    }
+    fn refuse_registrations(times: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.refused_registrations = times })
+    }
+    fn take_refused_registration() -> bool {
+        std.sync.Shared.with_mutex<FaultState, bool>(state, |mut st: FaultState| -> bool {
+            if st.refused_registrations == 0u64 { return false }
+            st.refused_registrations -= 1u64
+            true
         })
     }
     fn take_broken_read() -> bool {
@@ -179,7 +249,25 @@ priv layer FaultStore: Faults {
         })
     }
     fn note_read(size: u64) {
-        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.read_sizes.push(size) })
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { 
+            st.read_sizes.push(size)
+            st.sends_before_last_read = st.send_calls
+        })
+    }
+    fn sends_before_last_read() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.sends_before_last_read })
+    }
+    fn set_batch(size: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.batch = size })
+    }
+    fn batch() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.batch })
+    }
+    fn set_poll_cost(ns: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.poll_cost_ns = ns })
+    }
+    fn poll_cost() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.poll_cost_ns })
     }
     fn read_sizes() -> Vec<u64> {
         std.sync.Shared.with_mutex<FaultState, Vec<u64>>(state, |mut st: FaultState| -> Vec<u64> { st.read_sizes.clone() })
@@ -210,6 +298,27 @@ priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults } {
     ..
 }
 
+priv layer FaultyPoll: std.sys.Poll needs { std.sys.Poll, Faults, std.sim.ClockCtrl } {
+    fn batch_capacity() -> u64 {
+        Faults.batch()
+    }
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        if Faults.take_refused_registration() { fail std.sys.io_of(std.os.ENOMEM, "") }
+        std.sys.Poll.register(mut p, fd, token, interest)?
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let ready: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut p, mut ready, timeout_ns)?
+        std.sim.ClockCtrl.advance(Faults.poll_cost())
+        out.clear()
+        for index in 0u64..std.num.min<u64>(ready.len(), Faults.batch()) {
+            out.push(ready[index])
+        }
+        out.len()
+    }
+    ..
+}
+
 priv layer Simulated = {
     std.sim.SimTapeStore,
     std.sim.SimClockStore,
@@ -219,25 +328,36 @@ priv layer Simulated = {
     FaultStore,
     FaultyNet,
     std.sim.SimPoll,
+    FaultyPoll,
     std.sys.Signals.Test,
     std.sys.Stdio.Capture,
     FixedPeers,
     Scripted,
+    KeptLog,
 }
 
-priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { ServeError, std.sys.IoError } {
+priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
+    started_with(Limits.standard())?
+}
+
+priv fn started_with(limits: Limits) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
     let listener = listen_on(0u16)?
-    open_server(move listener)?
+    open_server(move listener, limits)?
 }
 
-priv fn turns(mut server: Server, count: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, Peers } fails { std.sys.IoError } {
+priv fn turns(mut server: Server, count: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
     for _ in 0u64..count {
         assert turn(mut server)?
     }
 }
 
+priv fn port_of(server: Server) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(listener) = server.listener else { fail std.sys.io_of(std.os.EINVAL, "") }
+    std.sys.Net.local_port(listener)?
+}
+
 priv fn dial(server: Server) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    let port = std.sys.Net.local_port(server.listener)?
+    let port = port_of(server)?
     let socket = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     errdefer std.sys.Net.close_quiet(move socket)
     std.sys.Net.set_nonblocking(socket, true)?

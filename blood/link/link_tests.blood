@@ -94,3 +94,21 @@ test "a ping gets a pong with its payload" {
     let pong: Vec<u8> = [0x8au8, 4u8, 'b', 'e', 'a', 't']
     assert sent(step) == pong
 }
+
+test "a sign of life counts like bytes of the peer" {
+    let socket = opened()
+    let _ = socket.beat(30u64 * SECOND_NS)
+
+    socket.heard(40u64 * SECOND_NS)
+
+    assert socket.due_ns() == 70u64 * SECOND_NS
+}
+
+test "a sign of life does not extend the close wait" {
+    let socket = opened()
+    let _ = socket.close(.NoStatus, 0u64)
+
+    socket.heard(4u64 * SECOND_NS)
+
+    assert socket.due_ns() == 5u64 * SECOND_NS
+}

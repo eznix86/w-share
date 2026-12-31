@@ -1,0 +1,64 @@
+namespace server
+
+test "a reader that needs longer than five seconds gets the whole answer" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "finish:abcdefgh")?
+        turns(mut server, 1u64)?
+
+        for _ in 0u64..8u64 {
+            std.sim.ClockCtrl.advance(deadlines.STALL_NS - SECOND)
+            drain_by(mut server, 1u64)?
+        }
+        turns(mut server, 1u64)?
+
+        let heard = hear(client)
+        assert heard_text(heard) == "abcdefgh"
+        assert heard.closed
+    }
+}
+
+test "a second finish does not give a stalled client more time" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let slow = dial(server)?
+        defer std.sys.Net.close_quiet(move slow)
+        turns(mut server, 1u64)?
+        let other = dial(server)?
+        defer std.sys.Net.close_quiet(move other)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(slow, "finish:goodbye")?
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS - SECOND)
+        say(other, "end:1")?
+        turns(mut server, 1u64)?
+
+        std.sim.ClockCtrl.advance(SECOND)
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "a connection listed twice in a turn is flushed once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "twice:ab")?
+
+        turns(mut server, 1u64)?
+
+        assert Faults.send_calls() == 1u64
+        assert heard_text(hear(client)) == "abab"
+    }
+}

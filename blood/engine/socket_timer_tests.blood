@@ -1,8 +1,7 @@
 namespace engine
 
 test "a silent socket is pinged after 30 seconds" {
-    let d = driver()
-    open_tunnel(mut d, 1u64)
+    let d = with_tunnel("alpha")
 
     let early = pass(mut d, 29u64)
     let late = pass(mut d, 1u64)
@@ -13,8 +12,7 @@ test "a silent socket is pinged after 30 seconds" {
 }
 
 test "a socket without bytes for 120 seconds is finished" {
-    let d = driver()
-    open_tunnel(mut d, 1u64)
+    let d = with_tunnel("alpha")
     let _ = pass(mut d, 30u64)
 
     let early = pass(mut d, 89u64)

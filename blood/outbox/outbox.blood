@@ -1,4 +1,4 @@
-namespace server
+namespace outbox
 
 priv const COMPACT_AT: u64 = 65_536u64
 
@@ -20,8 +20,25 @@ pub fn Outbox.queued(outbox: Outbox) -> u64 {
     outbox.bytes.len() - outbox.sent
 }
 
+pub fn Outbox.held(outbox: Outbox) -> u64 {
+    outbox.bytes.len()
+}
+
 pub fn Outbox.is_empty(outbox: Outbox) -> bool {
     outbox.queued() == 0u64
+}
+
+pub fn Outbox.buffer(outbox: Outbox) -> view std.bytes.Bytes from { outbox } {
+    outbox.bytes
+}
+
+pub fn Outbox.sent_up_to(outbox: Outbox) -> u64 {
+    outbox.sent
+}
+
+pub fn Outbox.front(outbox: Outbox, most: u64) -> Vec<u8> {
+    let end = outbox.sent + std.num.min<u64>(most, outbox.queued())
+    outbox.bytes.view_of()[outbox.sent..end].to_vec()
 }
 
 pub fn Outbox.push(mut outbox: Outbox, bytes: [u8]) {

@@ -1,0 +1,19 @@
+namespace lifecycle
+
+test "a tunnel with room has no refusal and a full one is busy" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let before = state.forward_refusal(tunnel_id(1u64))
+
+    let _ = accept(mut state, 2u64, 1u64, 0u64)
+
+    assert before == .None
+    assert state.forward_refusal(tunnel_id(1u64)) == .Some(.Busy)
+}
+
+test "an unknown tunnel is disconnected" {
+    let state = empty_server()
+
+    let refusal = state.forward_refusal(tunnel_id(1u64))
+
+    assert refusal == .Some(.TunnelDisconnected)
+}

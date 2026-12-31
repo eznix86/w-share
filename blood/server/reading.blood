@@ -1,0 +1,51 @@
+namespace server
+
+pub const READ_LIMIT: u64 = 65_536u64
+
+@derive(Copy)
+priv enum Read {
+    Bytes,
+    Nothing,
+    EndOfStream,
+    Failed,
+}
+
+priv fn read_once(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    if server.table.states[slot].input != .Flowing {
+        server.unsent.push(serial)
+        return
+    }
+    match receive(mut server, slot) {
+        .Nothing => {}
+        .Failed => drop_connection(mut server, serial),
+        .EndOfStream => end_input(mut server, slot),
+        .Bytes => if server.table.states[slot].phase == .Open {
+            queue_outputs(mut server, Sessions.received(engine.ConnectionId { serial }, server.received.view_of(), std.sys.Clock.now()))
+        },
+    }
+}
+
+priv fn end_input(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let serial = server.table.states[slot].serial
+    let phase = server.table.states[slot].phase
+    if phase == .Lingering {
+        drop_connection(mut server, serial)
+        return
+    }
+    server.table.states[slot].input = .Ended
+    server.unsent.push(serial)
+    if phase == .Open {
+        queue_outputs(mut server, Sessions.input_ended(engine.ConnectionId { serial }, std.sys.Clock.now()))
+    }
+}
+
+priv fn receive(mut server: Server, slot: u64) -> Read needs { std.sys.Net } {
+    server.received.clear()
+    let .Some(socket) = server.table.sockets[slot] else { return .Failed }
+    try {
+        if std.sys.Net.recv_upto(socket, mut server.received, READ_LIMIT)? == 0u64 { .EndOfStream } else { .Bytes }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { .Nothing } else { .Failed },
+    }
+}

@@ -1,0 +1,29 @@
+namespace server
+
+priv const MIB: u64 = 1_048_576u64
+
+priv fn flooded(server: Server, size: u64) -> std.os.Fd needs { std.sys.Net, Faults } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    Faults.stall_sends(true)
+    say(client, "flood:$size")?
+    client
+}
+
+priv fn drain_by(mut server: Server, count: u64) needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    Faults.limit_sends(count)
+    Faults.stall_sends(false)
+    turns(mut server, 1u64)?
+    Faults.stall_sends(true)
+}
+
+priv fn flooded_tunnel(mut server: Server, size: u64) -> std.os.Fd needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    say(client, "register:")?
+    turns(mut server, 1u64)?
+    Faults.stall_sends(true)
+    say(client, "flood:$size")?
+    client
+}

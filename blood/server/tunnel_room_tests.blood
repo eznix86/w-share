@@ -1,0 +1,80 @@
+namespace server
+
+test "a registered tunnel is read however much waits for it" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let tunnel = flooded_tunnel(mut server, READ_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move tunnel)
+        turns(mut server, 2u64)?
+        say(tunnel, "pong")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "received 1 pong") == 1u64
+    }
+}
+
+test "a paused connection is read again once it is registered" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded(server, READ_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 2u64)?
+        say(client, "late")?
+        turns(mut server, 2u64)?
+        let paused = count_of(Script.events(), "received 1 late")
+
+        mark_tunnel(mut server, 1u64)
+        turns(mut server, 2u64)?
+
+        assert paused == 0u64
+        assert count_of(Script.events(), "received 1 late") == 1u64
+    }
+}
+
+test "a tunnel may have more waiting than a visitor" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let tunnel = flooded_tunnel(mut server, Limits.standard().waiting_per_tunnel)?
+        defer std.sys.Net.close_quiet(move tunnel)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}
+
+test "a tunnel with more than its limit waiting is dropped" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let tunnel = flooded_tunnel(mut server, Limits.standard().waiting_per_tunnel + 1u64)?
+        defer std.sys.Net.close_quiet(move tunnel)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert count_of(Script.events(), "overflowed 1") == 0u64
+    }
+}
+
+test "a visitor socket above its limit is told to close" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "socket:")?
+        turns(mut server, 1u64)?
+        say(client, "flood:${Limits.standard().waiting_per_visitor + 1u64}")?
+
+        turns(mut server, 2u64)?
+
+        assert heard_text(hear(client)) == "1013"
+        assert count_of(Script.events(), "overflowed 1") == 1u64
+    }
+}

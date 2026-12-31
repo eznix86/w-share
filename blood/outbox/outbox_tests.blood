@@ -1,4 +1,4 @@
-namespace server
+namespace outbox
 
 priv fn take(mut outbox: Outbox, count: u64, mut written: Vec<u8>) {
     written.push_bytes(outbox.bytes.view_of()[outbox.sent..outbox.sent + count])
@@ -66,4 +66,23 @@ test "random pushes and partial writes send every byte once and in order" (seed:
 
     assert compactions > 0u64
     assert written == numbered(0u64, pushed)
+}
+
+test "bytes that are sent count as held until the buffer lets go of them" {
+    let outbox = Outbox.compacting_at(64u64)
+    outbox.push(numbered(0u64, 100u64).view_of())
+
+    outbox.advance(40u64)
+
+    assert outbox.queued() == 60u64
+    assert outbox.held() == 100u64
+}
+
+test "a drained outbox holds nothing" {
+    let outbox = Outbox.new()
+    outbox.push(numbered(0u64, 100u64).view_of())
+
+    outbox.advance(100u64)
+
+    assert outbox.held() == 0u64
 }

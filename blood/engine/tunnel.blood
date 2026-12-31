@@ -1,7 +1,5 @@
 namespace engine
 
-priv const UNREAD_NAME: str = "unread"
-
 priv fn on_tunnel_message(mut engine: Engine, mut turn: Turn, serial: u64, payload: [u8]) {
     match move protocol.decode_client_message(payload) {
         .Accepted { message } => on_client_message(mut engine, mut turn, serial, move message)
@@ -57,6 +55,7 @@ priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str
         return false
     }
     engine.failures.reset(client_ip)
+    prove(mut turn, serial)
     true
 }
 

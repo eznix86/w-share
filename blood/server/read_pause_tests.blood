@@ -1,0 +1,71 @@
+namespace server
+
+test "a connection with exactly the pause mark waiting is still read" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded(server, READ_MARKS.above)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 2u64)?
+        say(client, "more")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "received 1 more") == 1u64
+    }
+}
+
+test "a connection with one byte above the pause mark waiting is not read" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded(server, READ_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 2u64)?
+        say(client, "more")?
+
+        turns(mut server, 3u64)?
+
+        assert count_of(Script.events(), "received 1 more") == 0u64
+    }
+}
+
+test "reading starts again only below the resume mark" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded(server, READ_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 2u64)?
+        say(client, "more")?
+        drain_by(mut server, READ_MARKS.above + 1u64 - READ_MARKS.below)?
+        turns(mut server, 2u64)?
+        let at_mark = count_of(Script.events(), "received 1 more")
+
+        drain_by(mut server, 1u64)?
+        turns(mut server, 1u64)?
+
+        assert at_mark == 0u64
+        assert count_of(Script.events(), "received 1 more") == 1u64
+    }
+}
+
+test "messages behind a long queue arrive in order" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded(server, READ_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 2u64)?
+        say(client, "send:tail")?
+        turns(mut server, 2u64)?
+        Faults.limit_sends(300_000u64)
+        Faults.stall_sends(false)
+
+        turns(mut server, 8u64)?
+
+        let wanted: Vec<u8> = Vec.filled(READ_MARKS.above + 1u64, 'x')
+        wanted.push_bytes(std.bytes.of_str("tail").view_of())
+        assert hear(client).bytes.view_of().to_vec() == wanted
+    }
+}

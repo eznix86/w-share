@@ -1,0 +1,54 @@
+namespace engine
+
+test "a socket that both sides close at the same moment ends once" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let _ = say(mut d, 1u64, .ProxyClose { id: protocol.RequestId(id.clone()), code: .Some(1000i64), reason: .None })
+    let frame = close_frame_from_peer(1000u16)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+    let again = leaves(mut d, 2u64)
+
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64) == ""
+    assert again.len() == 0u64
+}
+
+test "a clock that goes back finishes nothing early" {
+    let d = driver()
+    d.now_ns = 1_000u64 * SECOND_NS
+    connect(mut d, 1u64)
+    open_tunnel(mut d, 2u64)
+    add_body_tunnel(mut d)
+    connect(mut d, 3u64)
+    let _ = feed(mut d, 3u64, "${POST_HEAD}a")
+    d.now_ns = SECOND_NS
+
+    let outputs = d.engine.time_passed(d.now_ns)
+
+    assert outputs.len() == 0u64
+}
+
+test "a WebSocket ping gets a pong" {
+    let d = with_tunnel("alpha")
+    let payload = std.bytes.of_str("hi")
+    let ping = client_frame(0x9u8, payload.view_of())
+
+    let outputs = feed_bytes(mut d, 1u64, ping.view_of())
+
+    let pong: Vec<u8> = [0x8au8, 0x02u8, 'h', 'i']
+    assert bytes_to(outputs, 1u64) == pong
+}
+
+test "a silent tunnel is pinged after a long pause and finished 90 seconds later" {
+    let d = with_tunnel("alpha")
+
+    let pinged = pass(mut d, 500u64)
+    let gone = pass(mut d, 90u64)
+
+    let ping: Vec<u8> = [0x89u8, 0x00u8]
+    assert bytes_to(pinged, 1u64) == ping
+    assert !finished(pinged, 1u64)
+    assert finished(gone, 1u64)
+    assert d.engine.lifecycle.route("alpha").is_none()
+}

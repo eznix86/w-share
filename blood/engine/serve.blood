@@ -8,33 +8,21 @@ priv struct Visit {
     framing: answers.Framing,
 }
 
-priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>, move request: http1.server.Request, move upgrade: Option<Vec<u8>>) {
+priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<u32>, move request: http1.server.Request, move upgrade: Option<Vec<u8>>, admitted_by: Option<lifecycle.TunnelId>) {
     let visit = visit_of(engine, peer, move request)
     if visit.path == protocol.WS_PATH {
         serve_tunnel_upgrade(mut engine, mut turn, serial, visit, move upgrade)
         return
     }
-    let host = protocol.header_value(visit.headers, "host") ?? ""
-    let .Some(subdomain) = routing.subdomain_of(host, engine.settings.domain) else {
-        serve_root(mut engine, mut turn, serial, visit)
-        return
-    }
-    let .Some(route) = engine.lifecycle.route(subdomain) else {
-        note(mut turn, .SubdomainNotFound { client_ip: visit.client_ip.clone(), subdomain: subdomain.clone(), path: visit.path.clone() })
-        let _ = respond(mut engine, mut turn, serial, visit.framing, answers.not_found())
-        return
-    }
-    if route.auth is .Some(required) && !access.basic_auth_accepts(required, protocol.header_value(visit.headers, "authorization")) {
-        let _ = respond(mut engine, mut turn, serial, visit.framing, answers.challenge())
-        return
-    }
+    let .Some(admission) = screen(mut engine, mut turn, serial, visit, admitted_by) else { return }
+    let Admission { tunnel, subdomain, host } = move admission
     if upgrade is .Some(rest) {
         if handshake_of(visit.headers) is .Some(accept) {
-            open_browser_socket(mut engine, mut turn, serial, visit, route.tunnel, Handshake { accept: accept.clone(), subdomain: subdomain.clone(), host: host.clone() }, rest.view_of())
+            open_browser_socket(mut engine, mut turn, serial, visit, tunnel, Handshake { accept: accept.clone(), subdomain: subdomain.clone(), host: host.clone() }, rest.view_of())
             return
         }
     }
-    forward(mut engine, mut turn, serial, move visit, route.tunnel, subdomain.clone(), host.clone())
+    forward(mut engine, mut turn, serial, move visit, tunnel, move subdomain, move host)
 }
 
 priv fn visit_of(engine: Engine, peer: Option<u32>, move request: http1.server.Request) -> Visit {

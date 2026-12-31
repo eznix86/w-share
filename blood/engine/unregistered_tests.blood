@@ -1,0 +1,101 @@
+namespace engine
+
+test "a tunnel that has not registered is closed 10 seconds after its upgrade" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let early = pass(mut d, 9u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert close_code_to(late, 1u64) == .Some(1008u16)
+    assert finished(late, 1u64)
+}
+
+test "a registration that was refused does not end the 10 seconds" {
+    let d = with_tunnel("alpha")
+    open_tunnel(mut d, 2u64)
+    let _ = register_as(mut d, 2u64, "alpha")
+
+    let outputs = pass(mut d, 10u64)
+
+    assert finished(outputs, 2u64)
+    assert !finished(outputs, 1u64)
+}
+
+test "a registered tunnel is not closed after 10 seconds" {
+    let d = with_tunnel("alpha")
+
+    let outputs = pass(mut d, 10u64)
+
+    assert outputs.len() == 0u64
+}
+
+test "a tunnel that has not registered may send a message of 64 KiB" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let frame = head_only(0x81u8, 65_536u64)
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert outputs.len() == 0u64
+}
+
+test "a tunnel that has not registered is closed with 1009 above 64 KiB" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let frame = head_only(0x81u8, 65_537u64)
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert close_code_to(outputs, 1u64) == .Some(1009u16)
+    assert finished(outputs, 1u64)
+}
+
+test "a registered tunnel may send a message above 64 KiB" {
+    let d = with_tunnel("alpha")
+    let frame = head_only(0x81u8, 65_537u64)
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert outputs.len() == 0u64
+}
+
+test "several wrong registrations in one read get one refusal" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let wrong: protocol.ClientMessage = .Register { token: "nope", auth: .None, name: .Some("alpha") }
+    let one = text_frame(protocol.encode_client_message(wrong))
+    let three: Vec<u8> = []
+    for _ in 0u64..3u64 {
+        for byte in one {
+            three.push(byte)
+        }
+    }
+
+    let outputs = feed_bytes(mut d, 1u64, three.view_of())
+
+    assert frames_to(outputs, 1u64).len() == 2u64
+    assert close_code_to(outputs, 1u64) == .Some(1000u16)
+    assert d.engine.lifecycle.route("alpha").is_none()
+}
+
+test "a visitor message of 11 MiB is within the limit" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = head_only(0x82u8, 11_534_336u64)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert outputs.len() == 0u64
+}
+
+test "a visitor message above 11 MiB is closed with 1009" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = head_only(0x82u8, 11_534_337u64)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(1009u16)
+}

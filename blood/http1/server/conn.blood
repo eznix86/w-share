@@ -30,6 +30,13 @@ pub fn Conn.is_reading_head(c: Conn) -> bool {
     c.state is .Head && c.buffered() > 0
 }
 
+pub fn Conn.pending_head(c: Conn) -> Option<Request> {
+    match c.state {
+        .Body { request, .. } => .Some(request.clone()),
+        .Head | .Closed => .None,
+    }
+}
+
 pub fn Conn.push(mut c: Conn, bytes: [u8]) {
     if c.state is .Closed { return }
     c.inbox.fill(bytes)

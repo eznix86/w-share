@@ -1,0 +1,36 @@
+namespace server
+
+priv struct LogState {
+    bytes: Vec<u8> = [],
+    blocked: bool = false,
+    broken: bool = false,
+}
+
+priv shareable service Logged {
+    fn text() -> str;
+    fn block(on: bool);
+    fn cut(on: bool);
+}
+
+priv layer KeptLog: logsink.LogSink, Logged {
+    let state: std.sync.Shared<std.sync.Mutex<LogState>> =
+        std.sync.Shared.new_mutex<LogState>(LogState {})
+
+    fn write(bytes: [u8]) -> logsink.Written {
+        std.sync.Shared.with_mutex<LogState, logsink.Written>(state, |mut st: LogState| -> logsink.Written {
+            if st.broken { return .Lost }
+            if st.blocked { return .Took { bytes: 0u64 } }
+            st.bytes.push_bytes(bytes)
+            .Took { bytes: bytes.len() }
+        })
+    }
+    fn cut(on: bool) {
+        std.sync.Shared.with_mutex<LogState, ()>(state, |mut st: LogState| { st.broken = on })
+    }
+    fn text() -> str {
+        std.sync.Shared.with_mutex<LogState, str>(state, |mut st: LogState| -> str { std.text.from_utf8(st.bytes) ?? "not text" })
+    }
+    fn block(on: bool) {
+        std.sync.Shared.with_mutex<LogState, ()>(state, |mut st: LogState| { st.blocked = on })
+    }
+}

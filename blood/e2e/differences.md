@@ -16,6 +16,18 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Tunnel response with a bad header name or value, or status 100 to 199 | The whole server process exits | Must survive | required: the server must survive |
 | Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | All of them, when the client sends the `setCookies` field. The Bun client does not, so through it only the last one | asserts the last one, with the Bun client |
 | Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
+| A `/ws` socket that has not registered | No limit of its own | Closed after 10 seconds (1008) or a message above 64 KiB (1009) | not tested here, unit tests |
+| Message from a visitor WebSocket | No limit of its own | At most 11 MiB, then 1009 | not tested here, unit tests |
+| Request body that stalls | No limit of its own | 408 after 60 seconds without a byte or 10 minutes in total | not tested here, unit tests |
+| Unfinished bodies and WebSocket messages | No limit of its own | 256 MiB over all connections, then 503 or 1013 | not tested here, unit tests |
+| Visitor WebSockets per tunnel | No limit of its own | At most 1,000, then 503 | not tested here, unit tests |
+| Connections | No limit of its own | At most 10,000. A new one then replaces the oldest that has completed no request and no login, else it is closed | not tested here, unit tests |
+| Open files | Not looked at | The soft limit is raised up to the hard limit. If that is too low, the connection limit is the limit minus 64, with one log line | not tested here, unit tests |
+| Output that a peer does not take | Kept | A connection that takes no byte for 30 seconds is closed | not tested here, unit tests |
+| Output waiting for one connection | No limit of its own | 16 MiB for a visitor (a WebSocket is closed with 1013), 64 MiB for a tunnel | not tested here, unit tests |
+| Output waiting in total | No limit of its own | 512 MiB, then the visitor that has been still the longest is dropped, tunnels last | not tested here, unit tests |
+| Wrong basic-auth passwords | Not limited | 10 per client IP and site in 5 minutes, then 429 with `Retry-After` | not tested here, unit tests |
+| `--domain` with `/`, `:`, spaces or control characters, or equal to the token | Accepted | Refused, exit code 1 | not tested here, unit tests |
 | Local path that starts with `//` | The client fetches that other host and returns its answer | Not decided | server passes the path unchanged, client bug not tested |
 | Close code and reason from the browser | Dropped, the upstream does not get them | Not decided | only that the upstream socket closes |
 | `ws-proxy-close` with no code | Browser gets 1000 | Not decided | not tested |

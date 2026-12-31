@@ -1,0 +1,69 @@
+namespace server
+
+priv const LATE_NS: u64 = 1_000_000_000u64
+priv const CATCH_UP_NS: u64 = 500_000_000u64
+priv const LOG_RETRY_NS: u64 = 10_000_000u64
+
+priv fn turn(mut server: Server) -> bool needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    wait_for_events(mut server, time_until_due(server, std.sys.Clock.now()))?
+    if std.sys.Signals.try_recv(server.signals)? is .Some(_) {
+        if server.stage is .Stopping { .. } { return false }
+        begin_stopping(mut server)
+    }
+    let woke = std.sys.Clock.now()
+    let late = woke > server.last_tick_ns + TICK_NS + LATE_NS
+    resume_accepting(mut server, woke)
+    handle_events(mut server)
+    if late { catch_up(mut server, woke)? }
+    let now = std.sys.Clock.now()
+    if now - server.last_tick_ns >= TICK_NS {
+        server.last_tick_ns = now
+        queue_outputs(mut server, Sessions.time_passed(now))
+        apply_outputs(mut server)
+    }
+    flush_unsent(mut server)
+    expire_stalled(mut server, now)
+    flush_log(mut server.log)
+    !has_stopped(server, now)
+}
+
+priv fn wait_for_events(mut server: Server, timeout_ns: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    server.events.clear()
+    let _ = std.sys.Poll.wait(mut server.poller, mut server.events, .Some(timeout_ns))?
+}
+
+priv fn handle_events(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } {
+    for index in 0u64..server.events.len() {
+        let event = server.events[index]
+        if event.token.raw == LISTENER_TOKEN {
+            accept_batch(mut server)
+        } else if event.token.raw != SIGNAL_TOKEN {
+            if event.writable { server.unsent.push(event.token.raw) }
+            if event.readable || event.hangup || event.error { read_once(mut server, event.token.raw) }
+        }
+        apply_outputs(mut server)
+    }
+}
+
+priv fn catch_up(mut server: Server, woke_ns: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } fails { std.sys.IoError } {
+    let batches = 1u64
+    loop {
+        flush_unsent(mut server)
+        if batches >= server.limits.catch_up_batches { break }
+        if server.events.len() < std.sys.Poll.batch_capacity() { break }
+        if std.sys.Clock.now() - woke_ns >= CATCH_UP_NS { break }
+        wait_for_events(mut server, 0u64)?
+        handle_events(mut server)
+        batches += 1u64
+    }
+}
+
+priv fn time_until_due(server: Server, now: u64) -> u64 {
+    if !server.unsent.is_empty() { return 0u64 }
+    let due = server.last_tick_ns + TICK_NS
+    if server.log.has_pending() { due = std.num.min<u64>(due, now + LOG_RETRY_NS) }
+    if server.accept_resume_ns is .Some(resume) { due = std.num.min<u64>(due, resume) }
+    if server.deadlines.next_due() is .Some(first) { due = std.num.min<u64>(due, first) }
+    if server.stage is .Stopping { until_ns } { due = std.num.min<u64>(due, until_ns) }
+    if due > now { due - now } else { 0u64 }
+}

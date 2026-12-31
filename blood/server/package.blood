@@ -3,6 +3,13 @@ Package {
     caps: [.Clock, .Net, .Process, .Random, .Stdio]
     ffi: Ffi {}
     deps: [
+        Dep { name: "outbox", caps: [] }
+        Dep { name: "watermark", caps: [] }
+        Dep { name: "backlog", caps: [] }
+        Dep { name: "probation", caps: [] }
+        Dep { name: "deadlines", caps: [] }
+        Dep { name: "logbuffer", caps: [] }
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }
         Dep { name: "engine", caps: [.Random] }

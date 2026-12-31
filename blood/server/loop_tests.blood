@@ -122,7 +122,7 @@ test "a client that never closes a finished connection is cut off after five sec
         turns(mut server, 1u64)?
         say(client, "finish:goodbye")?
         turns(mut server, 1u64)?
-        std.sim.ClockCtrl.advance(FINISH_LIMIT_NS - SECOND)
+        std.sim.ClockCtrl.advance(deadlines.LINGER_NS - SECOND)
         turns(mut server, 1u64)?
         let early = count_of(Script.events(), "disconnected 1")
 
@@ -231,7 +231,7 @@ test "a read error on a finished connection closes it" {
     }
 }
 
-test "finish gives a stalled client five seconds and no more" {
+test "finish gives a stalled client thirty seconds and no more" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -241,7 +241,7 @@ test "finish gives a stalled client five seconds and no more" {
         Faults.stall_sends(true)
         say(client, "finish:goodbye")?
         turns(mut server, 1u64)?
-        std.sim.ClockCtrl.advance(FINISH_LIMIT_NS - SECOND)
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS - SECOND)
         turns(mut server, 1u64)?
         let early = count_of(Script.events(), "disconnected 1")
 
@@ -254,7 +254,7 @@ test "finish gives a stalled client five seconds and no more" {
     }
 }
 
-test "a client that goes away is reported once and nothing is received after" {
+test "a client that goes away is told to the session once and nothing is received after" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -262,7 +262,7 @@ test "a client that goes away is reported once and nothing is received after" {
 
         turns(mut server, 4u64)?
 
-        let story: Vec<str> = ["connected 1 $PEER", "received 1 last words", "disconnected 1"]
+        let story: Vec<str> = ["connected 1 $PEER", "received 1 last words", "input ended 1"]
         assert Script.events() == story
     }
 }
@@ -419,7 +419,7 @@ test "a connection reset before it could be accepted does not pause accepting" {
     }
 }
 
-test "a connection with more than the queue limit waiting is dropped" {
+test "a visitor with more than its limit waiting is dropped" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -427,7 +427,7 @@ test "a connection with more than the queue limit waiting is dropped" {
         defer std.sys.Net.close_quiet(move client)
         turns(mut server, 1u64)?
         Faults.stall_sends(true)
-        say(client, "flood:${QUEUE_LIMIT + 1u64}")?
+        say(client, "flood:${Limits.standard().waiting_per_visitor + 1u64}")?
 
         turns(mut server, 1u64)?
 
@@ -435,7 +435,7 @@ test "a connection with more than the queue limit waiting is dropped" {
     }
 }
 
-test "a connection with exactly the queue limit waiting is kept" {
+test "a visitor with exactly its limit waiting is kept" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -443,7 +443,7 @@ test "a connection with exactly the queue limit waiting is kept" {
         defer std.sys.Net.close_quiet(move client)
         turns(mut server, 1u64)?
         Faults.stall_sends(true)
-        say(client, "flood:$QUEUE_LIMIT")?
+        say(client, "flood:${Limits.standard().waiting_per_visitor}")?
 
         turns(mut server, 1u64)?
 
@@ -503,7 +503,7 @@ test "a log output is written to standard error" {
 
         turns(mut server, 1u64)?
 
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("a tunnel opened\n")
+        assert Logged.text().contains("a tunnel opened\n")
     }
 }
 
@@ -511,9 +511,9 @@ test "the server logs the port once it is ready" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
-        let port = std.sys.Net.local_port(server.listener)?
+        let port = port_of(server)?
 
-        let logged = std.sys.Stdio.Capture.stderr_text()?
+        let logged = Logged.text()
 
         assert logged == "wshare-server: listening on 0.0.0.0:$port\n"
     }

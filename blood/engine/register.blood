@@ -5,16 +5,9 @@ priv fn register(mut engine: Engine, mut turn: Turn, serial: u64, move requested
         .Some(text) => text.trim().is_empty()
         .None => true
     }
-    let generated = if unnamed && !has_name(engine, serial) {
-        std.mem.replace(mut engine.spare, .None)
-    } else {
-        protocol.parse_requested_name(UNREAD_NAME)
-    }
-    let .Some(name) = move generated else {
-        send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(.RegisterFailed { reason: "Unable to register tunnel" }))
-        return
-    }
-    let registration = lifecycle.Registration { requested: move requested, auth: move auth, generated: move name }
+    let generated: Option<protocol.RequestedName> = .None
+    if unnamed && !has_name(engine, serial) { generated = std.mem.replace(mut engine.spare, .None) }
+    let registration = lifecycle.Registration { requested: move requested, auth: move auth, generated: move generated }
     match move engine.lifecycle.register(lifecycle.TunnelId { serial }, move registration) {
         .Accepted { subdomain, url } => {
             name_tunnel(mut engine, mut turn, serial, subdomain, url)
@@ -27,25 +20,16 @@ priv fn register(mut engine: Engine, mut turn: Turn, serial: u64, move requested
 priv fn name_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, subdomain: str, url: str) {
     let .Some(state) = engine.connections.remove(serial) else { return }
     let named: State = match move state {
-        .Tunnel { socket, tunnel } => {
+        .Tunnel { socket, meter, tunnel } => {
+            meter.lift()
+            turn.outputs.push(Output.Registered { connection: ConnectionId { serial } })
             tunnel.subdomain = .Some(subdomain.clone())
             note(mut turn, .TunnelRegistered { client_ip: tunnel.client_ip.clone(), subdomain: subdomain.clone(), url: url.clone() })
-            .Tunnel { socket, tunnel }
+            .Tunnel { socket, meter, tunnel }
         }
         other => other
     }
     keep(mut engine, serial, move named)
-}
-
-priv fn on_response(mut engine: Engine, mut turn: Turn, serial: u64, move response: protocol.TunnelResponse) {
-    match move engine.lifecycle.respond(lifecycle.TunnelId { serial }, move response) {
-        .Delivered { browser, response: answer } => deliver(mut engine, mut turn, browser.serial, move answer)
-        .NotRegistered => {
-            note(mut turn, .UnregisteredResponse { client_ip: client_ip_of(engine, serial) })
-            refuse_tunnel(mut engine, mut turn, serial, .NotRegistered)
-        }
-        .Ignored => {}
-    }
 }
 
 priv fn has_name(engine: Engine, serial: u64) -> bool {

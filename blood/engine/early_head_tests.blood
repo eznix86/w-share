@@ -1,0 +1,180 @@
+namespace engine
+
+priv const ANNOUNCED: str = "Content-Length: 10485760\r\n"
+priv const CHUNKED: str = "Transfer-Encoding: chunked\r\n"
+priv const EXPECTING: str = "Expect: 100-continue\r\n"
+
+priv fn post(host: str, path: str, headers: str) -> str {
+    "POST $path HTTP/1.1\r\nHost: $host\r\n$headers\r\n"
+}
+
+priv fn refused_at_once(mut d: Driver, serial: u64, host: str, headers: str, status: str) -> bool {
+    let announced: Vec<str> = [ANNOUNCED.clone(), CHUNKED.clone(), "$ANNOUNCED$EXPECTING"]
+    let refused = true
+    for index in 0u64..announced.len() {
+        let connection = serial + index
+        connect(mut d, connection)
+        let outputs = feed(mut d, connection, post(host, "/", "$headers${announced[index]}"))
+        let answer = sent_to(outputs, connection)
+        let closes = answer.starts_with("HTTP/1.1 $status \r\n") && answer.contains("\r\nConnection: close\r\n")
+        refused = refused && closes && finished(outputs, connection) && messages_to(outputs, 1u64) == ""
+    }
+    refused && d.engine.unfinished.total() == 0u64
+}
+
+test "a body for a tunnel that does not exist is refused from the head" {
+    let d = with_tunnel("alpha")
+
+    let refused = refused_at_once(mut d, 2u64, "nobody.share.test", "", "404")
+
+    assert refused
+}
+
+test "a body for the server itself is answered from the head" {
+    let d = with_tunnel("alpha")
+
+    let refused = refused_at_once(mut d, 2u64, "share.test", "", "200")
+
+    assert refused
+}
+
+test "a body without the password is refused from the head" {
+    let d = with_protected_tunnel()
+
+    let refused = refused_at_once(mut d, 2u64, "alpha.share.test", "", "401")
+
+    assert refused
+}
+
+test "a body with a wrong password is refused from the head" {
+    let d = with_protected_tunnel()
+
+    let refused = refused_at_once(mut d, 2u64, "alpha.share.test", WRONG_AUTH, "401")
+
+    assert refused
+}
+
+test "a body of a locked out client is refused from the head" {
+    let d = with_protected_tunnel()
+    let _ = wrong_guesses(mut d, 2u64, 10u64)
+
+    let refused = refused_at_once(mut d, 20u64, "alpha.share.test", RIGHT_AUTH, "429")
+
+    assert refused
+}
+
+test "a body for a congested tunnel is refused from the head" {
+    let d = with_tunnel("alpha")
+    d.engine.congested(ConnectionId { serial: 1u64 }, true)
+
+    let refused = refused_at_once(mut d, 2u64, "alpha.share.test", "", "503")
+
+    assert refused
+}
+
+test "a body for a tunnel with 250 waiting requests is refused from the head" {
+    let d = with_tunnel("alpha")
+    for serial in 2u64..252u64 {
+        let _ = visiting(mut d, serial, visit("/"))
+    }
+
+    let refused = refused_at_once(mut d, 300u64, "alpha.share.test", "", "503")
+
+    assert refused
+}
+
+test "a body sent to the WebSocket path is refused from the head" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, post("share.test", "/ws", ANNOUNCED))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 400 \r\n")
+    assert finished(outputs, 1u64)
+}
+
+test "body bytes of a refused request are not kept" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${post("nobody.share.test", "/", ANNOUNCED)}abc")
+    let more = Vec.filled(1_000u64, 'a')
+
+    let outputs = feed_bytes(mut d, 2u64, more.view_of())
+
+    assert outputs.len() == 0u64
+    assert d.engine.unfinished.total() == 0u64
+    assert held(d, 2u64) == 2u64
+}
+
+test "ten wrong passwords sent with unfinished bodies are counted once each" {
+    let d = with_protected_tunnel()
+    let challenged: u64 = 0
+    for serial in 2u64..12u64 {
+        connect(mut d, serial)
+        let outputs = feed(mut d, serial, post("alpha.share.test", "/", "$WRONG_AUTH$ANNOUNCED"))
+        if sent_to(outputs, serial).starts_with("HTTP/1.1 401 ") { challenged += 1u64 }
+    }
+
+    let eleventh = guess(mut d, 12u64, WRONG_AUTH)
+
+    assert challenged == 10u64
+    assert eleventh.starts_with("HTTP/1.1 429 ")
+}
+
+test "a right password lets the body through after the 100" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+
+    let asked = feed(mut d, 2u64, post("alpha.share.test", "/", "${RIGHT_AUTH}Content-Length: 3\r\n$EXPECTING"))
+    let outputs = feed(mut d, 2u64, "abc")
+
+    assert sent_to(asked, 2u64) == "HTTP/1.1 100 \r\n\r\n"
+    assert messages_to(outputs, 1u64).contains("\"bodyBase64\":\"YWJj\"")
+}
+
+test "a password is not asked again when the body is complete" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${post("alpha.share.test", "/", "${RIGHT_AUTH}Content-Length: 3\r\n")}a")
+    let _ = wrong_guesses(mut d, 3u64, 10u64)
+
+    let outputs = feed(mut d, 2u64, "bc")
+
+    assert messages_to(outputs, 1u64).contains("\"bodyBase64\":\"YWJj\"")
+}
+
+test "a tunnel that leaves while the body arrives gives the answer for a missing tunnel" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${post("alpha.share.test", "/", "Content-Length: 3\r\n")}a")
+    let _ = leaves(mut d, 1u64)
+
+    let outputs = feed(mut d, 2u64, "bc")
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 404 \r\n")
+}
+
+test "a password of a new tunnel of the same name is checked again" {
+    let d = with_protected_tunnel()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${post("alpha.share.test", "/", "${RIGHT_AUTH}Content-Length: 3\r\n")}a")
+    let _ = leaves(mut d, 1u64)
+    open_tunnel(mut d, 3u64)
+    let auth = protocol.Credentials { username: "ada", password: "another" }
+    let _ = say(mut d, 3u64, .Register { token: SECRET.clone(), auth: .Some(move auth), name: .Some("alpha") })
+
+    let outputs = feed(mut d, 2u64, "bc")
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 401 \r\n")
+}
+
+test "a half body that was let in ends without an answer at the end of the input" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${post("alpha.share.test", "/", "Content-Length: 3\r\n")}a")
+
+    let outputs = d.engine.input_ended(ConnectionId { serial: 2u64 }, d.now_ns)
+
+    assert finished(outputs, 2u64)
+    assert sent_to(outputs, 2u64) == ""
+}

@@ -15,5 +15,8 @@ Package {
         Dep { name: "names", caps: [.Random] }
         Dep { name: "alarms", caps: [] }
         Dep { name: "link", caps: [] }
+        Dep { name: "http_link", caps: [] }
+        Dep { name: "frame_meter", caps: [] }
+        Dep { name: "budget", caps: [] }
     ]
 }

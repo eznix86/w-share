@@ -1,20 +1,41 @@
 namespace engine
 
+priv fn status_of(code: u16) -> websocket.CloseStatus {
+    .Status { code, reason: "" }
+}
+
 priv fn begin_close(mut engine: Engine, mut turn: Turn, serial: u64, status: websocket.CloseStatus) {
     let .Some(state) = engine.connections.remove(serial) else { return }
     match move state {
-        .Tunnel { socket, tunnel } => {
+        .Tunnel { socket, meter, tunnel } => {
             send(mut turn, serial, socket.close(status, turn.now_ns))
-            keep(mut engine, serial, .Closing { socket })
+            keep(mut engine, serial, .Closing { socket, meter })
             note(mut turn, .TunnelDisconnected { client_ip: tunnel.client_ip.clone(), subdomain: tunnel.subdomain.clone() })
             apply(mut engine, mut turn, .TunnelLeft { tunnel: lifecycle.TunnelId { serial } })
         }
-        .Browser { socket } => {
+        .Browser { socket, meter } => {
             send(mut turn, serial, socket.close(status, turn.now_ns))
-            keep(mut engine, serial, .Closing { socket })
+            keep(mut engine, serial, .Closing { socket, meter })
             apply(mut engine, mut turn, .BrowserLeft { browser: lifecycle.BrowserId { serial } })
         }
         .Http { http } => keep(mut engine, serial, .Http { http })
-        .Closing { socket } => keep(mut engine, serial, .Closing { socket })
+        .Closing { socket, meter } => keep(mut engine, serial, .Closing { socket, meter })
     }
+}
+
+priv fn drop_socket(mut engine: Engine, mut turn: Turn, serial: u64, code: u16) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let told: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            send(mut turn, serial, socket.close(status_of(code), turn.now_ns))
+            .Tunnel { socket, meter, tunnel }
+        }
+        .Browser { socket, meter } => {
+            send(mut turn, serial, socket.close(status_of(code), turn.now_ns))
+            .Browser { socket, meter }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move told)
+    finish(mut engine, mut turn, serial)
 }

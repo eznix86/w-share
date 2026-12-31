@@ -10,29 +10,43 @@ priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8
     let .Some(state) = engine.connections.remove(serial) else { return }
     let events: Vec<websocket.Event> = []
     let reading = false
+    let within = true
+    let unfinished: u64 = 0
     let fed: State = match move state {
         .Http { http } => {
-            http.progress_ns = turn.now_ns
-            http.reader.push(bytes)
+            http.reader.push(bytes, turn.now_ns)
             reading = true
             .Http { http }
         }
-        .Tunnel { socket, tunnel } => {
+        .Tunnel { socket, meter, tunnel } => {
             events = socket.read(bytes, turn.now_ns)
-            .Tunnel { socket, tunnel }
+            within = meter.measure(bytes)
+            unfinished = meter.unfinished()
+            .Tunnel { socket, meter, tunnel }
         }
-        .Browser { socket } => {
+        .Browser { socket, meter } => {
             events = socket.read(bytes, turn.now_ns)
-            .Browser { socket }
+            within = meter.measure(bytes)
+            unfinished = meter.unfinished()
+            .Browser { socket, meter }
         }
-        .Closing { socket } => {
+        .Closing { socket, meter } => {
             events = socket.read(bytes, turn.now_ns)
-            .Closing { socket }
+            within = meter.measure(bytes)
+            unfinished = meter.unfinished()
+            .Closing { socket, meter }
         }
     }
     keep(mut engine, serial, move fed)
-    if reading { advance(mut engine, mut turn, serial) }
-    for event in move events {
-        on_frame(mut engine, mut turn, serial, move event)
+    if reading {
+        advance(mut engine, mut turn, serial)
+    } else if !within {
+        drop_socket(mut engine, mut turn, serial, websocket.CLOSE_TOO_BIG)
+    } else if !engine.unfinished.hold(serial, unfinished) {
+        drop_socket(mut engine, mut turn, serial, CLOSE_TRY_AGAIN)
+    } else {
+        for event in move events {
+            on_frame(mut engine, mut turn, serial, move event)
+        }
     }
 }

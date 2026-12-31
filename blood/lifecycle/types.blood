@@ -38,12 +38,13 @@ pub struct Route {
 pub struct Limits {
     pub pending_requests: u64,
     pub pending_per_tunnel: u64,
+    pub sockets_per_tunnel: u64,
 }
 
 pub struct Registration {
     pub requested: Option<str>,
     pub auth: Option<protocol.Credentials>,
-    pub generated: protocol.RequestedName,
+    pub generated: Option<protocol.RequestedName>,
 }
 
 pub struct Request {

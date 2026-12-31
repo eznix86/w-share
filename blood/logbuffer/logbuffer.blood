@@ -1,0 +1,51 @@
+namespace logbuffer
+
+pub const CAPACITY: u64 = 1_048_576u64
+
+pub struct LogBuffer {
+    priv queued: outbox.Outbox,
+    priv capacity: u64,
+    priv dropped: u64,
+}
+
+pub fn LogBuffer.holding(capacity: u64) -> LogBuffer {
+    LogBuffer { queued: outbox.Outbox.new(), capacity, dropped: 0u64 }
+}
+
+pub fn LogBuffer.push(mut log: LogBuffer, line: str) {
+    log.report_dropped()
+    if log.dropped > 0u64 || !log.append(line) { log.dropped += 1u64 }
+}
+
+pub fn LogBuffer.front(log: LogBuffer, most: u64) -> Vec<u8> {
+    log.queued.front(most)
+}
+
+pub fn LogBuffer.has_pending(log: LogBuffer) -> bool {
+    !log.queued.is_empty()
+}
+
+pub fn LogBuffer.written(mut log: LogBuffer, count: u64) {
+    log.queued.advance(count)
+    log.report_dropped()
+}
+
+pub fn LogBuffer.lost(mut log: LogBuffer, count: u64) {
+    for byte in log.queued.front(count) {
+        if byte == '\n' { log.dropped += 1u64 }
+    }
+    log.queued.advance(count)
+}
+
+priv fn LogBuffer.report_dropped(mut log: LogBuffer) {
+    if log.dropped > 0u64 && log.append("wshare-server: log lines dropped: ${log.dropped}") {
+        log.dropped = 0u64
+    }
+}
+
+priv fn LogBuffer.append(mut log: LogBuffer, line: str) -> bool {
+    let entry = "$line\n"
+    if log.queued.queued() + entry.len() > log.capacity { return false }
+    log.queued.push(std.bytes.of_str(entry).view_of())
+    true
+}

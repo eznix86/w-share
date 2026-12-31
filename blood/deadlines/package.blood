@@ -1,0 +1,7 @@
+Package {
+    name: "deadlines"
+    caps: []
+    deps: [
+        Dep { name: "alarms", caps: [] }
+    ]
+}

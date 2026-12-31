@@ -1,0 +1,107 @@
+namespace server
+
+priv const REACHED: str = "wshare-server: connection limit of 2 reached"
+
+priv const BELOW: str = "wshare-server: below the connection limit again"
+
+priv fn two_connections() -> Limits {
+    let limits = Limits.standard()
+    limits.connections = 2u64
+    limits
+}
+
+priv fn times_logged(wanted: str) -> u64 needs { Logged } {
+    let text = Logged.text()
+    std.text.split_views(text, wanted.clone()).len() - 1u64
+}
+
+priv fn silent(mut server: Server) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    client
+}
+
+priv fn joined(mut server: Server, text: str) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    say(client, text)?
+    turns(mut server, 1u64)?
+    client
+}
+
+test "at the connection limit nothing is dropped" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let first = joined(mut server, "half")?
+        defer std.sys.Net.close_quiet(move first)
+
+        let second = joined(mut server, "half")?
+        defer std.sys.Net.close_quiet(move second)
+
+        assert server.table.len() == 2u64
+        assert times_logged(REACHED) == 0u64
+    }
+}
+
+test "above the limit the oldest unproven connection makes room" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let proven = joined(mut server, "prove:")?
+        defer std.sys.Net.close_quiet(move proven)
+        let unproven = joined(mut server, "half")?
+        defer std.sys.Net.close_quiet(move unproven)
+
+        let late = joined(mut server, "send:served")?
+        defer std.sys.Net.close_quiet(move late)
+
+        assert hear(unproven).closed
+        assert !hear(proven).closed
+        assert heard_text(hear(late)) == "served"
+    }
+}
+
+test "above the limit with everyone proven the new connection is closed and the log says so once" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let proven = joined(mut server, "prove:")?
+        defer std.sys.Net.close_quiet(move proven)
+        let tunnel = joined(mut server, "register:")?
+        defer std.sys.Net.close_quiet(move tunnel)
+
+        let late = silent(mut server)?
+        defer std.sys.Net.close_quiet(move late)
+        let later = silent(mut server)?
+        defer std.sys.Net.close_quiet(move later)
+
+        assert hear(late).closed
+        assert hear(later).closed
+        assert server.table.len() == 2u64
+        assert times_logged(REACHED) == 1u64
+    }
+}
+
+test "the log says once that there is room again" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let first = joined(mut server, "prove:")?
+        defer std.sys.Net.close_quiet(move first)
+        let second = joined(mut server, "prove:")?
+        defer std.sys.Net.close_quiet(move second)
+        let refused = silent(mut server)?
+        defer std.sys.Net.close_quiet(move refused)
+        say(second, "end:1")?
+        std.sys.Net.shutdown_write(first)?
+        turns(mut server, 3u64)?
+
+        let late = silent(mut server)?
+        defer std.sys.Net.close_quiet(move late)
+
+        assert times_logged(BELOW) == 1u64
+    }
+}

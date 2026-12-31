@@ -1,0 +1,22 @@
+namespace probation
+
+test "the oldest is the one with the lowest serial still on probation" {
+    let probation = Probation.new()
+    probation.enter(7u64)
+    probation.enter(3u64)
+    probation.enter(5u64)
+
+    probation.leave(3u64)
+
+    assert probation.oldest() == .Some(5u64)
+}
+
+test "with nobody on probation there is no oldest" {
+    let probation = Probation.new()
+    probation.enter(1u64)
+
+    probation.leave(1u64)
+    probation.leave(2u64)
+
+    assert probation.oldest() == .None
+}

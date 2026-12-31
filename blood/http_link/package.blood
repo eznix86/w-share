@@ -1,0 +1,8 @@
+Package {
+    name: "http_link"
+    caps: []
+    deps: [
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.server", caps: [] }
+    ]
+}

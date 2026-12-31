@@ -1,0 +1,84 @@
+namespace frame_meter
+
+pub struct Meter {
+    priv cap: u64,
+    priv head: Vec<u8>,
+    priv left: u64,
+    priv frame: Frame,
+    priv collected: u64,
+    priv partial: u64,
+    priv stopped: bool,
+}
+
+@derive(Copy)
+priv enum Frame {
+    Control,
+    Part,
+    Last,
+}
+
+pub fn Meter.new(cap: u64) -> Meter {
+    Meter { cap, head: [], left: 0u64, frame: .Control, collected: 0u64, partial: 0u64, stopped: false }
+}
+
+pub fn Meter.lift(mut meter: Meter) {
+    meter.cap = std.u64.MAX
+}
+
+pub fn Meter.stop(mut meter: Meter) {
+    meter.stopped = true
+    meter.collected = 0u64
+    meter.partial = 0u64
+}
+
+pub fn Meter.unfinished(meter: Meter) -> u64 {
+    meter.collected.saturating_add(meter.partial)
+}
+
+pub fn Meter.measure(mut meter: Meter, bytes: [u8]) -> bool {
+    if meter.stopped { return true }
+    let within = true
+    let at: u64 = 0u64
+    while at < bytes.len() {
+        if meter.left > 0u64 {
+            let count = std.num.min<u64>(meter.left, bytes.len() - at)
+            meter.take(count)
+            at += count
+        } else {
+            meter.head.push(bytes[at])
+            at += 1u64
+            if meter.head.len() == head_length(meter.head.view_of()) && !meter.begin() { within = false }
+        }
+    }
+    within
+}
+
+priv fn Meter.begin(mut meter: Meter) -> bool {
+    let first = meter.head[0u64]
+    meter.left = payload_length(meter.head.view_of())
+    meter.head.clear()
+    if (first & 0x0fu8) >= 8u8 {
+        meter.frame = .Control
+        return true
+    }
+    meter.frame = if first >= 0x80u8 { .Last } else { .Part }
+    let within = meter.collected.saturating_add(meter.left) <= meter.cap
+    if meter.left == 0u64 { meter.finish() }
+    within
+}
+
+priv fn Meter.take(mut meter: Meter, count: u64) {
+    meter.left -= count
+    if meter.frame is .Control { return }
+    meter.partial += count
+    if meter.left == 0u64 { meter.finish() }
+}
+
+priv fn Meter.finish(mut meter: Meter) {
+    match meter.frame {
+        .Control => {}
+        .Part => meter.collected = meter.collected.saturating_add(meter.partial)
+        .Last => meter.collected = 0u64
+    }
+    meter.partial = 0u64
+}

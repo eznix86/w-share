@@ -1,0 +1,8 @@
+Package {
+    name: "open_files"
+    src: "."
+    caps: []
+    ffi: Ffi {
+        symbols: ["getrlimit", "setrlimit"]
+    }
+}

@@ -1,0 +1,53 @@
+namespace server
+
+priv const READ_MARKS: watermark.Marks = watermark.Marks { above: 1_048_576u64, below: 524_288u64 }
+
+priv const CONGESTION_MARKS: watermark.Marks = watermark.Marks { above: 33_554_432u64, below: 16_777_216u64 }
+
+priv fn weigh(mut server: Server, slot: u64) needs { Sessions } {
+    let serial = server.table.states[slot].serial
+    let queued = server.table.states[slot].outbox.queued()
+    let class: backlog.Class = match server.table.states[slot].role {
+        .Visitor => .Ordinary,
+        .Tunnel => .Tunnel,
+    }
+    let held = backlog.Held { bytes: server.table.states[slot].outbox.held(), still_since_ns: server.table.states[slot].still_since_ns, class }
+    server.waiting.set(serial, held)
+    pace_reading(mut server.table.states[slot], queued)
+    if watermark.crossed(server.table.states[slot].congestion, queued, CONGESTION_MARKS) is .Some(level) {
+        server.table.states[slot].congestion = level
+        Sessions.congested(engine.ConnectionId { serial }, level == .High)
+    }
+}
+
+priv fn pace_reading(mut connection: Connection, queued: u64) {
+    let level: watermark.Level = match connection.input {
+        .Flowing => .Low,
+        .Paused => .High,
+        .Ended => return,
+    }
+    if connection.role == .Tunnel {
+        connection.input = .Flowing
+        return
+    }
+    if watermark.crossed(level, queued, READ_MARKS) is .Some(next) {
+        connection.input = match next {
+            .Low => .Flowing,
+            .High => .Paused,
+        }
+    }
+}
+
+priv fn shed(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while server.waiting.over(server.limits.waiting_total) is .Some(serial) {
+        drop_connection(mut server, serial)
+    }
+}
+
+priv fn mark_tunnel(mut server: Server, serial: u64) needs { Sessions } {
+    server.probation.leave(serial)
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    server.table.states[slot].role = .Tunnel
+    server.unsent.push(serial)
+    weigh(mut server, slot)
+}

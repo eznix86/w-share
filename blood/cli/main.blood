@@ -4,11 +4,18 @@ priv const PROBE_LIMIT_NS: u64 = 10_000_000_000
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
     provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell(0) } {
-        run(std.os.args())
+        let words = std.os.args()
+        if words.len() == 0u64 || words[0u64] != "serve" { return run(words) }
+        let allowed = provide { open_files.Sys, open_files.Live } { open_files.raise(server.Limits.wanted_open_files()) }
+        run_within(words, allowed)
     }
 }
 
 pub fn run(words: Vec<str>) -> u8 needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
+    run_within(words, server.Limits.wanted_open_files())
+}
+
+priv fn run_within(words: Vec<str>, open_files_allowed: u64) -> u8 needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
     match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE)) {
         .Help { topic } => print(help_text(topic)),
         .Version { format } => print(version_text(format)),
@@ -17,7 +24,7 @@ pub fn run(words: Vec<str>) -> u8 needs { releases.Releases, installed_version.I
         .Update { tag } => run_update(tag),
         .Config => run_config(),
         .Serve { settings } => try {
-            server.serve(move settings)?
+            server.serve(move settings, server.Limits.fitting(open_files_allowed))?
             0u8
         } catch {
             server.ServeError { message } => fail_with("error: $message"),

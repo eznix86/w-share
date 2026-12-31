@@ -1,5 +1,7 @@
 namespace access
 
+priv const SCHEME: str = "Basic "
+
 pub fn basic_auth_accepts(required: protocol.Credentials, authorization: Option<str>) -> bool {
     let .Some(header) = authorization else { return false }
     let .Some(supplied) = basic_credentials(header) else { return false }
@@ -9,8 +11,8 @@ pub fn basic_auth_accepts(required: protocol.Credentials, authorization: Option<
 }
 
 priv fn basic_credentials(header: str) -> Option<protocol.Credentials> {
-    if !header.starts_with("Basic ") { return .None }
-    let encoded = header[6u64..header.len()].trim()
+    if !header.starts_with(SCHEME) { return .None }
+    let encoded = header[SCHEME.len()..header.len()].trim()
     let .Some(bytes) = protocol.decode_base64(encoded) else { return .None }
     try {
         let decoded = std.text.from_utf8(bytes)?
@@ -23,4 +25,9 @@ priv fn basic_credentials(header: str) -> Option<protocol.Credentials> {
         std.Malformed { .. } => .None
         std.NotFound { .. } => .None
     }
+}
+
+pub fn offers_password(authorization: Option<str>) -> bool {
+    let .Some(header) = authorization else { return false }
+    header.starts_with(SCHEME)
 }

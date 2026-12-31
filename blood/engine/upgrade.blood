@@ -52,30 +52,10 @@ priv fn serve_tunnel_upgrade(mut engine: Engine, mut turn: Turn, serial: u64, vi
     }
     send(mut turn, serial, move answer)
     note(mut turn, .UpgradeAccepted { client_ip: client_ip.clone() })
-    let tunnel = TunnelPeer { client_ip: client_ip.clone(), subdomain: .None }
+    let register_by_ns = turn.now_ns.saturating_add(REGISTER_TIMEOUT_NS)
+    let tunnel = TunnelPeer { client_ip: client_ip.clone(), subdomain: .None, register_by_ns, congested: false }
     let rest = upgrade ?? []
-    switch_to(mut engine, serial, .Tunnel { socket: link.Link.open(protocol.MAX_WS_MESSAGE_BYTES, turn.now_ns), tunnel })
+    let socket = link.Link.open(protocol.MAX_WS_MESSAGE_BYTES, turn.now_ns)
+    switch_to(mut engine, serial, .Tunnel { socket, meter: frame_meter.Meter.new(MAX_UNREGISTERED_MESSAGE_BYTES), tunnel })
     accept_bytes(mut engine, mut turn, serial, rest.view_of())
-}
-
-priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, tunnel: lifecycle.TunnelId, handshake: Handshake, rest: [u8]) {
-    let .Some(answer) = switching_protocols(handshake.accept, visit.headers) else {
-        reject(mut engine, mut turn, serial, 400u16)
-        return
-    }
-    send(mut turn, serial, move answer)
-    let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in visit.request.headers]
-    let headers = routing.socket_headers_for_tunnel(raw)
-    routing.append_forwarded_headers(mut headers, handshake.host)
-    switch_to(mut engine, serial, .Browser { socket: link.Link.open(protocol.MAX_WS_MESSAGE_BYTES, turn.now_ns) })
-    let opening = lifecycle.SocketRequest { path: visit.request.target.clone(), headers: move headers }
-    match move engine.lifecycle.open_socket(lifecycle.BrowserId { serial }, tunnel, move opening) {
-        .Sent { id, message } => {
-            note(mut turn, .ProxyUpgraded { client_ip: visit.client_ip.clone(), subdomain: handshake.subdomain.clone(), request_id: id.clone(), path: visit.path.clone() })
-            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
-        }
-        .Refused { refusal } => close_browser(mut engine, mut turn, serial, refusal.socket_close())
-        .Ignored => {}
-    }
-    accept_bytes(mut engine, mut turn, serial, rest)
 }

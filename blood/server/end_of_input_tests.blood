@@ -1,0 +1,63 @@
+namespace server
+
+test "end of input keeps the waiting bytes and tells the session once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "send:answer")?
+        turns(mut server, 1u64)?
+        std.sys.Net.shutdown_write(client)?
+        turns(mut server, 3u64)?
+        Faults.stall_sends(false)
+
+        turns(mut server, 3u64)?
+
+        let heard = hear(client)
+        assert heard_text(heard) == "answer"
+        assert !heard.closed
+        assert count_of(Script.events(), "input ended 1") == 1u64
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}
+
+test "after end of input with nothing to send the server sleeps" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        std.sys.Net.shutdown_write(client)?
+        turns(mut server, 2u64)?
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 5u64)?
+
+        assert std.sys.Clock.now() - before >= 4u64 * TICK_NS
+    }
+}
+
+test "a finish after end of input sends the rest and closes without lingering" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        let other = dial(server)?
+        defer std.sys.Net.close_quiet(move other)
+        turns(mut server, 1u64)?
+        std.sys.Net.shutdown_write(client)?
+        turns(mut server, 2u64)?
+        say(other, "end:1")?
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert hear(client).closed
+    }
+}

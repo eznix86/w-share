@@ -9,6 +9,7 @@ priv fn finish(mut engine: Engine, mut turn: Turn, serial: u64) {
 priv fn retire(mut engine: Engine, mut turn: Turn, serial: u64) {
     let .Some(state) = engine.connections.remove(serial) else { return }
     engine.alarms.clear(serial)
+    engine.unfinished.release(serial)
     leave(mut engine, mut turn, serial, state)
 }
 

@@ -1,0 +1,83 @@
+namespace logbuffer
+
+priv fn read_all(mut log: LogBuffer) -> str {
+    let written: Vec<u8> = []
+    loop {
+        let piece = log.front(7u64)
+        if piece.is_empty() { break }
+        written.push_bytes(piece.view_of())
+        log.written(piece.len())
+    }
+    std.text.from_utf8(written) ?? "not text"
+}
+
+priv fn line_of(length: u64) -> str {
+    std.text.from_utf8(Vec.filled(length, 'x')) ?? ""
+}
+
+test "lines come out in order, each with its line break" {
+    let log = LogBuffer.holding(CAPACITY)
+
+    log.push("first")
+    log.push("second")
+
+    assert read_all(mut log) == "first\nsecond\n"
+}
+
+test "a line that fills the buffer exactly is kept" {
+    let log = LogBuffer.holding(CAPACITY)
+
+    log.push(line_of(CAPACITY - 1u64))
+
+    assert log.front(std.u64.MAX).len() == CAPACITY
+}
+
+test "a line one byte too long is dropped and reported" {
+    let log = LogBuffer.holding(CAPACITY)
+
+    log.push(line_of(CAPACITY))
+    log.push("next")
+
+    assert read_all(mut log) == "wshare-server: log lines dropped: 1\nnext\n"
+}
+
+test "dropped lines are counted and written as one line once there is room" {
+    let log = LogBuffer.holding(64u64)
+    log.push(line_of(60u64))
+    log.push("lost one")
+    log.push("lost two")
+
+    let written = read_all(mut log)
+
+    assert written == "${line_of(60u64)}\nwshare-server: log lines dropped: 2\n"
+}
+
+test "no line passes a drop that is not yet reported" {
+    let log = LogBuffer.holding(64u64)
+    log.push(line_of(60u64))
+    log.push("lost")
+
+    log.push("ok")
+
+    assert read_all(mut log) == "${line_of(60u64)}\nwshare-server: log lines dropped: 2\n"
+}
+
+test "lines that could not be written are counted as dropped" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first")
+    log.push("second")
+
+    log.lost(log.front(CAPACITY).len())
+    log.push("third")
+
+    assert read_all(mut log) == "wshare-server: log lines dropped: 2\nthird\n"
+}
+
+test "lines that could not be written leave nothing pending" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first")
+
+    log.lost(6u64)
+
+    assert !log.has_pending()
+}

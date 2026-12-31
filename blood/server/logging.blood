@@ -1,0 +1,24 @@
+namespace server
+
+priv const LOG_PIECE: u64 = 4_096u64
+
+priv fn report(mut log: logbuffer.LogBuffer, what: str, kind: std.sys.IoKind) {
+    log.push("wshare-server: $what: ${kind.message()}")
+}
+
+priv fn flush_log(mut log: logbuffer.LogBuffer) needs { logsink.LogSink } {
+    loop {
+        let piece = log.front(LOG_PIECE)
+        if piece.is_empty() { break }
+        match logsink.LogSink.write(piece.view_of()) {
+            .Took { bytes } => {
+                if bytes == 0u64 { break }
+                log.written(bytes)
+            }
+            .Lost => {
+                log.lost(piece.len())
+                break
+            }
+        }
+    }
+}

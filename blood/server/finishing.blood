@@ -1,0 +1,51 @@
+namespace server
+
+priv fn begin_finish(mut server: Server, serial: u64) needs { std.sys.Clock } {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    if server.table.states[slot].phase != .Open { return }
+    server.table.states[slot].phase = .Flushing
+    server.deadlines.begin(serial, std.sys.Clock.now())
+    server.unsent.push(serial)
+}
+
+priv fn expire_stalled(mut server: Server, now: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while server.deadlines.take_due(now) is .Some(serial) {
+        drop_connection(mut server, serial)
+        apply_outputs(mut server)
+    }
+}
+
+priv fn linger(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let serial = server.table.states[slot].serial
+    let input = server.table.states[slot].input
+    let shut = if input == .Ended {
+        false
+    } else if server.table.sockets[slot] is .Some(socket) {
+        (try std.sys.Net.shutdown_write(socket)).is_ok()
+    } else {
+        false
+    }
+    if shut {
+        server.table.states[slot].phase = .Lingering
+        server.deadlines.linger(serial, std.sys.Clock.now())
+        watch(mut server, slot)
+    } else {
+        drop_connection(mut server, serial)
+    }
+}
+
+priv fn drop_connection(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    server.deadlines.forget(serial)
+    server.waiting.forget(serial)
+    server.probation.leave(serial)
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    let watching = server.table.states[slot].watching
+    let .Some(socket) = server.table.remove(serial) else { return }
+    if watching != .Nothing {
+        try { std.sys.Poll.deregister_fd(mut server.poller, socket.borrow())? } catch {
+            std.sys.IoError { kind, .. } => report(mut server.log, "cannot stop polling a connection", kind),
+        }
+    }
+    std.sys.Net.close_quiet(move socket)
+    queue_outputs(mut server, Sessions.disconnected(engine.ConnectionId { serial }, std.sys.Clock.now()))
+}

@@ -1,0 +1,43 @@
+namespace watermark
+
+priv const MARKS: Marks = Marks { above: 100u64, below: 50u64 }
+
+test "a low level stays low at exactly the high mark" {
+    let amount = 100u64
+
+    let change = crossed(.Low, amount, MARKS)
+
+    assert change == .None
+}
+
+test "a low level rises one above the high mark" {
+    let amount = 101u64
+
+    let change = crossed(.Low, amount, MARKS)
+
+    assert change == .Some(.High)
+}
+
+test "a high level stays high at exactly the low mark" {
+    let amount = 50u64
+
+    let change = crossed(.High, amount, MARKS)
+
+    assert change == .None
+}
+
+test "a high level falls one below the low mark" {
+    let amount = 49u64
+
+    let change = crossed(.High, amount, MARKS)
+
+    assert change == .Some(.Low)
+}
+
+test "a high level between the marks stays high" {
+    let amount = 75u64
+
+    let change = crossed(.High, amount, MARKS)
+
+    assert change == .None
+}

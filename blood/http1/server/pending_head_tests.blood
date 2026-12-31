@@ -1,0 +1,35 @@
+namespace http1.server
+
+priv const POSTED: str = "POST /up HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n"
+
+priv fn head_after(wire: str) -> Option<str> {
+    let conn = Conn.new(roomy())
+    conn.push(std.bytes.of_str(wire))
+    let _ = conn.next()
+    let .Some(head) = conn.pending_head() else { return .None }
+    .Some("${head.method} ${head.target} ${head.headers.len()} ${head.body.len()}")
+}
+
+test "the head is shown while its body is being read" {
+    let shown = head_after("${POSTED}ab")
+
+    assert shown == .Some("POST /up 2 0")
+}
+
+test "no head is shown before the head is complete" {
+    let shown = head_after("POST /up HTTP/1.1\r\n")
+
+    assert shown == .None
+}
+
+test "no head is shown after the request is complete" {
+    let shown = head_after("${POSTED}abc")
+
+    assert shown == .None
+}
+
+test "no head is shown after a refused body" {
+    let shown = head_after("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
+
+    assert shown == .None
+}

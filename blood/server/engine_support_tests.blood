@@ -1,0 +1,101 @@
+namespace server
+
+priv const TOKEN: str = "secret-token"
+
+priv const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+
+priv layer Chance: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(1u64, n)
+    }
+}
+
+priv layer Real = {
+    std.sim.SimTapeStore,
+    std.sim.SimClockStore,
+    std.sim.SimNetStore,
+    std.sim.SimClock,
+    std.sim.SimNet,
+    FaultStore,
+    FaultyNet,
+    std.sim.SimPoll,
+    FaultyPoll,
+    std.sys.Signals.Test,
+    std.sys.Stdio.Capture,
+    FixedPeers,
+    Chance,
+    KeptLog,
+}
+
+priv fn settings() -> engine.Settings {
+    engine.Settings { token: TOKEN.clone(), domain: "share.test", client_ip: .ForwardedFor }
+}
+
+priv fn masked(text: str) -> Vec<u8> {
+    let payload = std.bytes.of_str(text)
+    let out: Vec<u8> = [0x81u8]
+    if payload.len() < 126u64 {
+        out.push(0x80u8 | payload.len().to_u8())
+    } else {
+        out.push(0xfeu8)
+        out.push((payload.len() >> 8u64).to_u8())
+        out.push((payload.len() & 0xffu64).to_u8())
+    }
+    for index in 0u64..4u64 {
+        out.push(MASK[index])
+    }
+    for index in 0u64..payload.len() {
+        out.push(payload[index] ^ MASK[index & 3u64])
+    }
+    out
+}
+
+priv fn tell(socket: std.os.Fd, move message: protocol.ClientMessage) needs { std.sys.Net } fails { std.sys.IoError } {
+    let frame = masked(protocol.encode_client_message(message))
+    std.sys.Net.send(socket, frame.view_of())?
+}
+
+priv fn tunnel_up(mut server: Server) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let tunnel = dial(server)?
+    errdefer std.sys.Net.close_quiet(move tunnel)
+    say(tunnel, "GET /ws HTTP/1.1\r\nHost: share.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+    turns(mut server, 2u64)?
+    tell(tunnel, .Register { token: TOKEN.clone(), auth: .None, name: .Some("alpha") })?
+    turns(mut server, 2u64)?
+    let _ = hear(tunnel)
+    tunnel
+}
+
+priv fn visitor_with(mut server: Server, request: str) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let visitor = dial(server)?
+    errdefer std.sys.Net.close_quiet(move visitor)
+    say(visitor, request)?
+    turns(mut server, 2u64)?
+    visitor
+}
+
+priv fn page(path: str) -> str {
+    "GET $path HTTP/1.1\r\nHost: alpha.share.test\r\n\r\n"
+}
+
+priv fn requests_in(heard: Heard) -> Vec<str> {
+    let ids: Vec<str> = []
+    let text = std.text.from_utf8_lossy(heard.bytes.view_of())
+    let parts = std.text.split_views(text, "\"id\":\"")
+    for index in 1u64..parts.len() {
+        let end = std.text.find(parts[index], "\"") ?? 0u64
+        ids.push(parts[index][0u64..end].clone())
+    }
+    ids
+}
+
+priv fn answer(tunnel: std.os.Fd, id: str, body: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let response = protocol.TunnelResponse {
+        id: protocol.parse_request_id(id) ?? protocol.RequestId("missing"),
+        status: protocol.HttpStatus(200u16),
+        headers: [],
+        body: std.bytes.of_str(body),
+        content_length: .None,
+    }
+    tell(tunnel, .Response { response: move response })?
+}

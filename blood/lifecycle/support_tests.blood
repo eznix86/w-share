@@ -1,7 +1,7 @@
 namespace lifecycle
 
 priv fn server_with_limits(pending_requests: u64, pending_per_tunnel: u64) -> Lifecycle {
-    Lifecycle.new(std.crypto.SipKey.from_bytes([0u8; 16]), "share.test", Limits { pending_requests, pending_per_tunnel })
+    Lifecycle.new(std.crypto.SipKey.from_bytes([0u8; 16]), "share.test", Limits { pending_requests, pending_per_tunnel, sockets_per_tunnel: 1_000u64 })
 }
 
 priv fn empty_server() -> Lifecycle {
@@ -29,7 +29,7 @@ priv fn browser_id(serial: u64) -> BrowserId {
 }
 
 priv fn register(mut state: Lifecycle, tunnel: u64, requested: Option<str>, generated: str) -> Enrollment {
-    state.register(tunnel_id(tunnel), Registration { requested: requested.clone(), auth: .None, generated: protocol.RequestedName(generated.clone()) })
+    state.register(tunnel_id(tunnel), Registration { requested: requested.clone(), auth: .None, generated: .Some(protocol.RequestedName(generated.clone())) })
 }
 
 priv fn request(mut state: Lifecycle, browser: u64, tunnel: u64, token: str, now_ns: u64) -> Dispatch {

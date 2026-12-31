@@ -23,6 +23,7 @@ pub fn parse_serve(words: [str], token: Option<str>) -> Command {
 
 priv fn settings_from(arguments: Arguments, token: Option<str>) -> Result<server.Settings, Refusal> {
     let .Some(domain) = arguments.value("--domain") else { return .Err(.MissingOption { option: "--domain", placeholder: "<domain>" }) }
+    if !is_host_name(domain) { return .Err(.BadDomain) }
     let port = server.Port(protocol.DEFAULT_SERVER_PORT)
     if arguments.value("--port") is .Some(text) {
         let .Some(chosen) = parse_port(text) else { return .Err(.BadPort) }
@@ -35,6 +36,7 @@ priv fn settings_from(arguments: Arguments, token: Option<str>) -> Result<server
     }
     let .Some(secret) = token else { return .Err(.TokenMissing) }
     if secret.is_empty() { return .Err(.TokenEmpty) }
+    if domain == secret { return .Err(.DomainIsToken) }
     .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, token: server.Token(secret.clone()) })
 }
 

@@ -1,0 +1,74 @@
+namespace server
+
+test "a failed poll registration is reported once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Faults.refuse_registrations(2u64)
+        let first = dial(server)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = dial(server)?
+        defer std.sys.Net.close_quiet(move second)
+
+        turns(mut server, 1u64)?
+
+        let lines = std.text.split_views(Logged.text(), "cannot poll a new connection")
+        assert lines.len() == 2u64
+        assert hear(first).closed
+        assert hear(second).closed
+    }
+}
+
+test "lines that wait for the log are tried again soon" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Logged.block(true)
+        server.log.push("waiting")
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 5u64)?
+
+        assert std.sys.Clock.now() - before == 5u64 * LOG_RETRY_NS
+    }
+}
+
+test "a log that takes nothing does not hold up the server" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Logged.block(true)
+        say(client, "log:kept for later")?
+        turns(mut server, 1u64)?
+        say(client, "send:still served")?
+        turns(mut server, 1u64)?
+        let served = heard_text(hear(client))
+        let early = Logged.text().contains("kept for later")
+
+        Logged.block(false)
+        turns(mut server, 1u64)?
+
+        assert served == "still served"
+        assert !early
+        assert Logged.text().contains("kept for later\n")
+    }
+}
+
+test "lines that the log refuses are counted and do not hold up the server" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Logged.cut(true)
+        server.log.push("lost")
+        turns(mut server, 1u64)?
+        Logged.cut(false)
+        server.log.push("next")
+
+        turns(mut server, 1u64)?
+
+        assert Logged.text().contains("wshare-server: log lines dropped: 1\nnext\n")
+    }
+}

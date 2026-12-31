@@ -60,13 +60,13 @@ test "a body that keeps coming is not limited by the head time" {
 }
 
 test "a body without progress for 60 seconds is finished" {
-    let d = driver()
-    connect(mut d, 1u64)
-    let _ = feed(mut d, 1u64, "POST / HTTP/1.1\r\nHost: share.test\r\nContent-Length: 3\r\n\r\na")
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\na")
 
     let outputs = pass(mut d, 60u64)
 
-    assert finished(outputs, 1u64)
+    assert finished(outputs, 2u64)
 }
 
 test "a waiting request is not finished by the idle time" {

@@ -11,12 +11,16 @@ pub enum Step {
 }
 
 pub fn Link.read(mut socket: Link, bytes: [u8], now_ns: u64) -> Vec<websocket.Event> {
+    socket.heard(now_ns)
+    socket.frames.receive(bytes)
+}
+
+pub fn Link.heard(mut socket: Link, now_ns: u64) {
     if socket.phase is .Open { silence } {
         let heard = silence
         heard.heard(now_ns)
         socket.phase = .Open { silence: heard }
     }
-    socket.frames.receive(bytes)
 }
 
 pub fn Link.take(socket: Link, move event: websocket.Event) -> Step {

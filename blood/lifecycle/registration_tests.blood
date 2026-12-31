@@ -68,7 +68,7 @@ test "a route carries the credentials given at registration" {
     let _ = state.register(tunnel_id(1u64), Registration {
         requested: .Some("alpha"),
         auth: .Some(protocol.Credentials { username: "u", password: "p" }),
-        generated: protocol.RequestedName("gen"),
+        generated: .Some(protocol.RequestedName("gen")),
     })
 
     assert state.route("alpha") is .Some(route) && route.auth is .Some(auth) && auth.username == "u" && auth.password == "p"

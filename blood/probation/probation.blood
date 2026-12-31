@@ -1,0 +1,22 @@
+namespace probation
+
+pub struct Probation {
+    priv unproven: std.BTreeMap<u64, bool>,
+}
+
+pub fn Probation.new() -> Probation {
+    Probation { unproven: std.BTreeMap.new() }
+}
+
+pub fn Probation.enter(mut probation: Probation, serial: u64) {
+    probation.unproven.insert(serial, true)
+}
+
+pub fn Probation.leave(mut probation: Probation, serial: u64) {
+    let _ = probation.unproven.remove(serial)
+}
+
+pub fn Probation.oldest(probation: Probation) -> Option<u64> {
+    let .Some((serial, _)) = probation.unproven.first_key_value_cloned() else { return .None }
+    .Some(serial)
+}

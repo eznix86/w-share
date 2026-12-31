@@ -16,6 +16,7 @@ priv struct Tunnel {
     name: str,
     auth: Option<protocol.Credentials>,
     waiting: u64,
+    sockets: u64,
 }
 
 priv struct Exchange {
@@ -77,6 +78,11 @@ pub fn Lifecycle.route(state: Lifecycle, subdomain: str) -> Option<Route> {
     .Some(Route { tunnel: TunnelId { serial }, auth: tunnel.auth.clone() })
 }
 
+pub fn Lifecycle.tunnel_of(state: Lifecycle, browser: BrowserId) -> Option<TunnelId> {
+    let .Some(exchange) = state.exchanges.get_view(browser.serial) else { return .None }
+    .Some(exchange.tunnel)
+}
+
 pub fn Lifecycle.is_busy(state: Lifecycle, browser: BrowserId) -> bool {
     state.exchanges.contains(browser.serial)
 }
@@ -92,21 +98,22 @@ pub fn Lifecycle.register(mut state: Lifecycle, tunnel: TunnelId, move registrat
         .Ok(name) => {
             let url = "https://${name}.${state.domain}"
             state.names.insert(name.clone(), tunnel.serial)
-            state.tunnels.insert(tunnel.serial, Tunnel { name: name.clone(), auth, waiting: 0u64 })
+            state.tunnels.insert(tunnel.serial, Tunnel { name: name.clone(), auth, waiting: 0u64, sockets: 0u64 })
             .Accepted { subdomain: name, url }
         }
         .Err(reason) => .Refused { error: .RegisterFailed { reason } }
     }
 }
 
-priv fn Lifecycle.choose_name(state: Lifecycle, move requested: Option<str>, move generated: protocol.RequestedName) -> Result<str, str> {
+priv fn Lifecycle.choose_name(state: Lifecycle, move requested: Option<str>, move generated: Option<protocol.RequestedName>) -> Result<str, str> {
     let wanted = match move requested {
         .Some(text) => std.text.ascii_lower_str(text.trim())
         .None => ""
     }
     if wanted.is_empty() {
-        if state.names.contains_str(generated) { return .Err("Unable to register tunnel") }
-        return .Ok(generated)
+        let .Some(name) = move generated else { return .Err("Unable to register tunnel") }
+        if state.names.contains_str(name) { return .Err("Unable to register tunnel") }
+        return .Ok(name)
     }
     if protocol.name_refusal(wanted) is .Some(refusal) { return .Err(refusal.text()) }
     if state.names.contains_str(wanted) { return .Err("Requested name is already in use") }
@@ -143,12 +150,17 @@ priv fn Lifecycle.mint(mut state: Lifecycle) -> Option<protocol.RequestId> {
     protocol.parse_request_id("r${state.next_id}")
 }
 
+pub fn Lifecycle.forward_refusal(state: Lifecycle, tunnel: TunnelId) -> Option<Refusal> {
+    let .Some(owner) = state.tunnels.get_view(tunnel.serial) else { return .Some(.TunnelDisconnected) }
+    if owner.waiting >= state.limits.pending_per_tunnel || state.pending_count() >= state.limits.pending_requests {
+        return .Some(.Busy)
+    }
+    .None
+}
+
 pub fn Lifecycle.forward(mut state: Lifecycle, browser: BrowserId, tunnel: TunnelId, move request: Request) -> Dispatch {
     if state.is_busy(browser) { return .Ignored }
-    let .Some(owner) = state.tunnels.get_view(tunnel.serial) else { return .Refused { refusal: .TunnelDisconnected } }
-    if owner.waiting >= state.limits.pending_per_tunnel || state.pending_count() >= state.limits.pending_requests {
-        return .Refused { refusal: .Busy }
-    }
+    if state.forward_refusal(tunnel) is .Some(refusal) { return .Refused { refusal } }
     let .Some(id) = state.mint() else { return .Refused { refusal: .Busy } }
     let Request { method, path, headers, body, now_ns } = move request
     let deadline = now_ns.saturating_add(protocol.REQUEST_TIMEOUT_NS)
@@ -158,7 +170,8 @@ pub fn Lifecycle.forward(mut state: Lifecycle, browser: BrowserId, tunnel: Tunne
 
 pub fn Lifecycle.open_socket(mut state: Lifecycle, browser: BrowserId, tunnel: TunnelId, move request: SocketRequest) -> Dispatch {
     if state.is_busy(browser) { return .Ignored }
-    if !state.tunnels.contains(tunnel.serial) { return .Refused { refusal: .TunnelDisconnected } }
+    let .Some(owner) = state.tunnels.get_view(tunnel.serial) else { return .Refused { refusal: .TunnelDisconnected } }
+    if owner.sockets >= state.limits.sockets_per_tunnel { return .Refused { refusal: .Busy } }
     let .Some(id) = state.mint() else { return .Refused { refusal: .Busy } }
     state.remember(browser.serial, Exchange { tunnel, id: id.clone(), stage: .Socket })
     let SocketRequest { path, headers } = move request
@@ -229,7 +242,7 @@ priv fn Lifecycle.remember(mut state: Lifecycle, serial: u64, move exchange: Exc
             let _ = state.deadlines.insert((deadline, serial))
             state.take_place(exchange.tunnel)
         }
-        .Socket => {}
+        .Socket => state.take_socket(exchange.tunnel)
     }
     state.exchanges.insert(serial, move exchange)
 }
@@ -243,7 +256,7 @@ priv fn Lifecycle.forget(mut state: Lifecycle, serial: u64) -> Option<Exchange> 
             let _ = state.deadlines.remove((deadline, serial))
             state.free_place(exchange.tunnel)
         }
-        .Socket => {}
+        .Socket => state.free_socket(exchange.tunnel)
     }
     .Some(move exchange)
 }
@@ -257,5 +270,17 @@ priv fn Lifecycle.take_place(mut state: Lifecycle, tunnel: TunnelId) {
 priv fn Lifecycle.free_place(mut state: Lifecycle, tunnel: TunnelId) {
     let .Some(owner) = state.tunnels.remove(tunnel.serial) else { return }
     owner.waiting -= 1u64
+    state.tunnels.insert(tunnel.serial, move owner)
+}
+
+priv fn Lifecycle.take_socket(mut state: Lifecycle, tunnel: TunnelId) {
+    let .Some(owner) = state.tunnels.remove(tunnel.serial) else { return }
+    owner.sockets += 1u64
+    state.tunnels.insert(tunnel.serial, move owner)
+}
+
+priv fn Lifecycle.free_socket(mut state: Lifecycle, tunnel: TunnelId) {
+    let .Some(owner) = state.tunnels.remove(tunnel.serial) else { return }
+    owner.sockets -= 1u64
     state.tunnels.insert(tunnel.serial, move owner)
 }
