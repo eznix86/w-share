@@ -1,0 +1,144 @@
+namespace engine
+
+priv fn client_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x80u8 | opcode)
+    if payload.len() < 126u64 {
+        out.push_byte(0x80u8 | payload.len().to_u8())
+    } else if payload.len() <= 0xffffu64 {
+        out.push_byte(0xfeu8)
+        out.push_u16_be(payload.len().to_u16())
+    } else {
+        out.push_byte(0xffu8)
+        out.push_u64_be(payload.len())
+    }
+    out.push_bytes(MASK)
+    for index in 0u64..payload.len() {
+        out.push_byte(payload[index] ^ MASK[index & 3u64])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn text_frame(text: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    client_frame(0x1u8, bytes.view_of())
+}
+
+priv fn close_frame_from_peer(code: u16) -> Vec<u8> {
+    let payload: Vec<u8> = [(code >> 8u16).to_u8(), (code & 0xffu16).to_u8()]
+    client_frame(0x8u8, payload.view_of())
+}
+
+priv fn frames_to(outputs: Vec<Output>, serial: u64) -> Vec<Frame> {
+    let frames: Vec<Frame> = []
+    for output in outputs {
+        if !(output is .Send { to, .. } && to.serial == serial) { continue }
+        if output is .Send { bytes, .. } {
+            if bytes.len() < 2u64 || bytes[0u64] < 0x80u8 { continue }
+            let short = bytes[1u64].to_u64()
+            let start: u64 = if short == 126u64 { 4u64 } else if short == 127u64 { 10u64 } else { 2u64 }
+            frames.push(Frame { opcode: bytes[0u64] & 0x0fu8, payload: bytes.view_of()[start..bytes.len()].to_vec() })
+        }
+    }
+    frames
+}
+
+priv fn close_code_to(outputs: Vec<Output>, serial: u64) -> Option<u16> {
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 8u8 { continue }
+        if frame.payload.len() < 2u64 { return .Some(1005u16) }
+        return .Some((frame.payload[0u64].to_u16() << 8u16) | frame.payload[1u64].to_u16())
+    }
+    .None
+}
+
+priv fn messages_to(outputs: Vec<Output>, serial: u64) -> str {
+    let out: str = ""
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 1u8 { continue }
+        out.push(std.text.from_utf8_lossy(frame.payload.view_of()))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn request_ids_to(outputs: Vec<Output>, serial: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 1u8 { continue }
+        if protocol.decode_server_message(frame.payload.view_of()) is .Accepted { message } {
+            if message is .Request { id, .. } {
+                let text: str = id.clone()
+                ids.push(text)
+            }
+            if message is .ProxyOpen { id, .. } {
+                let text: str = id.clone()
+                ids.push(text)
+            }
+        }
+    }
+    ids
+}
+
+priv fn open_tunnel(mut d: Driver, serial: u64) {
+    connect(mut d, serial)
+    let _ = feed(mut d, serial, upgrade("share.test", "/ws"))
+}
+
+priv fn say(mut d: Driver, serial: u64, move message: protocol.ClientMessage) -> Vec<Output> {
+    let frame = text_frame(protocol.encode_client_message(message))
+    feed_bytes(mut d, serial, frame.view_of())
+}
+
+priv fn register_as(mut d: Driver, serial: u64, name: str) -> Vec<Output> {
+    say(mut d, serial, .Register { token: SECRET.clone(), auth: .None, name: .Some(name.clone()) })
+}
+
+priv fn with_tunnel(name: str) -> Driver {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = register_as(mut d, 1u64, name)
+    d
+}
+
+priv fn with_protected_tunnel() -> Driver {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let auth = protocol.Credentials { username: "ada", password: "s3cret" }
+    let _ = say(mut d, 1u64, .Register { token: SECRET.clone(), auth: .Some(move auth), name: .Some("alpha") })
+    d
+}
+
+priv fn response_to(id: str, status: u16, move headers: Vec<protocol.Header>, body: str) -> protocol.ClientMessage {
+    let response = protocol.TunnelResponse {
+        id: protocol.parse_request_id(id) ?? protocol.RequestId("missing"),
+        status: protocol.HttpStatus.check(status) ?? protocol.HttpStatus(599u16),
+        headers: move headers,
+        body: std.bytes.of_str(body),
+        content_length: .None,
+    }
+    .Response { response: move response }
+}
+
+priv fn reply(mut d: Driver, id: str, body: str) -> Vec<Output> {
+    say(mut d, 1u64, response_to(id, 200u16, [], body))
+}
+
+priv fn visiting(mut d: Driver, serial: u64, request: str) -> str {
+    connect(mut d, serial)
+    let outputs = feed(mut d, serial, request)
+    let ids = request_ids_to(outputs, 1u64)
+    ids.get_cloned(0u64) ?? "none"
+}
+
+priv fn open_socket(mut d: Driver, serial: u64) -> str {
+    visiting(mut d, serial, upgrade("alpha.share.test", "/live"))
+}
+
+priv fn held(d: Driver, last_serial: u64) -> u64 {
+    let total = d.engine.connections.len() + d.engine.deadlines.len() + d.engine.lifecycle.pending_count()
+    for serial in 1u64..=last_serial {
+        if d.engine.lifecycle.is_busy(lifecycle.BrowserId { serial }) { total += 1u64 }
+    }
+    total
+}

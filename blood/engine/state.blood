@@ -1,0 +1,54 @@
+namespace engine
+
+priv struct Connection {
+    state: State,
+    due: u64,
+}
+
+priv enum State {
+    Http { http: Http },
+    Tunnel { link: Link, tunnel: TunnelPeer },
+    Browser { link: Link },
+    Closing { frames: websocket.Connection, until_ns: u64 },
+}
+
+priv struct Link {
+    frames: websocket.Connection,
+    heard_ns: u64,
+    pinged: bool,
+}
+
+priv struct TunnelPeer {
+    client_ip: str,
+    subdomain: Option<str>,
+}
+
+priv struct Turn {
+    now_ns: u64,
+    outputs: Vec<Output>,
+    resume: Vec<u64>,
+}
+
+priv fn new_turn(now_ns: u64) -> Turn {
+    Turn { now_ns, outputs: [], resume: [] }
+}
+
+priv fn new_link(now_ns: u64) -> Link {
+    let limits = websocket.Limits { max_frame_bytes: protocol.MAX_WS_MESSAGE_BYTES, max_message_bytes: protocol.MAX_WS_MESSAGE_BYTES }
+    Link { frames: websocket.Connection.new(limits), heard_ns: now_ns, pinged: false }
+}
+
+priv fn send(mut turn: Turn, serial: u64, move bytes: Vec<u8>) {
+    turn.outputs.push(Output.Send { to: ConnectionId { serial }, bytes })
+}
+
+priv fn settle(mut engine: Engine, move turn: Turn) -> Vec<Output> {
+    let next: u64 = 0
+    while next < turn.resume.len() {
+        let serial = turn.resume[next]
+        next += 1u64
+        advance(mut engine, mut turn, serial)
+    }
+    let Turn { now_ns: _, outputs, resume: _ } = move turn
+    outputs
+}

@@ -1,0 +1,24 @@
+namespace engine
+
+priv fn finish(mut engine: Engine, mut turn: Turn, serial: u64) {
+    if !engine.connections.contains(serial) { return }
+    turn.outputs.push(Output.Finish { connection: ConnectionId { serial } })
+    retire(mut engine, mut turn, serial)
+}
+
+priv fn retire(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let .Some(connection) = engine.connections.remove(serial) else { return }
+    let _ = engine.deadlines.remove((connection.due, serial))
+    leave(mut engine, mut turn, serial, connection.state)
+}
+
+priv fn leave(mut engine: Engine, mut turn: Turn, serial: u64, state: State) {
+    match state {
+        .Http { .. } | .Browser { .. } => apply(mut engine, mut turn, .BrowserLeft { browser: lifecycle.BrowserId { serial } })
+        .Tunnel { tunnel, .. } => {
+            log_tunnel_disconnected(mut turn, tunnel)
+            apply(mut engine, mut turn, .TunnelLeft { tunnel: lifecycle.TunnelId { serial } })
+        }
+        .Closing { .. } => {}
+    }
+}

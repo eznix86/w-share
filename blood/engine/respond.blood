@@ -1,0 +1,103 @@
+namespace engine
+
+@derive(Copy)
+priv struct Framing {
+    reply: http1.Reply,
+    persistence: http1.Persistence,
+}
+
+priv fn framing_of(request: http1.Request) -> Framing {
+    let reply: http1.Reply = if request.method == "HEAD" { .HeadOnly } else { .Full }
+    let persistence: http1.Persistence = if request.version is .Http11 && request.keep_alive { .KeepAlive } else { .Close }
+    Framing { reply, persistence }
+}
+
+priv fn text_response(status: u16, content_type: str, body: str) -> http1.Response {
+    http1.Response { status, headers: [http1.Header { name: "content-type", value: content_type.clone() }], body: std.bytes.of_str(body) }
+}
+
+priv fn plain(status: u16, body: str) -> http1.Response {
+    text_response(status, "text/plain; charset=utf-8", body)
+}
+
+priv fn challenge() -> http1.Response {
+    let response = plain(401u16, "Unauthorized")
+    response.headers.push(http1.Header { name: "www-authenticate", value: "Basic realm=\"w-share\"" })
+    response
+}
+
+priv fn not_found() -> http1.Response {
+    let response = text_response(404u16, "text/html; charset=utf-8", NOT_FOUND_PAGE)
+    response.headers.push(http1.Header { name: "cache-control", value: "no-store" })
+    response
+}
+
+priv fn server_status(domain: str) -> http1.Response {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_bool("ok", true)
+    writer.field_str("message", "w-share server is running")
+    writer.field_str("websocket", protocol.WS_PATH)
+    writer.field_str("domain", domain)
+    writer.end_object()
+    text_response(200u16, "application/json;charset=utf-8", writer.finish())
+}
+
+priv fn encoded(move response: http1.Response, framing: Framing) -> (u16, Vec<u8>) {
+    if framing.reply is .HeadOnly && !declares_length(response.headers) && response.body.len() > 0u64 {
+        response.headers.push(http1.Header { name: "content-length", value: "${response.body.len()}" })
+    }
+    try { (response.status, http1.encode(response, framing.reply, framing.persistence)?) } catch {
+        http1.EncodeError.BadStatus { .. }
+        | http1.EncodeError.BadHeaderName { .. }
+        | http1.EncodeError.BadHeaderValue { .. }
+        | http1.EncodeError.BadAcceptKey => (502u16, bad_gateway(framing))
+    }
+}
+
+priv fn declares_length(headers: Vec<http1.Header>) -> bool {
+    for header in headers {
+        if header.name == "content-length" { return true }
+    }
+    false
+}
+
+priv fn bad_gateway(framing: Framing) -> Vec<u8> {
+    let response = plain(502u16, "Bad gateway")
+    try { http1.encode(response, framing.reply, framing.persistence)? } catch {
+        http1.EncodeError.BadStatus { .. }
+        | http1.EncodeError.BadHeaderName { .. }
+        | http1.EncodeError.BadHeaderValue { .. }
+        | http1.EncodeError.BadAcceptKey => []
+    }
+}
+
+priv fn respond(mut engine: Engine, mut turn: Turn, serial: u64, framing: Framing, move response: http1.Response) -> u16 {
+    let (status, bytes) = encoded(move response, framing)
+    send(mut turn, serial, move bytes)
+    if framing.persistence is .Close {
+        finish(mut engine, mut turn, serial)
+    } else {
+        read_on(mut engine, mut turn, serial)
+    }
+    status
+}
+
+priv fn read_on(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let .Some(connection) = engine.connections.remove(serial) else { return }
+    let Connection { state, due } = move connection
+    let reading: State = match move state {
+        .Http { http } => {
+            http.stage = .Reading
+            http.progress_ns = turn.now_ns
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, Connection { state: move reading, due })
+}
+
+priv fn reject(mut engine: Engine, mut turn: Turn, serial: u64, status: u16) {
+    let text = if status == 413u16 { "Payload too large" } else { "Bad request" }
+    let _ = respond(mut engine, mut turn, serial, Framing { reply: .Full, persistence: .Close }, plain(status, text))
+}

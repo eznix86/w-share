@@ -20,27 +20,50 @@ pub enum Output {
 
 pub struct Engine {
     priv settings: Settings,
+    priv lifecycle: lifecycle.Lifecycle,
+    priv upgrades: access.RateLimiter,
+    priv failures: access.RateLimiter,
+    priv connections: std.SecureMap<u64, Connection>,
+    priv deadlines: std.BTreeSet<(u64, u64)>,
+    priv spare: Option<protocol.RequestedName>,
 }
 
 pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
-    Engine { settings }
+    let key = secret_key()
+    let domain: str = settings.domain.clone()
+    Engine {
+        settings,
+        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain),
+        upgrades: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_UPGRADE_RATE_LIMIT_MAX, protocol.WS_UPGRADE_RATE_LIMIT_WINDOW_NS),
+        failures: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_AUTH_FAILURE_LIMIT_MAX, protocol.WS_AUTH_FAILURE_LIMIT_WINDOW_NS),
+        connections: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)),
+        deadlines: std.BTreeSet.new(),
+        spare: fresh_name(),
+    }
 }
 
 pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Option<u32>, now_ns: u64) {
-    let _ = (engine.settings.token.len(), connection, peer, now_ns)
+    if engine.connections.contains(connection.serial) { return }
+    keep(mut engine, connection.serial, Connection { state: .Http { http: new_http(peer, now_ns) }, due: std.u64.MAX })
 }
 
 pub fn Engine.received(mut engine: Engine, connection: ConnectionId, bytes: [u8], now_ns: u64) -> Vec<Output> needs { std.sys.Random } {
-    let _ = (engine.settings.token.len(), connection, bytes.len(), now_ns)
-    []
+    let turn = new_turn(now_ns)
+    accept_bytes(mut engine, mut turn, connection.serial, bytes)
+    let outputs = settle(mut engine, move turn)
+    if engine.spare is .None { engine.spare = fresh_name() }
+    outputs
 }
 
 pub fn Engine.disconnected(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
-    let _ = (engine.settings.token.len(), connection, now_ns)
-    []
+    let turn = new_turn(now_ns)
+    retire(mut engine, mut turn, connection.serial)
+    settle(mut engine, move turn)
 }
 
 pub fn Engine.time_passed(mut engine: Engine, now_ns: u64) -> Vec<Output> {
-    let _ = (engine.settings.token.len(), now_ns)
-    []
+    let turn = new_turn(now_ns)
+    apply(mut engine, mut turn, .TimePassed { now_ns })
+    expire_connections(mut engine, mut turn)
+    settle(mut engine, move turn)
 }

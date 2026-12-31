@@ -1,0 +1,198 @@
+namespace engine
+
+priv fn from_tunnel(mut d: Driver, id: str, kind: protocol.PayloadKind, data: [u8]) -> Vec<Output> {
+    say(mut d, 1u64, .ProxyData { id: protocol.RequestId(id.clone()), kind, data: data.to_vec() })
+}
+
+priv fn close_from_tunnel(mut d: Driver, id: str, code: Option<i64>, reason: Option<str>) -> Vec<Output> {
+    say(mut d, 1u64, .ProxyClose { id: protocol.RequestId(id.clone()), code, reason: reason.clone() })
+}
+
+test "a browser socket gets 101 and the tunnel hears of it with its headers" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, upgrade("alpha.share.test", "/live?room=1"))
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${ACCEPT_LINE}\r\n"
+    assert messages_to(outputs, 1u64) == "{\"type\":\"ws-proxy-open\",\"id\":\"r1\",\"path\":\"/live?room=1\",\"headers\":{\"sec-websocket-version\":\"13\",\"sec-websocket-key\":\"dGhlIHNhbXBsZSBub25jZQ==\",\"x-forwarded-host\":\"alpha.share.test\",\"x-forwarded-proto\":\"http\",\"x-forwarded-port\":\"80\"}}\n"
+    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"ws_proxy_upgraded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"path\":\"/live\"}\n"
+}
+
+test "the first offered subprotocol is accepted" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, get("alpha.share.test", "/", "Sec-WebSocket-Protocol: chat, superchat\r\n${UPGRADE_HEADERS}"))
+
+    assert sent_to(outputs, 2u64).contains("\r\nSec-WebSocket-Protocol: chat\r\n")
+    assert messages_to(outputs, 1u64).contains("\"sec-websocket-protocol\":\"chat, superchat\"")
+}
+
+test "a subdomain upgrade without a usable key goes on as a normal request" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, get("alpha.share.test", "/", "Upgrade: websocket\r\nConnection: Upgrade\r\n"))
+
+    assert messages_to(outputs, 1u64).contains("\"type\":\"request\"")
+    assert sent_to(outputs, 2u64) == ""
+}
+
+test "bytes behind the upgrade reach the tunnel" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let bytes = std.bytes.of_str(upgrade("alpha.share.test", "/live"))
+    let frame = text_frame("early")
+    for index in 0u64..frame.len() {
+        bytes.push(frame[index])
+    }
+
+    let outputs = feed_bytes(mut d, 2u64, bytes.view_of())
+
+    assert messages_to(outputs, 1u64).contains("\"dataBase64\":\"ZWFybHk=\",\"isBinary\":false")
+}
+
+test "text of the browser reaches the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = text_frame("hi")
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"ws-proxy-data\",\"id\":\"r1\",\"dataBase64\":\"aGk=\",\"isBinary\":false}\n"
+}
+
+test "binary of the browser reaches the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let payload: Vec<u8> = [0u8, 255u8]
+    let frame = client_frame(0x2u8, payload.view_of())
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert messages_to(outputs, 1u64).contains("\"dataBase64\":\"AP8=\",\"isBinary\":true")
+}
+
+test "text of the tunnel reaches the browser as a text frame" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let data = std.bytes.of_str("yo")
+
+    let outputs = from_tunnel(mut d, id, .Text, data.view_of())
+
+    let frames = frames_to(outputs, 2u64)
+    assert frames.len() == 1u64
+    assert frames[0u64].opcode == 1u8
+    assert sent_to(outputs, 2u64).ends_with("yo")
+}
+
+test "binary of the tunnel reaches the browser as a binary frame" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let data: Vec<u8> = [0u8, 255u8]
+
+    let outputs = from_tunnel(mut d, id, .Binary, data.view_of())
+
+    let frames = frames_to(outputs, 2u64)
+    assert frames[0u64].opcode == 2u8
+    assert frames[0u64].payload == data
+}
+
+test "text that is not UTF-8 reaches the browser with replacement characters" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let data: Vec<u8> = ['a', 0xffu8]
+
+    let outputs = from_tunnel(mut d, id, .Text, data.view_of())
+
+    let frames = frames_to(outputs, 2u64)
+    assert std.text.from_utf8_lossy(frames[0u64].payload.view_of()) == "a\u{fffd}"
+    assert frames[0u64].payload.len() == 4u64
+}
+
+test "a close of the tunnel reaches the browser with its code and reason" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+
+    let outputs = close_from_tunnel(mut d, id, .Some(4001i64), .Some("done"))
+
+    assert close_code_to(outputs, 2u64) == .Some(4001u16)
+    assert sent_to(outputs, 2u64).ends_with("done")
+}
+
+test "a close of the tunnel with code 1010 is not sent as 1010" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+
+    let outputs = close_from_tunnel(mut d, id, .Some(1010i64), .None)
+
+    assert close_code_to(outputs, 2u64) == .Some(1011u16)
+}
+
+test "a close of the browser is answered with its code and told to the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = close_frame_from_peer(4000u16)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(4000u16)
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64) == "{\"type\":\"ws-proxy-close\",\"id\":\"r1\"}\n"
+}
+
+test "a close 1010 is answered with 1000" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame = close_frame_from_peer(1010u16)
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(1000u16)
+}
+
+test "an unmasked frame closes with 1002 and tells the tunnel" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let frame: Vec<u8> = [0x81u8, 0x00u8]
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(1002u16)
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}
+
+test "a WebSocket ping gets a pong with its payload" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    let payload = std.bytes.of_str("beat")
+    let frame = client_frame(0x9u8, payload.view_of())
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    let frames = frames_to(outputs, 2u64)
+    assert frames[0u64].opcode == 10u8
+    assert frames[0u64].payload == payload
+}
+
+test "a tunnel that leaves closes its browser sockets with 1011" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+
+    let outputs = leaves(mut d, 1u64)
+
+    assert close_code_to(outputs, 2u64) == .Some(1011u16)
+    assert sent_to(outputs, 2u64).ends_with("Tunnel disconnected")
+}
+
+test "data for a socket that closed reaches nobody" {
+    let d = with_tunnel("alpha")
+    let id = open_socket(mut d, 2u64)
+    let _ = close_from_tunnel(mut d, id, .None, .None)
+    let data = std.bytes.of_str("late")
+
+    let outputs = from_tunnel(mut d, id, .Text, data.view_of())
+
+    assert outputs.len() == 0u64
+}

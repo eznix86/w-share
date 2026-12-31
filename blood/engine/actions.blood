@@ -1,0 +1,62 @@
+namespace engine
+
+priv fn apply(mut engine: Engine, mut turn: Turn, move event: lifecycle.Event) {
+    let actions = engine.lifecycle.apply(move event)
+    perform_all(mut engine, mut turn, move actions)
+}
+
+priv fn perform_all(mut engine: Engine, mut turn: Turn, move actions: Vec<lifecycle.Action>) {
+    for action in move actions {
+        perform(mut engine, mut turn, move action)
+    }
+}
+
+priv fn perform(mut engine: Engine, mut turn: Turn, move action: lifecycle.Action) {
+    match move action {
+        .SendToTunnel { tunnel, message } => {
+            note_tunnel_message(mut engine, mut turn, tunnel.serial, message)
+            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+        }
+        .CloseTunnel { tunnel } => begin_close(mut engine, mut turn, tunnel.serial, .Status { code: CLOSE_NORMAL, reason: "" })
+        .Deliver { browser, response } => deliver(mut engine, mut turn, browser.serial, move response)
+        .Refuse { browser, refusal } => refuse(mut engine, mut turn, browser.serial, refusal)
+        .SendToBrowser { browser, kind, data } => send_to_browser(engine, mut turn, browser.serial, kind, data.view_of())
+        .CloseBrowser { browser, close } => close_browser(mut engine, mut turn, browser.serial, move close)
+    }
+}
+
+priv fn note_tunnel_message(mut engine: Engine, mut turn: Turn, serial: u64, message: protocol.ServerMessage) {
+    if message is .Failure { code, .. } {
+        if code is .Some(name) && name == "NOT_REGISTERED" { log_unregistered_response(mut turn, client_ip_of(engine, serial)) }
+    }
+    let .Registered { subdomain, url } = message else { return }
+    let .Some(connection) = engine.connections.remove(serial) else { return }
+    let Connection { state, due } = move connection
+    let noted: State = match move state {
+        .Tunnel { link, tunnel } => {
+            tunnel.subdomain = .Some(subdomain.clone())
+            log_registered(mut turn, tunnel.client_ip, subdomain, url)
+            .Tunnel { link, tunnel }
+        }
+        other => other
+    }
+    keep(mut engine, serial, Connection { state: move noted, due })
+}
+
+priv fn send_to_browser(engine: Engine, mut turn: Turn, serial: u64, kind: protocol.PayloadKind, data: [u8]) {
+    let .Some(connection) = engine.connections.get_view(serial) else { return }
+    if !(connection.state is .Browser { .. }) { return }
+    let frame = match kind {
+        .Text => websocket.encode_text(std.text.from_utf8_lossy(data))
+        .Binary => websocket.encode_binary(data)
+    }
+    send(mut turn, serial, move frame)
+}
+
+priv fn close_browser(mut engine: Engine, mut turn: Turn, serial: u64, move close: lifecycle.BrowserClose) {
+    let status: websocket.CloseStatus = match move close {
+        .NoStatus => .NoStatus
+        .Status { code, reason } => .Status { code, reason: reason.clone() }
+    }
+    begin_close(mut engine, mut turn, serial, status)
+}

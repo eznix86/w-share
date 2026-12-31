@@ -1,0 +1,39 @@
+namespace engine
+
+test "a forwarded request is logged with its ids and without query, headers or body" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let request = "POST /pay?card=4111 HTTP/1.1\r\nHost: alpha.share.test\r\nAuthorization: Basic aHVudGVyMg==\r\nCookie: session=abc\r\nContent-Length: 6\r\n\r\nhunter"
+
+    let outputs = feed(mut d, 2u64, request)
+
+    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"request_forwarded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"POST\",\"path\":\"/pay\"}\n"
+}
+
+test "a completed request is logged with its status and duration" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    d.now_ns += 25_000_000u64
+
+    let outputs = reply(mut d, id, "hello")
+
+    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"request_completed\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\"duration_ms\":25}\n"
+}
+
+test "text from outside is escaped in a log line" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/ws", "Origin: \"}\tx\r\n${UPGRADE_HEADERS}"))
+
+    assert logs(outputs).contains("\"origin\":\"\\\"}\\tx\"")
+}
+
+test "a trusted proxy names the client in the log" {
+    let d = driver()
+    d.engine.connected(ConnectionId { serial: 1u64 }, .Some(0x7f000001u32), d.now_ns)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/no", "X-Forwarded-For: 198.51.100.4\r\n"))
+
+    assert logs(outputs).contains("\"client_ip\":\"198.51.100.4\"")
+}

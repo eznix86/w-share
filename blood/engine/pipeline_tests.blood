@@ -1,0 +1,158 @@
+namespace engine
+
+test "the second of two pipelined requests waits for the answer to the first" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+    assert messages_to(outputs, 1u64).contains("/one")
+}
+
+test "pipelined requests are answered in their order" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+
+    let after_first = reply(mut d, first, "one")
+    let second = request_ids_to(after_first, 1u64).get_cloned(0u64) ?? "none"
+    let after_second = reply(mut d, second, "two")
+
+    assert sent_to(after_first, 2u64).ends_with("\r\n\r\none")
+    assert messages_to(after_first, 1u64).contains("/two")
+    assert sent_to(after_second, 2u64).ends_with("\r\n\r\ntwo")
+}
+
+test "a local answer and a pipelined forwarded request keep their order" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, "${get("nobody.share.test", "/", "")}${visit("/two")}")
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 404 \r\n")
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "exactly 64 KiB buffered behind a waiting request are kept" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let flood = Vec.filled(65_536u64, 'a')
+
+    let outputs = feed_bytes(mut d, 2u64, flood.view_of())
+
+    assert !finished(outputs, 2u64)
+}
+
+test "more than 64 KiB buffered behind a waiting request finish the connection" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let flood = Vec.filled(65_537u64, 'a')
+
+    let outputs = feed_bytes(mut d, 2u64, flood.view_of())
+
+    assert finished(outputs, 2u64)
+}
+
+test "a request with a body and the next request in one read are both forwarded" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc${visit("/two")}")
+
+    let outputs = reply(mut d, first, "one")
+
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "a chunked body reaches the tunnel whole and the next request follows" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let first = feed(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-trail: 1\r\n\r\n${visit("/two")}")
+    let outputs = reply(mut d, "r1", "one")
+
+    assert messages_to(first, 1u64).contains("\"bodyBase64\":\"YWJj\"")
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "an upgrade after a request on the same connection opens a socket" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${upgrade("alpha.share.test", "/live")}")
+
+    let outputs = reply(mut d, first, "one")
+
+    assert sent_to(outputs, 2u64).contains("HTTP/1.1 101 \r\n")
+    assert messages_to(outputs, 1u64).contains("\"type\":\"ws-proxy-open\"")
+}
+
+test "a request the tunnel never answers is refused with 504 after 30 seconds" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+
+    let outputs = pass(mut d, 30u64)
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 504 \r\n")
+    assert sent_to(outputs, 2u64).ends_with("\r\n\r\nUpstream timeout")
+}
+
+test "a late answer reaches nobody" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let _ = pass(mut d, 30u64)
+
+    let outputs = reply(mut d, id, "late")
+
+    assert sent_to(outputs, 2u64) == ""
+}
+
+test "a tunnel that leaves gives its waiting requests 502" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+
+    let outputs = leaves(mut d, 1u64)
+
+    assert sent_to(outputs, 2u64).ends_with("\r\n\r\nTunnel disconnected")
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 502 \r\n")
+}
+
+test "a request past the pending limit is refused with 503" {
+    let d = with_tunnel("alpha")
+    for serial in 10u64..1_010u64 {
+        let _ = visiting(mut d, serial, visit("/"))
+    }
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, visit("/"))
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 503 \r\n")
+}
+
+test "a tunnel that leaves answers its requests and its sockets" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let _ = open_socket(mut d, 3u64)
+
+    let outputs = leaves(mut d, 1u64)
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 502 \r\n")
+    assert close_code_to(outputs, 3u64) == .Some(1011u16)
+}
+
+test "a browser that leaves takes its request with it" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    let _ = leaves(mut d, 2u64)
+    let outputs = reply(mut d, id, "late")
+
+    assert sent_to(outputs, 2u64) == ""
+    assert d.engine.lifecycle.pending_count() == 0u64
+}
+
+test "a second connected for one serial changes nothing" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    connect(mut d, 2u64)
+    let outputs = reply(mut d, id, "hello")
+
+    assert sent_to(outputs, 2u64) == OK_FIVE
+}

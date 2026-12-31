@@ -1,0 +1,99 @@
+namespace engine
+
+priv const MAX_HELD_BYTES: u64 = 65_536u64
+
+priv struct Http {
+    peer: Option<u32>,
+    reader: http1.Conn,
+    framer: Framer,
+    held: Vec<u8>,
+    taken: u64,
+    stage: Stage,
+    progress_ns: u64,
+    head_since: Option<u64>,
+}
+
+priv enum Stage {
+    Reading,
+    Waiting { exchange: Exchange },
+}
+
+priv struct Incoming {
+    peer: Option<u32>,
+    event: http1.Event,
+}
+
+priv fn new_http(peer: Option<u32>, now_ns: u64) -> Http {
+    let limits = http1.Limits { max_head: MAX_HEAD_BYTES, max_body: protocol.MAX_HTTP_BODY_BYTES }
+    Http { peer, reader: http1.Conn.new(limits), framer: new_framer(), held: [], taken: 0u64, stage: .Reading, progress_ns: now_ns, head_since: .None }
+}
+
+priv fn hold(mut http: Http, bytes: [u8]) {
+    http.held.consume(http.taken)
+    http.taken = 0u64
+    http.held.push_bytes(bytes)
+}
+
+priv fn unread(http: Http) -> Vec<u8> {
+    http.held.view_of()[http.taken..http.held.len()].to_vec()
+}
+
+priv fn read_event(mut http: Http, now_ns: u64) -> Option<http1.Event> {
+    while true {
+        if http.reader.next() is .Some(event) {
+            if !(event is .Continue) {
+                http.framer = new_framer()
+                http.head_since = .None
+            }
+            return .Some(event)
+        }
+        if http.taken >= http.held.len() { break }
+        let rest = http.held.view_of()[http.taken..http.held.len()]
+        let count = next_piece(mut http.framer, rest)
+        if count == 0u64 { return .Some(.Refused { status: 400u16 }) }
+        http.reader.push(rest[0u64..count])
+        http.taken += count
+        if !(http.framer.phase is .Head) {
+            http.head_since = .None
+        } else if http.head_since is .None {
+            http.head_since = .Some(now_ns)
+        }
+    }
+    .None
+}
+
+priv fn advance(mut engine: Engine, mut turn: Turn, serial: u64) {
+    while take_incoming(mut engine, mut turn, serial) is .Some(incoming) {
+        let Incoming { peer, event } = move incoming
+        match move event {
+            .Continue => send(mut turn, serial, http1.encode_continue())
+            .Complete { request } => serve(mut engine, mut turn, serial, peer, move request, .None)
+            .Upgrade { request, rest } => serve(mut engine, mut turn, serial, peer, move request, .Some(move rest))
+            .Refused { status } => reject(mut engine, mut turn, serial, status)
+        }
+    }
+}
+
+priv fn take_incoming(mut engine: Engine, mut turn: Turn, serial: u64) -> Option<Incoming> {
+    let .Some(connection) = engine.connections.remove(serial) else { return .None }
+    let Connection { state, due } = move connection
+    let incoming: Option<Incoming> = .None
+    let overflowing = false
+    let read: State = match move state {
+        .Http { http } => {
+            if http.stage is .Waiting { .. } {
+                overflowing = http.held.len() - http.taken > MAX_HELD_BYTES
+            } else {
+                match move read_event(mut http, turn.now_ns) {
+                    .Some(event) => incoming = .Some(Incoming { peer: http.peer, event: move event })
+                    .None => {}
+                }
+            }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, Connection { state: move read, due })
+    if overflowing { finish(mut engine, mut turn, serial) }
+    incoming
+}

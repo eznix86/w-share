@@ -1,0 +1,62 @@
+namespace engine
+
+priv fn step(mut world: World, mut t: std.Tape) {
+    let choice = t.pick(100u64)
+    if choice < 10u64 {
+        add_visitor(mut world, t.pick(3u64) == 0u64)
+        return
+    }
+    if choice < 13u64 {
+        add_host(mut world)
+        return
+    }
+    if choice < 17u64 {
+        time_goes(mut world, t.pick(8u64))
+        return
+    }
+    if choice < 18u64 {
+        host_leaves(mut world, t.pick(world.hosts.len()))
+        return
+    }
+    if world.visitors.len() == 0u64 { return }
+    let at = t.pick(world.visitors.len())
+    if choice < 36u64 {
+        queue_traffic(mut world, at, mut t)
+    } else if choice < 72u64 {
+        deliver_some(mut world, at, 1u64 + t.pick(200u64))
+    } else if choice < 74u64 {
+        visitor_leaves(mut world, at)
+    } else if world.asked.len() > 0u64 {
+        let which = t.pick(world.asked.len())
+        let owner = world.asked[which].tunnel
+        let as_host = t.pick(world.hosts.len())
+        if t.pick(4u64) != 0u64 {
+            for index in 0u64..world.hosts.len() {
+                if world.hosts[index].serial == owner { as_host = index }
+            }
+        }
+        answer_one(mut world, which, as_host)
+    }
+}
+
+priv fn drain(mut world: World) {
+    for at in 0u64..world.visitors.len() {
+        deliver_some(mut world, at, world.visitors[at].outgoing.len())
+    }
+    for _round in 0u64..40u64 {
+        time_goes(mut world, 30u64)
+    }
+}
+
+test "random traffic gives each request one answer of its own and leaves nothing behind" (seed: u64, mut t: std.Tape) {
+    let world = play(mut t)
+    let wrong = wrong_answers(world)
+
+    everyone_leaves(mut world)
+
+    assert wrong == 0u64
+    assert own_answers(world) > 0u64
+    assert world.late_sends == 0u64
+    assert held(world.driver, world.next_serial) == 0u64
+    assert routed_names(world) == 0u64
+}

@@ -1,0 +1,38 @@
+namespace engine
+
+@derive(Copy)
+priv enum Side { Tunnel, Browser, Closing }
+
+priv fn side_of(engine: Engine, serial: u64) -> Option<Side> {
+    let .Some(connection) = engine.connections.get_view(serial) else { return .None }
+    match connection.state {
+        .Tunnel { .. } => .Some(Side.Tunnel)
+        .Browser { .. } => .Some(Side.Browser)
+        .Closing { .. } => .Some(Side.Closing)
+        .Http { .. } => .None
+    }
+}
+
+priv fn on_frame(mut engine: Engine, mut turn: Turn, serial: u64, move event: websocket.Event) {
+    let .Some(side) = side_of(engine, serial) else { return }
+    if side is .Closing {
+        if event is .Close(_) { finish(mut engine, mut turn, serial) }
+        return
+    }
+    match move event {
+        .Text(text) => on_message(mut engine, mut turn, serial, side, .Text, std.bytes.of_str(text))
+        .Binary(payload) => on_message(mut engine, mut turn, serial, side, .Binary, move payload)
+        .Ping(payload) => send(mut turn, serial, pong_frame(payload.view_of()))
+        .Pong(_) => {}
+        .Close(status) => answer_close(mut engine, mut turn, serial, status)
+        .Failure { code } => begin_close(mut engine, mut turn, serial, .Status { code, reason: "" })
+    }
+}
+
+priv fn on_message(mut engine: Engine, mut turn: Turn, serial: u64, side: Side, kind: protocol.PayloadKind, move payload: Vec<u8>) {
+    match side {
+        .Tunnel => on_tunnel_message(mut engine, mut turn, serial, payload.view_of())
+        .Browser => apply(mut engine, mut turn, .BrowserSocketData { browser: lifecycle.BrowserId { serial }, kind, data: move payload })
+        .Closing => {}
+    }
+}

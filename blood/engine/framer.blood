@@ -1,0 +1,105 @@
+namespace engine
+
+priv const MAX_HEAD_BYTES: u64 = 16_384u64
+priv const CHUNKED_PIECE_BYTES: u64 = 4_096u64
+
+@derive(Copy)
+priv enum Phase {
+    Between,
+    Head,
+    Sized { left: u64 },
+    Chunked { previous: u8, last: u8 },
+}
+
+priv struct Framer {
+    phase: Phase,
+    line: Vec<u8>,
+    length: u64,
+    chunked: bool,
+}
+
+priv fn new_framer() -> Framer {
+    Framer { phase: .Between, line: [], length: 0u64, chunked: false }
+}
+
+priv fn next_piece(mut framer: Framer, input: [u8]) -> u64 requires input.len() > 0u64 ensures { r => r <= input.len() } {
+    match framer.phase {
+        .Between | .Head => head_piece(mut framer, input)
+        .Sized { left } => {
+            let count = std.num.min<u64>(left, input.len())
+            framer.phase = .Sized { left: left - count }
+            count
+        }
+        .Chunked { previous, last } => chunked_piece(mut framer, input, previous, last)
+    }
+}
+
+priv fn head_piece(mut framer: Framer, input: [u8]) -> u64 ensures { r => r <= input.len() } {
+    let count: u64 = 0
+    while count < input.len() && input[count] != 10u8 {
+        count += 1u64
+    }
+    let ended = count < input.len()
+    if ended { count += 1u64 }
+    framer.phase = .Head
+    if framer.line.len() <= MAX_HEAD_BYTES {
+        for index in 0u64..count {
+            framer.line.push(input[index])
+        }
+    }
+    if ended { end_line(mut framer) }
+    count
+}
+
+priv fn end_line(mut framer: Framer) {
+    let line = framer.line.view_of()
+    if line.len() == 2u64 && line[0u64] == 13u8 {
+        framer.phase = body_phase(framer)
+    } else {
+        if starts_with_name(line, "transfer-encoding:") { framer.chunked = true }
+        if starts_with_name(line, "content-length:") { framer.length = digits_after(line, "content-length:".len()) }
+    }
+    framer.line.clear()
+}
+
+priv fn body_phase(framer: Framer) -> Phase {
+    if framer.chunked { return .Chunked { previous: 0u8, last: 0u8 } }
+    if framer.length == 0u64 { .Between } else { .Sized { left: framer.length } }
+}
+
+priv fn chunked_piece(mut framer: Framer, input: [u8], previous: u8, last: u8) -> u64 ensures { r => r <= input.len() } {
+    let before = previous
+    let newest = last
+    let count: u64 = 0
+    while count < input.len() && count < CHUNKED_PIECE_BYTES {
+        let byte = input[count]
+        let blank_line = before == 10u8 && newest == 13u8 && byte == 10u8
+        before = newest
+        newest = byte
+        count += 1u64
+        if blank_line { break }
+    }
+    framer.phase = .Chunked { previous: before, last: newest }
+    count
+}
+
+priv fn starts_with_name(line: [u8], name: str) -> bool {
+    if line.len() < name.len() { return false }
+    for index in 0u64..name.len() {
+        let byte = line[index]
+        let lowered = if byte >= 'A' && byte <= 'Z' { byte + 32u8 } else { byte }
+        if lowered != name.byte(index) { return false }
+    }
+    true
+}
+
+priv fn digits_after(line: [u8], from: u64) -> u64 {
+    let total: u64 = 0
+    for index in from..line.len() {
+        let byte = line[index]
+        if std.text.is_ascii_digit(byte) && total < protocol.MAX_HTTP_BODY_BYTES * 10u64 {
+            total = total * 10u64 + (byte - '0').to_u64()
+        }
+    }
+    total
+}

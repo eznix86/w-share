@@ -1,0 +1,83 @@
+namespace engine
+
+priv fn delivered(visitor: Visitor) -> u64 {
+    let count: u64 = 0
+    for end in visitor.ends {
+        if end <= visitor.sent { count += 1u64 }
+    }
+    count
+}
+
+priv fn bodies(received: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let parts = received.split("HTTP/1.1 ")
+    for index in 1u64..parts.len() {
+        let part = parts[index].clone()
+        if part.starts_with("101 ") { continue }
+        let start = std.text.find(part, "\r\n\r\n") ?? part.len()
+        found.push(part[std.num.min<u64>(start + 4u64, part.len())..part.len()].clone())
+    }
+    found
+}
+
+priv fn is_own_answer(body: str, marker: str) -> bool {
+    body == marker || body == "Tunnel disconnected" || body == "Upstream timeout" || body.contains("This page isn't being shared anymore")
+}
+
+priv fn wrong_answers(world: World) -> u64 {
+    let wrong: u64 = 0
+    for visitor in world.visitors {
+        if visitor.socket {
+            for message in visitor.messages {
+                if !message.starts_with("/m-${visitor.serial}-") { wrong += 1u64 }
+            }
+            continue
+        }
+        let answers = bodies(visitor.received)
+        if answers.len() > delivered(visitor) { wrong += 1u64 }
+        if !visitor.closed && answers.len() != delivered(visitor) { wrong += 1u64 }
+        for index in 0u64..answers.len() {
+            if !is_own_answer(answers[index], "/m-${visitor.serial}-${index}-end") { wrong += 1u64 }
+        }
+    }
+    wrong
+}
+
+priv fn own_answers(world: World) -> u64 {
+    let count: u64 = 0
+    for visitor in world.visitors {
+        count += visitor.messages.len()
+        for body in bodies(visitor.received) {
+            if body.starts_with("/m-") { count += 1u64 }
+        }
+    }
+    count
+}
+
+priv fn everyone_leaves(mut world: World) {
+    for at in 0u64..world.visitors.len() {
+        visitor_leaves(mut world, at)
+    }
+    for at in 0u64..world.hosts.len() {
+        host_leaves(mut world, at)
+    }
+}
+
+priv fn routed_names(world: World) -> u64 {
+    let routed: u64 = 0
+    for host in world.hosts {
+        if world.driver.engine.lifecycle.route(host.name).is_some() { routed += 1u64 }
+    }
+    routed
+}
+
+priv fn play(mut t: std.Tape) -> World {
+    let world = new_world()
+    add_visitor(mut world, false)
+    add_visitor(mut world, true)
+    for _index in 0u64..STEPS {
+        step(mut world, mut t)
+    }
+    drain(mut world)
+    world
+}

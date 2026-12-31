@@ -1,0 +1,136 @@
+namespace engine
+
+priv struct Handshake {
+    accept: str,
+    subdomain: str,
+    host: str,
+}
+
+priv fn handshake_of(headers: Vec<protocol.Header>) -> Option<str> {
+    if (header_of(headers, "sec-websocket-version") ?? "") != "13" { return .None }
+    let .Some(key) = header_of(headers, "sec-websocket-key") else { return .None }
+    try { .Some(websocket.accept_key(key)?) } catch {
+        websocket.InvalidKey { .. } => .None
+    }
+}
+
+priv fn switching_protocols(accept: str, headers: Vec<protocol.Header>) -> Option<Vec<u8>> {
+    let offered: Vec<http1.Header> = []
+    if header_of(headers, "sec-websocket-protocol") is .Some(list) {
+        let first = list.split(",")[0u64].trim()
+        if protocol.is_token(first) { offered.push(http1.Header { name: "Sec-WebSocket-Protocol", value: first.clone() }) }
+    }
+    try { .Some(http1.encode_upgrade(accept, offered)?) } catch {
+        http1.EncodeError.BadStatus { .. }
+        | http1.EncodeError.BadHeaderName { .. }
+        | http1.EncodeError.BadHeaderValue { .. }
+        | http1.EncodeError.BadAcceptKey => .None
+    }
+}
+
+priv fn serve_tunnel_upgrade(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, move upgrade: Option<Vec<u8>>) {
+    let client_ip = visit.client_ip
+    if !engine.upgrades.allow(client_ip, turn.now_ns) {
+        log_upgrade_rate_limited(mut turn, client_ip)
+        let _ = respond(mut engine, mut turn, serial, visit.framing, plain(429u16, "Too many WebSocket upgrade attempts"))
+        return
+    }
+    let origin = header_of(visit.headers, "origin")
+    if !access.origin_allowed(origin, engine.settings.domain) {
+        log_origin_rejected(mut turn, client_ip, origin ?? "")
+        let _ = respond(mut engine, mut turn, serial, visit.framing, plain(403u16, "WebSocket origin not allowed"))
+        return
+    }
+    let switching: Option<Vec<u8>> = .None
+    if upgrade is .Some { .. } && handshake_of(visit.headers) is .Some(accept) {
+        switching = switching_protocols(accept, visit.headers)
+    }
+    let .Some(answer) = move switching else {
+        log_upgrade_failed(mut turn, client_ip)
+        let _ = respond(mut engine, mut turn, serial, visit.framing, plain(400u16, "WebSocket upgrade failed"))
+        return
+    }
+    send(mut turn, serial, move answer)
+    log_upgrade_accepted(mut turn, client_ip)
+    let tunnel = TunnelPeer { client_ip: client_ip.clone(), subdomain: .None }
+    let rest = upgrade ?? []
+    become_socket(mut engine, mut turn, serial, .Tunnel { link: new_link(turn.now_ns), tunnel }, rest.view_of())
+}
+
+priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, tunnel: lifecycle.TunnelId, handshake: Handshake, rest: [u8]) {
+    let .Some(answer) = switching_protocols(handshake.accept, visit.headers) else {
+        reject(mut engine, mut turn, serial, 400u16)
+        return
+    }
+    send(mut turn, serial, move answer)
+    let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in visit.request.headers]
+    let headers = routing.socket_headers_for_tunnel(raw)
+    routing.append_forwarded_headers(mut headers, handshake.host)
+    let held = take_held(mut engine, serial, .Browser { link: new_link(turn.now_ns) })
+    let actions = engine.lifecycle.apply(.BrowserSocketOpened { browser: lifecycle.BrowserId { serial }, tunnel, path: visit.request.target.clone(), headers: move headers })
+    if opened_id(actions) is .Some(id) { log_proxy_upgraded(mut turn, visit, handshake.subdomain, id) }
+    perform_all(mut engine, mut turn, move actions)
+    accept_bytes(mut engine, mut turn, serial, rest)
+    accept_bytes(mut engine, mut turn, serial, held.view_of())
+}
+
+priv fn opened_id(actions: Vec<lifecycle.Action>) -> Option<str> {
+    for action in actions {
+        if action is .SendToTunnel { message, .. } && message is .ProxyOpen { id, .. } { return .Some(id.clone()) }
+    }
+    .None
+}
+
+priv fn take_held(mut engine: Engine, serial: u64, move next: State) -> Vec<u8> {
+    let .Some(connection) = engine.connections.remove(serial) else { return [] }
+    let Connection { state, due } = move connection
+    let held: Vec<u8> = []
+    if state is .Http { http } { held = unread(http) }
+    keep(mut engine, serial, Connection { state: move next, due })
+    held
+}
+
+priv fn become_socket(mut engine: Engine, mut turn: Turn, serial: u64, move next: State, rest: [u8]) {
+    let held = take_held(mut engine, serial, move next)
+    accept_bytes(mut engine, mut turn, serial, rest)
+    accept_bytes(mut engine, mut turn, serial, held.view_of())
+}
+
+priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8]) {
+    if bytes.len() == 0u64 { return }
+    let .Some(connection) = engine.connections.remove(serial) else { return }
+    let Connection { state, due } = move connection
+    let events: Vec<websocket.Event> = []
+    let reading = false
+    let fed: State = match move state {
+        .Http { http } => {
+            http.progress_ns = turn.now_ns
+            hold(mut http, bytes)
+            reading = true
+            .Http { http }
+        }
+        .Tunnel { link, tunnel } => {
+            events = heard(mut link, turn.now_ns, bytes)
+            .Tunnel { link, tunnel }
+        }
+        .Browser { link } => {
+            events = heard(mut link, turn.now_ns, bytes)
+            .Browser { link }
+        }
+        .Closing { frames, until_ns } => {
+            events = frames.receive(bytes)
+            .Closing { frames, until_ns }
+        }
+    }
+    keep(mut engine, serial, Connection { state: move fed, due })
+    if reading { advance(mut engine, mut turn, serial) }
+    for event in move events {
+        on_frame(mut engine, mut turn, serial, move event)
+    }
+}
+
+priv fn heard(mut link: Link, now_ns: u64, bytes: [u8]) -> Vec<websocket.Event> {
+    link.heard_ns = now_ns
+    link.pinged = false
+    link.frames.receive(bytes)
+}
