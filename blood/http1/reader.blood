@@ -1,0 +1,169 @@
+namespace http1
+
+priv enum Reading {
+    Head { line: u64, seen: u64, spent: u64 },
+    Body { response: Received, decoding: Decoding, persistence: Persistence },
+    Finished { persistence: Persistence },
+    Ended,
+}
+
+priv enum ReadStep {
+    Wait { state: Reading },
+    Advance { state: Reading },
+    Emit { state: Reading, event: ResponseEvent },
+}
+
+pub struct ResponseReader {
+    priv limits: Limits,
+    priv asked: Asked,
+    priv state: Reading,
+    priv inbox: Inbox,
+    priv closed: bool,
+}
+
+pub fn ResponseReader.new(method: str, limits: Limits) -> ResponseReader {
+    let asked: Asked = if method == "HEAD" { .Head } else { .Other }
+    start_reading(asked, limits)
+}
+
+pub fn ResponseReader.upgrading(limits: Limits) -> ResponseReader {
+    start_reading(.Upgrade, limits)
+}
+
+priv fn start_reading(asked: Asked, limits: Limits) -> ResponseReader {
+    ResponseReader {
+        limits,
+        asked,
+        state: .Head { line: 0, seen: 0, spent: 0 },
+        inbox: new_inbox(),
+        closed: false,
+    }
+}
+
+pub fn ResponseReader.push(mut r: ResponseReader, bytes: [u8]) {
+    if r.closed { return }
+    match r.state {
+        .Head | .Body => fill(mut r.inbox, bytes),
+        .Finished => if bytes.len > 0 { r.state = .Finished { persistence: .Close } },
+        .Ended => {},
+    }
+}
+
+pub fn ResponseReader.ended(mut r: ResponseReader) {
+    r.closed = true
+}
+
+pub fn ResponseReader.reusable(r: ResponseReader) -> bool {
+    !r.closed && r.state is .Finished { persistence: .KeepAlive }
+}
+
+pub fn ResponseReader.next(mut r: ResponseReader) -> Option<ResponseEvent> {
+    while r.state is .Head || r.state is .Body {
+        let state = std.mem.replace(mut r.state, .Ended)
+        let step: ReadStep = try { r.step(move state)? } catch {
+            error => ReadStep.Emit { state: .Ended, event: .Failed { error } },
+        }
+        match move step {
+            .Wait { state } => {
+                if !r.closed {
+                    r.state = state
+                    return .None
+                }
+                return .Some(r.finish_closed(move state))
+            },
+            .Advance { state } => r.state = state,
+            .Emit { state, event } => {
+                r.state = state
+                forget(mut r.inbox)
+                return .Some(event)
+            },
+        }
+    }
+    .None
+}
+
+priv fn ResponseReader.step(mut r: ResponseReader, move state: Reading) -> ReadStep fails { ResponseError } {
+    match move state {
+        .Head { line, seen, spent } => r.read_head(line, seen, spent)?,
+        .Body { response, decoding, persistence } => r.read_body(move response, decoding, persistence)?,
+        .Finished { persistence } => .Wait { state: .Finished { persistence } },
+        .Ended => .Wait { state: .Ended },
+    }
+}
+
+priv fn ResponseReader.read_head(mut r: ResponseReader, line: u64, seen: u64, spent: u64) -> ReadStep fails { ResponseError } {
+    let max = r.limits.max_head
+    let scanned = try { scan_head(r.inbox, line, seen, max - spent)? } catch {
+        Refusal { status } => fail if status == 431 { ResponseError.HeadTooLarge { max } } else { ResponseError.BadHeader },
+    }
+    match scanned {
+        .Wait { line: start, seen: at } => .Wait { state: .Head { line: start, seen: at, spent } },
+        .More { line: start } => .Advance { state: .Head { line: start, seen: start, spent } },
+        .Ready { length, end } => {
+            let response = parse_received_head(r.inbox.buffer.view_range(r.inbox.at, r.inbox.at + length))?
+            skip(mut r.inbox, end)
+            if response.status < 200 && response.status != 101 {
+                .Advance { state: .Head { line: 0, seen: 0, spent: spent + end } }
+            } else {
+                r.begin_body(move response)?
+            }
+        },
+    }
+}
+
+priv fn ResponseReader.begin_body(mut r: ResponseReader, move response: Received) -> ReadStep fails { ResponseError } {
+    let delimited = delimit(r.asked, mut response, r.limits.max_body)?
+    if response.status == 101 {
+        if !(r.asked is .Upgrade) { fail ResponseError.UnexpectedUpgrade }
+        let rest = r.inbox.buffer.view_range(r.inbox.at, r.inbox.buffer.len()).to_vec()
+        return .Emit { state: .Ended, event: .Upgrade { response, rest } }
+    }
+    let persistence = delimited.persistence
+    match delimited.decoding {
+        .Some(decoding) => .Advance { state: .Body { response, decoding, persistence } },
+        .None => r.complete_response(move response, persistence),
+    }
+}
+
+priv fn ResponseReader.read_body(mut r: ResponseReader, move response: Received, decoding: Decoding, persistence: Persistence) -> ReadStep fails { ResponseError } {
+    let progress = try { decode_body(mut r.inbox, decoding, mut response.body, r.limits)? } catch {
+        error => fail response_error(error, r.limits),
+    }
+    match progress {
+        .Wait { decoding: after } => .Wait { state: .Body { response, decoding: after, persistence } },
+        .Advance { decoding: after } => .Advance { state: .Body { response, decoding: after, persistence } },
+        .Done => r.complete_response(move response, persistence),
+    }
+}
+
+priv fn ResponseReader.complete_response(r: ResponseReader, move response: Received, persistence: Persistence) -> ReadStep {
+    let kept: Persistence = if unread(r.inbox) > 0 { .Close } else { persistence }
+    .Emit { state: .Finished { persistence: kept }, event: .Complete { response } }
+}
+
+priv fn ResponseReader.finish_closed(mut r: ResponseReader, move state: Reading) -> ResponseEvent {
+    let untouched = unread(r.inbox) == 0
+    r.state = .Ended
+    forget(mut r.inbox)
+    match move state {
+        .Head { spent, .. } => if untouched && spent == 0 {
+            .Failed { error: .NoResponse }
+        } else {
+            .Failed { error: .Cut { part: .Head } }
+        },
+        .Body { response, decoding, persistence: _ } => match try close_body(decoding) {
+            .Ok(_) => .Complete { response },
+            .Err(error) => .Failed { error: response_error(error, r.limits) },
+        },
+        .Finished | .Ended => .Failed { error: .NoResponse },
+    }
+}
+
+priv fn response_error(error: BodyError, limits: Limits) -> ResponseError {
+    match error {
+        .TooLarge => .BodyTooLarge { max: limits.max_body },
+        .TrailerTooLarge => .HeadTooLarge { max: limits.max_head },
+        .BadChunk => .BadChunk,
+        .Cut => .Cut { part: .Body },
+    }
+}

@@ -1,0 +1,36 @@
+namespace http1
+
+priv struct Inbox {
+    buffer: Vec<u8>,
+    at: u64,
+}
+
+priv fn new_inbox() -> Inbox { Inbox { buffer: [], at: 0 } }
+
+priv fn unread(inbox: Inbox) -> u64 ensures { r => r <= inbox.buffer.len() } {
+    inbox.buffer.len() - inbox.at
+}
+
+priv fn fill(mut inbox: Inbox, bytes: [u8]) {
+    inbox.buffer.consume(inbox.at)
+    inbox.at = 0
+    append(mut inbox.buffer, bytes)
+}
+
+priv fn skip(mut inbox: Inbox, count: u64) requires count <= unread(inbox) {
+    inbox.at += count
+}
+
+priv fn forget(mut inbox: Inbox) {
+    inbox.buffer = []
+    inbox.at = 0
+}
+
+priv fn take_into(mut inbox: Inbox, mut out: Vec<u8>, count: u64) requires count <= unread(inbox) {
+    append(mut out, inbox.buffer.view_range(inbox.at, inbox.at + count))
+    inbox.at += count
+}
+
+priv fn append(mut out: Vec<u8>, bytes: [u8]) {
+    let _ = out.write_spare_u8(bytes.len) { mut w: std.bytes.SpareWriter => w.push_bytes(bytes) }
+}

@@ -1,0 +1,94 @@
+namespace http1
+
+@derive(Copy)
+priv enum Asked { Head, Other, Upgrade }
+
+@derive(Copy)
+priv struct Delimited {
+    decoding: Option<Decoding>,
+    persistence: Persistence,
+}
+
+priv fn parse_received_head(head: [u8]) -> Received fails { ResponseError } {
+    let line_end = line_length(head, 0)
+    let response = parse_status_line(head[0..line_end])?
+    let at = line_end + 2
+    while at < head.len {
+        let end = at + line_length(head, at)
+        let .Some(header) = parse_header(head[at..end]) else { fail ResponseError.BadHeader }
+        response.headers.push(move header)
+        at = end + 2
+    }
+    response
+}
+
+priv fn parse_status_line(line: [u8]) -> Received fails { ResponseError }
+    ensures { r => r.status >= 100 && r.status <= 599 }
+{
+    if line.len < 12 || line[8] != ' ' { fail ResponseError.BadStatusLine }
+    let protocol = try { text(line[0..8])? } catch {
+        Refusal { .. } => fail ResponseError.BadStatusLine,
+    }
+    let version: Version = if protocol == "HTTP/1.1" {
+        .Http11
+    } else if protocol == "HTTP/1.0" {
+        .Http10
+    } else {
+        fail ResponseError.BadStatusLine
+    }
+    let status: u16 = 0
+    for i in 9..12u64 {
+        if !std.text.is_ascii_digit(line[i]) { fail ResponseError.BadStatusLine }
+        status = status * 10 + (line[i] - '0').to_u16()
+    }
+    if status < 100 || status > 599 { fail ResponseError.BadStatusLine }
+    if line.len > 12 && (line[12] != ' ' || !is_field_text(line[12..line.len])) { fail ResponseError.BadStatusLine }
+    Received { status, version, headers: [], body: [], content_length: .None }
+}
+
+priv fn delimit(asked: Asked, mut response: Received, max_body: u64) -> Delimited fails { ResponseError } {
+    let connection = new_connection()
+    let codings: Vec<str> = []
+    let transfer_encoded = false
+    for header in response.headers {
+        if std.text.eq_ignore_ascii_case(header.name, "content-length") {
+            response.content_length = .Some(declared_length(response.content_length, header.value, max_body)?)
+        } else if std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") {
+            transfer_encoded = true
+            for item in move list_items(header.value) {
+                codings.push(move item)
+            }
+        } else if std.text.eq_ignore_ascii_case(header.name, "connection") {
+            note_connection(mut connection, header.value)
+        }
+    }
+    if transfer_encoded && (response.version is .Http10 || response.content_length is .Some { .. }) {
+        fail ResponseError.BadFraming
+    }
+    let persistence: Persistence = if persists(connection, response.version) { .KeepAlive } else { .Close }
+    let status = response.status
+    if asked is .Head || status < 200 || status == 204 || status == 304 {
+        return Delimited { decoding: .None, persistence }
+    }
+    if transfer_encoded {
+        try { check_codings(codings)? } catch {
+            Refusal { status } => fail if status == 501 { ResponseError.UnsupportedCoding } else { ResponseError.BadFraming },
+        }
+        response.headers.retain { header => !std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") }
+        return Delimited { decoding: .Some(.ChunkSize { seen: 0 }), persistence }
+    }
+    match response.content_length {
+        .Some(length) => {
+            if length > max_body { fail ResponseError.BodyTooLarge { max: max_body } }
+            let decoding: Option<Decoding> = if length == 0 { .None } else { .Some(.Sized { left: length }) }
+            Delimited { decoding, persistence }
+        },
+        .None => Delimited { decoding: .Some(.UntilClose), persistence: .Close },
+    }
+}
+
+priv fn declared_length(seen: Option<u64>, value: str, max_body: u64) -> u64 fails { ResponseError } {
+    try { agreed_length(seen, value)? } catch {
+        Refusal { status } => fail if status == 413 { ResponseError.BodyTooLarge { max: max_body } } else { ResponseError.BadFraming },
+    }
+}
