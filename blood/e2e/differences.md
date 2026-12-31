@@ -47,6 +47,11 @@ The suite above judges the server only. These points are covered by `blood test`
 | `--help` check of a program | No time limit | 10 seconds |
 | Environment of the program under the `--help` check | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
 | Old `w` that is a link to `w-share` | Left as a broken link | Removed |
+| `w` or `w-share` that is not a native program (ELF, 64 bit or universal Mach-O), such as a script with or without `#!` | Started for the `--help` check, removed when the help matches | Never started, never removed |
+| `.zshrc` under `sudo` (`SUDO_USER` set) | Edited | Left, with a warning |
+| `.zshrc` with more than one hard link | Edited | Left, with a warning |
+| zsh block with other lines than `install.sh` writes | Cut | Left, with a warning |
+| `.zshrc` changed by another program during the edit | Overwritten | Left, with a warning |
 | zsh block markers | Found anywhere in a line, first start to last end | Whole lines, one block at a time |
 | zsh block with no end marker | Left, no message | Left, with a warning |
 | `.zshrc` that cannot be read or is not UTF-8 | No message, other bytes may be rewritten | Left, with a warning |

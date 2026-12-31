@@ -18,12 +18,12 @@ priv struct OnDisk {
     token: Option<str>,
 }
 
-pub fn save(settings: Settings) needs { std.sys.Env, std.sys.Fs, replace_file.FileRights } fails { SaveError } {
+pub fn save(settings: Settings) needs { std.sys.Env, std.sys.Fs, FolderRights } fails { SaveError } {
     let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { fail .NoHome }
     let text = file_text(settings)?
     try {
         make_private_folder(home.settings_folder())?
-        replace_file.with_rights(home.settings_file(), std.bytes.of_str(text).view_of(), OWNER_FILE)?
+        replace_privately(final_target(home.settings_file())?, std.bytes.of_str(text).view_of())?
     } catch {
         std.sys.IoError { path, kind } => fail SaveError.NotWritten { path: path.clone(), kind },
     }
@@ -39,10 +39,29 @@ priv fn file_text(settings: Settings) -> str fails { SaveError } {
     "${std.json.encode_pretty(document)}\n"
 }
 
-priv fn make_private_folder(folder: str) needs { std.sys.Fs, replace_file.FileRights } fails { std.sys.IoError } {
+priv fn make_private_folder(folder: str) needs { std.sys.Fs, FolderRights } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
         std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?
     }
-    replace_file.FileRights.set(folder, OWNER_FOLDER)?
+    FolderRights.set(folder, OWNER_FOLDER)?
+}
+
+priv fn final_target(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return file.clone() }
+    if std.sys.Fs.lstat(file)?.kind != .Symlink { return file.clone() }
+    std.sys.Fs.resolve(file)?
+}
+
+priv fn replace_privately(target: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = std.sys.AtomicFile.create(target, OWNER_FILE)?
+    try {
+        std.sys.AtomicFile.write_all(staged, bytes)?
+    } catch {
+        error => {
+            std.sys.AtomicFile.abort(move staged)
+            fail error
+        },
+    }
+    std.sys.AtomicFile.commit_durable(move staged, .Stable)?
 }

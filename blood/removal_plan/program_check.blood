@@ -1,7 +1,19 @@
 namespace removal_plan
 
+priv const ELF: u32 = 0x7f454c46u32
+priv const MACH_O_64: u32 = 0xfeedfacfu32
+priv const MACH_O_64_SWAPPED: u32 = 0xcffaedfeu32
+priv const UNIVERSAL: u32 = 0xcafebabeu32
+priv const UNIVERSAL_64: u32 = 0xcafebabfu32
+
 pub fn is_w_share_help(help: str) -> bool {
     help.contains("Lightweight HTTP tunnel for local sites")
         || help.contains("Show the installed w-share version")
         || help.contains("Show the installed w version")
+}
+
+pub fn is_native_header(head: [u8]) -> bool {
+    if head.len < 4u64 { return false }
+    let magic = (head[0u64].to_u32() << 24u32) | (head[1u64].to_u32() << 16u32) | (head[2u64].to_u32() << 8u32) | head[3u64].to_u32()
+    magic == ELF || magic == MACH_O_64 || magic == MACH_O_64_SWAPPED || magic == UNIVERSAL || magic == UNIVERSAL_64
 }

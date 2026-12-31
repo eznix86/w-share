@@ -1,10 +1,10 @@
-namespace replace_file
+namespace saved_settings
 
-pub service FileRights {
+pub service FolderRights {
     fn set(path: str, mode: u32) fails { std.sys.IoError };
 }
 
-pub layer FileRights.Live: FileRights needs { std.sys.Fs, std.os.Libc } {
+pub layer FolderRights.Live: FolderRights needs { std.sys.Fs, std.os.Libc } {
     fn set(path: str, mode: u32) fails { std.sys.IoError } {
         let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -17,6 +17,6 @@ pub layer FileRights.Live: FileRights needs { std.sys.Fs, std.os.Libc } {
     }
 }
 
-pub layer FileRights.Ignored: FileRights {
+pub layer FolderRights.Ignored: FolderRights {
     fn set(path: str, mode: u32) fails { std.sys.IoError } {}
 }

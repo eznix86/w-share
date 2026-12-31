@@ -7,6 +7,10 @@ pub enum Note {
     NotRemoved { path: str, kind: std.sys.IoKind },
     ZshrcNotEdited { path: str, kind: std.sys.IoKind },
     ZshBlockUnterminated { path: str },
+    ZshBlockAltered { path: str },
+    ZshrcUnderSudo { path: str },
+    ZshrcHardLinked { path: str },
+    ZshrcChanged { path: str },
     Finished,
 }
 
@@ -19,6 +23,10 @@ pub fn Note.is_warning(note: Note) -> bool {
         .NotRemoved { .. } => true,
         .ZshrcNotEdited { .. } => true,
         .ZshBlockUnterminated { .. } => true,
+        .ZshBlockAltered { .. } => true,
+        .ZshrcUnderSudo { .. } => true,
+        .ZshrcHardLinked { .. } => true,
+        .ZshrcChanged { .. } => true,
     }
 }
 
@@ -30,6 +38,10 @@ pub fn Note.text(note: Note) -> str {
         .NotRemoved { path, kind } => "Could not remove $path: $kind",
         .ZshrcNotEdited { path, kind } => "Could not edit $path: $kind",
         .ZshBlockUnterminated { path } => "$path has a w-share block with no end marker; leaving it as it is",
+        .ZshBlockAltered { path } => "$path has a w-share block with lines that install.sh did not write; leaving it as it is",
+        .ZshrcUnderSudo { path } => "$path is not edited under sudo; remove the lines from '# w-share completions' to '# end w-share completions' yourself",
+        .ZshrcHardLinked { path } => "$path has more than one hard link; leaving it as it is",
+        .ZshrcChanged { path } => "$path changed while it was being edited; leaving it as it is",
         .Finished => "w-share uninstalled",
     }
 }

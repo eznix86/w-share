@@ -1,10 +1,10 @@
 namespace uninstall
 
-priv fn carry_out(step: removal_plan.Step) -> Option<removal_plan.Note> needs { std.sys.Fs, replace_file.FileRights } {
+priv fn carry_out(step: removal_plan.Step, under_sudo: bool) -> Option<removal_plan.Note> needs { std.sys.Fs } {
     match step {
         .Tell { note } => .Some(note.clone()),
         .Remove { item, path } => remove(item, path),
-        .EditZshrc { path } => edit_zshrc(path),
+        .EditZshrc { path } => edit_zshrc(path, under_sudo),
     }
 }
 
@@ -24,19 +24,27 @@ priv fn remove(item: removal_plan.Item, path: str) -> Option<removal_plan.Note> 
     }
 }
 
-priv fn edit_zshrc(path: str) -> Option<removal_plan.Note> needs { std.sys.Fs, replace_file.FileRights } {
+priv fn edit_zshrc(path: str, under_sudo: bool) -> Option<removal_plan.Note> needs { std.sys.Fs } {
     try {
         if !std.sys.Fs.exists(path)? { return .None }
-        match zsh_setup.without_block(std.sys.Fs.read_text(path)?) {
+        let text = std.sys.Fs.read_text(path)?
+        match zsh_setup.without_block(text) {
             .Unchanged => .None,
             .Unterminated => .Some(.ZshBlockUnterminated { path: path.clone() }),
-            .Changed { text } => {
-                replace_file.keeping_rights(path, std.bytes.of_str(text).view_of())?
-                .Some(.Removed { item: .ZshSetup, path: path.clone() })
-            },
+            .Altered => .Some(.ZshBlockAltered { path: path.clone() }),
+            .Changed { text: after } => .Some(replace_zshrc(path, text, after, under_sudo)?),
         }
     } catch {
         std.sys.IoError { kind, .. } => if kind == .NotFound { .None } else { .Some(.ZshrcNotEdited { path: path.clone(), kind }) },
         std.Malformed { .. } => .Some(.ZshrcNotEdited { path: path.clone(), kind: .Invalid }),
     }
+}
+
+priv fn replace_zshrc(path: str, before: str, after: str, under_sudo: bool) -> removal_plan.Note needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if under_sudo { return .ZshrcUnderSudo { path: path.clone() } }
+    let target = std.sys.Fs.resolve(path)?
+    if std.sys.Fs.stat(target)?.nlink > 1u64 { return .ZshrcHardLinked { path: path.clone() } }
+    if std.sys.Fs.read_text(path)? != before { return .ZshrcChanged { path: path.clone() } }
+    std.sys.Fs.write(target, std.bytes.of_str(after))?
+    .Removed { item: .ZshSetup, path: path.clone() }
 }

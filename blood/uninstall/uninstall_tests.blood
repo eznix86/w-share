@@ -1,6 +1,7 @@
 namespace uninstall
 
-priv const OURS: str = "Usage: w-share [options] [command]\n\nLightweight HTTP tunnel for local sites\n"
+priv const BLOCK: str = "# w-share completions\nfpath=($$HOME/.zsh/completions $$fpath)\nautoload -Uz compinit\ncompinit\n# end w-share completions\n"
+priv const OURS: str = "\x7fELF\nUsage: w-share [options] [command]\n\nLightweight HTTP tunnel for local sites\n"
 priv const FOREIGN: str = "usage: w [-hi] [-M core] [-N system] [user ...]\n"
 
 priv layer Programs: std.sys.Process needs { std.sys.Fs } {
@@ -20,11 +21,14 @@ priv layer Programs: std.sys.Process needs { std.sys.Fs } {
     fn exit(code: u8) {}
 }
 
-priv layer Machine = {
+priv layer Disk = {
     std.sys.MemFs,
     std.sys.Env.Test,
+}
+
+priv layer Machine = {
+    Disk,
     Programs,
-    replace_file.FileRights.Ignored,
 }
 
 priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -39,14 +43,14 @@ priv fn install() needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.
     put("/h/.local/share/bash-completion/completions/w-share", "bash")?
     put("/h/.zsh/completions/_w-share", "zsh")?
     put("/h/.config/fish/completions/w-share.fish", "fish")?
-    put("/h/.zshrc", "export A=1\n\n# w-share completions\ncompinit\n# end w-share completions\n")?
+    put("/h/.zshrc", "export A=1\n\n$BLOCK")?
     put("/h/.config/w-share/config.json", "{}")?
 }
 
-priv fn uninstalled(purge: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, replace_file.FileRights } {
+priv fn uninstalled(purge: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let shown: str = ""
     try {
-        for note in run(purge)? {
+        for note in run(purge, .{})? {
             shown.push("${note.text()}\n")
         }
     } catch {
@@ -200,36 +204,11 @@ test "one thing that cannot be removed is a warning and the rest goes on" {
     }
 }
 
-test "a program that is asked for its help does not get the token" {
-    provide { std.sys.Host } {
-        let scratch = std.r#test.TempDir.with_prefix("w-share-uninstall")?
-        defer scratch.close()?
-        let home: str = scratch.path()
-        std.sys.write_text("$home/w-share", "#!/bin/sh\n/usr/bin/env > \"$$0.seen\"\necho 'usage: something else'\n")?
-        let changed = std.sys.command("chmod")
-        changed.args = ["755", "$home/w-share"]
-        let _ = std.sys.Process.run_status(changed)?
-        provide { std.sys.Env.Test, replace_file.FileRights.Ignored } {
-            std.sys.Env.Test.set("HOME", home)
-            std.sys.Env.Test.set("PATH", home)
-            std.sys.Env.Test.set("W_SHARE_TOKEN", "tok-hunter2")
-            std.sys.Env.Test.set("LANG", "C")
-
-            let _ = uninstalled(false)
-
-            let seen = std.sys.Fs.read_text("$home/w-share.seen")?
-            assert seen.contains("LANG=C\n")
-            assert !seen.contains("W_SHARE_TOKEN")
-            assert !seen.contains("hunter2")
-        }
-    }
-}
-
 test "a zshrc that cannot be written is left complete and warned about" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Test, Programs, replace_file.FileRights.Ignored } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Test, Programs } {
         std.sys.Env.Test.set("HOME", "/h")
         std.sys.Fs.make_dir_all("/h")?
-        let before = "export A=1\n# w-share completions\ncompinit\n# end w-share completions\n"
+        let before: str = "export A=1\n$BLOCK"
         std.sys.write_text("/h/.zshrc", before)?
         std.sim.Env.disk_faults(std.sim.SimFsFaults { eio_at: 0u64, space: 4u64 })
 
@@ -241,16 +220,277 @@ test "a zshrc that cannot be written is left complete and warned about" {
     }
 }
 
+priv layer Told: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let given: str = match cmd.env {
+            .Some(entries) => std.text.join(entries, "\n"),
+            .None => "the whole environment",
+        }
+        try {
+            std.sys.write_text("/seen", given)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail std.sys.io(kind, "/seen"),
+        }
+        std.sys.Output { status: .Code { code: 0u8 }, stdout: "usage: something else", stderr: "" }
+    }
+    ..
+}
+
+priv layer Slow: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.timeout_ns < 1_000_000u64 { fail std.sys.io(.TimedOut, cmd.program) }
+        std.sys.Output { status: .Code { code: 0u8 }, stdout: OURS, stderr: "" }
+    }
+    ..
+}
+
+test "a program that is asked for its help does not get the token" {
+    provide { Disk, std.sys.Process.Test, Told } {
+        install()?
+        std.sys.Env.Test.set("W_SHARE_TOKEN", "tok-hunter2")
+        std.sys.Env.Test.set("LANG", "C")
+
+        let _ = uninstalled(false)
+
+        let seen = std.sys.Fs.read_text("/seen")?
+        assert seen.contains("LANG=C")
+        assert !seen.contains("W_SHARE_TOKEN")
+        assert !seen.contains("hunter2")
+    }
+}
+
+test "a program that does not answer within the limit stays" {
+    provide { Disk, std.sys.Process.Test, Slow } {
+        install()?
+
+        let notes = run(false, .{ help_ns: 1000u64 })?
+
+        assert notes[0u64].text() == "/h/bin/w-share does not look like a w-share binary; leaving it in place"
+        assert present("/h/bin/w-share")?
+    }
+}
+
+test "a script with no first line for the shell is not started and stays" {
+    provide { Machine } {
+        install()?
+        put("/h/bin/w", "exec w-share \"$$@\"\nLightweight HTTP tunnel for local sites\n")?
+
+        let shown = uninstalled(false)
+
+        assert present("/h/bin/w")?
+        assert !shown.contains("legacy")
+    }
+}
+
+test "an empty w and a w of three bytes stay" {
+    let contents: Vec<str> = ["", "\x7fEL"]
+
+    for content in contents {
+        provide { Machine } {
+            install()?
+            put("/h/bin/w", content)?
+
+            let shown = uninstalled(false)
+
+            assert present("/h/bin/w")?
+            assert !shown.contains("legacy")
+        }
+    }
+}
+
+test "a w that is a link to a script stays" {
+    provide { Machine } {
+        install()?
+        let script: str = "#!/bin/sh\n$OURS"
+        put("/h/script", script)?
+        std.sys.Fs.symlink("/h/script", "/h/bin/w")?
+
+        let shown = uninstalled(false)
+
+        assert present("/h/bin/w")?
+        assert !shown.contains("legacy")
+    }
+}
+
+test "a script named w that calls w-share is not started and stays" {
+    provide { Machine } {
+        install()?
+        let script: str = "#!/bin/sh\n$OURS"
+        put("/h/bin/w", script)?
+
+        let shown = uninstalled(false)
+
+        assert present("/h/bin/w")?
+        assert !shown.contains("legacy")
+    }
+}
+
+test "a script named w-share stays" {
+    provide { Machine } {
+        install()?
+        let script: str = "#!/bin/sh\n$OURS"
+        put("/h/bin/w-share", script)?
+
+        let shown = uninstalled(false)
+
+        assert shown.starts_with("/h/bin/w-share does not look like a w-share binary")
+        assert present("/h/bin/w-share")?
+    }
+}
+
+test "an old w that is a link to w-share is removed" {
+    provide { Machine } {
+        install()?
+        std.sys.Fs.symlink("/h/bin/w-share", "/h/bin/w")?
+
+        let shown = uninstalled(false)
+
+        assert shown.contains("Removed legacy binary: /h/bin/w\n")
+        assert !present("/h/bin/w")?
+    }
+}
+
+test "a w-share found through a relative PATH entry is not looked at" {
+    provide { Machine } {
+        install()?
+        put("bin/w-share", OURS)?
+        std.sys.Env.Test.set("PATH", "bin")
+
+        let shown = uninstalled(false)
+
+        assert shown.starts_with("w-share was not found in PATH\n")
+        assert present("bin/w-share")?
+    }
+}
+
+test "under sudo the zshrc is not edited and the rest is removed" {
+    provide { Machine } {
+        install()?
+        std.sys.Env.Test.set("SUDO_USER", "ada")
+        let before = std.sys.Fs.read_text("/h/.zshrc")?
+
+        let shown = uninstalled(true)
+
+        assert shown.contains("remove the lines from '# w-share completions' to '# end w-share completions' yourself")
+        assert std.sys.Fs.read_text("/h/.zshrc")? == before
+        assert !present("/h/bin/w-share")?
+        assert !present("/h/.config/w-share")?
+    }
+}
+
+test "a zsh block with a line of the user's own leaves the file as it is" {
+    provide { Machine } {
+        install()?
+        let edited = "# w-share completions\ncompinit\nalias g=git\n# end w-share completions\n"
+        put("/h/.zshrc", edited)?
+
+        let shown = uninstalled(false)
+
+        assert shown.contains("lines that install.sh did not write")
+        assert std.sys.Fs.read_text("/h/.zshrc")? == edited
+    }
+}
+
+test "a zshrc that is not UTF-8 is left as it is and warned about" {
+    provide { Machine } {
+        install()?
+        let latin: Vec<u8> = [35u8, 32u8, 233u8, 10u8]
+        std.sys.Fs.write("/h/.zshrc", latin)?
+
+        let shown = uninstalled(false)
+
+        assert shown.contains("Could not edit /h/.zshrc: ")
+        assert std.sys.Fs.read("/h/.zshrc")? == latin
+    }
+}
+
+priv layer Meddling: std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let text = std.sys.Fs.read_text(path)?
+        if path == "/h/.zshrc" { std.sys.Fs.write(path, std.bytes.of_str("written by another program\n"))? }
+        text
+    }
+    ..
+}
+
+test "a zshrc that changes while it is edited keeps the new content" {
+    provide { Machine, Meddling } {
+        install()?
+
+        let shown = uninstalled(false)
+
+        assert shown.contains("/h/.zshrc changed while it was being edited")
+        assert std.sys.Fs.read_text("/h/.zshrc")? == "written by another program\n"
+        assert std.sys.Fs.list("/h")?.len() == 5u64
+    }
+}
+
+test "the shell of this system has a native header" {
+    provide { std.sys.Host } {
+        let found = is_native("/bin/sh")
+
+        assert found
+    }
+}
+
+test "a disk that fails during the zshrc edit leaves a whole file and no temporary file" {
+    let before: str = "export A=1\n$BLOCK"
+    let torn: u64 = 0u64
+    let warned: u64 = 0u64
+
+    for at in 1u64..20u64 {
+        let faults: Vec<std.sim.SimFsFaults> = [.{ eio_at: at, space: 0u64 }, .{ eio_at: 0u64, space: 0u64, meta_eio_at: at }]
+        for fault in faults {
+            provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Test, Programs } {
+                std.sys.Env.Test.set("HOME", "/h")
+                std.sys.Fs.make_dir_all("/h")?
+                std.sys.write_text("/h/.zshrc", before)?
+                std.sim.Env.disk_faults(fault)
+
+                let shown = uninstalled(false)
+
+                std.sim.Env.disk_faults(.{ eio_at: 0u64, space: 0u64 })
+                let after = std.sys.Fs.read_text("/h/.zshrc")?
+                if after != before && after != "export A=1\n" { torn += 1u64 }
+                if shown.contains("Could not edit /h/.zshrc: ") { warned += 1u64 }
+                assert std.sys.Fs.list("/h")?.len() == 1u64
+            }
+        }
+    }
+
+    assert torn == 0u64
+    assert warned >= 2u64
+}
+
+test "a zshrc with a second hard link is left as it is" {
+    provide { std.sys.Host } {
+        let scratch = std.r#test.TempDir.with_prefix("w-share-uninstall")?
+        defer scratch.close()?
+        let home: str = scratch.path()
+        std.sys.write_text("$home/.zshrc", BLOCK)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$home/.zshrc"), std.path.OsPath.from_str("$home/twin"))?
+        provide { std.sys.Env.Test, std.sys.Process.Test } {
+            std.sys.Env.Test.set("HOME", home)
+
+            let shown = uninstalled(false)
+
+            assert shown.contains("has more than one hard link")
+            assert std.sys.Fs.read_text("$home/.zshrc")? == BLOCK
+            assert std.sys.Fs.stat("$home/.zshrc")?.nlink == 2u64
+        }
+    }
+}
+
 test "a zshrc keeps its rights" {
     provide { std.sys.Host } {
         let scratch = std.r#test.TempDir.with_prefix("w-share-uninstall")?
         defer scratch.close()?
         let home: str = scratch.path()
-        std.sys.write_text("$home/.zshrc", "# w-share completions\n# end w-share completions\n")?
+        std.sys.write_text("$home/.zshrc", BLOCK)?
         let changed = std.sys.command("chmod")
         changed.args = ["640", "$home/.zshrc"]
         let _ = std.sys.Process.run_status(changed)?
-        provide { std.sys.Env.Test, std.sys.Process.Test, std.os.Libc, replace_file.FileRights.Live } {
+        provide { std.sys.Env.Test, std.sys.Process.Test } {
             std.sys.Env.Test.set("HOME", home)
 
             let shown = uninstalled(false)

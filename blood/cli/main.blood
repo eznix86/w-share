@@ -1,12 +1,10 @@
 namespace w
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
-    provide { std.os.Libc, replace_file.FileRights.Live } {
-        run(std.os.args())
-    }
+    run(std.os.args())
 }
 
-pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers, replace_file.FileRights } {
+pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
     match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE)) {
         .Help { topic } => print(help_text(topic)),
         .Version { format } => print(version_text(format)),

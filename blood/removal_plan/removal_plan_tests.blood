@@ -77,3 +77,37 @@ test "the help of the Unix w command is not the help of w-share" {
 
     assert !ours
 }
+
+test "the headers of ELF, 64 bit Mach-O and universal programs are native" {
+    let heads: Vec<Vec<u8>> = [
+        [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8],
+        [207u8, 250u8, 237u8, 254u8, 12u8, 0u8, 0u8, 1u8],
+        [254u8, 237u8, 250u8, 207u8, 1u8, 0u8, 0u8, 12u8],
+        [202u8, 254u8, 186u8, 190u8, 0u8, 0u8, 0u8, 2u8],
+        [202u8, 254u8, 186u8, 191u8, 0u8, 0u8, 0u8, 2u8],
+    ]
+    let native: u64 = 0u64
+
+    for head in heads {
+        if is_native_header(head.view_of()) { native += 1u64 }
+    }
+
+    assert native == 5u64
+}
+
+test "a script, an empty file, a cut header and a 32 bit Mach-O are not native" {
+    let heads: Vec<Vec<u8>> = [
+        std.bytes.of_str("#!/bin/sh\n"),
+        std.bytes.of_str("exec w-share \"$$@\"\n"),
+        std.bytes.of_str(""),
+        [127u8, 69u8, 76u8],
+        [206u8, 250u8, 237u8, 254u8],
+    ]
+    let native: u64 = 0u64
+
+    for head in heads {
+        if is_native_header(head.view_of()) { native += 1u64 }
+    }
+
+    assert native == 0u64
+}

@@ -3,11 +3,17 @@ namespace uninstall
 @derive(Copy, std.Show)
 pub struct NoHome {}
 
-pub fn run(purge: bool) -> Vec<removal_plan.Note> needs { std.sys.Env, std.sys.Fs, std.sys.Process, replace_file.FileRights } fails { NoHome } {
+@derive(Copy)
+pub struct Limits {
+    pub help_ns: u64 = 10_000_000_000u64,
+}
+
+pub fn run(purge: bool, limits: Limits) -> Vec<removal_plan.Note> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoHome } {
     let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { fail NoHome {} }
+    let under_sudo = std.sys.Env.var("SUDO_USER").is_some()
     let notes: Vec<removal_plan.Note> = []
-    for step in removal_plan.plan(home, find_program(), purge) {
-        if carry_out(step) is .Some(note) { notes.push(note.clone()) }
+    for step in removal_plan.plan(home, find_program(limits), purge) {
+        if carry_out(step, under_sudo) is .Some(note) { notes.push(note.clone()) }
     }
     notes
 }

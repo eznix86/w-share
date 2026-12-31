@@ -1,22 +1,37 @@
 namespace uninstall
 
-priv const HELP_BUDGET_NS: u64 = 10_000_000_000u64
 priv const TOKEN_VARIABLE: str = "W_SHARE_TOKEN"
 
-priv fn find_program() -> removal_plan.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn find_program(limits: Limits) -> removal_plan.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let .Some(path) = std.sys.which("w-share", .BinaryOnly) else { return .Missing }
-    if !answers_as_w_share(path) { return .Foreign { path } }
+    if !is_w_share(path, limits) { return .Foreign { path } }
     let beside = std.path.join(std.path.parent(path) ?? "/", "w")
-    let legacy: Option<str> = if answers_as_w_share(beside) { .Some(beside.clone()) } else { .None }
+    let legacy: Option<str> = if is_w_share(beside, limits) { .Some(beside.clone()) } else { .None }
     .Ours { path, legacy }
 }
 
-priv fn answers_as_w_share(program: str) -> bool needs { std.sys.Env, std.sys.Process } {
+priv fn is_w_share(program: str, limits: Limits) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    is_native(program) && answers_as_w_share(program, limits)
+}
+
+priv fn is_native(program: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(program, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let head = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 0u64, 4u64, mut head)?
+        removal_plan.is_native_header(head.view_of())
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn answers_as_w_share(program: str, limits: Limits) -> bool needs { std.sys.Env, std.sys.Process } {
     let command = std.sys.command(program)
     command.args.push("--help")
     command.stderr = .Null
     command.env = .Some(environment_without_token())
-    command.timeout_ns = HELP_BUDGET_NS
+    command.timeout_ns = limits.help_ns
     try {
         let output = std.sys.Process.run_status(command)?
         output.status == (std.sys.Exit.Code { code: 0u8 }) && removal_plan.is_w_share_help(output.stdout)

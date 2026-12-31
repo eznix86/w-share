@@ -9,10 +9,10 @@ pub fn parse_uninstall(words: [str]) -> Command {
     }
 }
 
-priv fn run_uninstall(purge: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, replace_file.FileRights } {
+priv fn run_uninstall(purge: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
         let code = 0u8
-        for note in uninstall.run(purge)? {
+        for note in uninstall.run(purge, .{})? {
             if note.is_warning() {
                 std.sys.Stdio.eprintln("warning: ${note.text()}")
             } else if print(note.text()) != 0u8 {
