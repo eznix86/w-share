@@ -1,0 +1,162 @@
+namespace http1
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Reply { Full, HeadOnly }
+
+@derive(Copy, Eq, Show)
+pub enum Persistence { KeepAlive, Close }
+
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    BadStatus { status: u16 },
+    BadHeaderName { index: u64 },
+    BadHeaderValue { index: u64 },
+    BadAcceptKey,
+}
+
+@derive(Copy)
+priv enum Payload { Forbidden, NotModified, Allowed }
+
+priv const MAX_CONNECTION_ITEMS: u64 = 16
+
+pub fn encode(response: Response, reply: Reply, persistence: Persistence) -> Vec<u8> fails { EncodeError } {
+    let status = response.status
+    if status < 200 || status > 599 { fail EncodeError.BadStatus { status } }
+    let payload: Payload = if status == 204 {
+        .Forbidden
+    } else if status == 304 {
+        .NotModified
+    } else {
+        .Allowed
+    }
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(status.to_u64())
+    out.push_str(" \r\n")
+    let lengths = push_caller_headers(mut out, response.headers)?
+    if persistence is .Close { out.push_str("Connection: close\r\n") }
+    let declared: Option<u64> = .None
+    if reply is .HeadOnly && payload is .Allowed {
+        for i in lengths {
+            if declared is .Some { .. } || !is_decimal(std.bytes.of_str(response.headers[i].value)) {
+                fail EncodeError.BadHeaderValue { index: i }
+            }
+            declared = .Some(i)
+        }
+    }
+    match (payload, reply) {
+        (.Allowed, .Full) => {
+            out.push_str("Content-Length: ")
+            out.push_u64(response.body.len())
+            out.push_str("\r\n")
+            out.push_str("\r\n")
+            append(mut out, response.body.view_of())
+        },
+        (.Allowed, .HeadOnly) => {
+            if declared is .Some(i) {
+                push_field(mut out, "Content-Length", std.bytes.of_str(response.headers[i].value))
+            }
+            out.push_str("\r\n")
+        },
+        (.Forbidden | .NotModified, _) => out.push_str("\r\n"),
+    }
+    out
+}
+
+pub fn encode_continue() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 100 \r\n\r\n")
+    out
+}
+
+pub fn encode_upgrade(accept_key: str, headers: Vec<Header>) -> Vec<u8> fails { EncodeError } {
+    let .Some(key) = field_bytes(accept_key) else { fail EncodeError.BadAcceptKey }
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+    push_field(mut out, "Sec-WebSocket-Accept", key.view_of())
+    let _ = push_caller_headers(mut out, headers)?
+    out.push_str("\r\n")
+    out
+}
+
+priv fn push_caller_headers(mut out: Vec<u8>, headers: Vec<Header>) -> Vec<u64> fails { EncodeError } {
+    let named = connection_names(headers)?
+    let lengths: Vec<u64> = []
+    for i in 0..headers.len() {
+        let name = headers[i].name
+        if !is_token(std.bytes.of_str(name)) { fail EncodeError.BadHeaderName { index: i } }
+        let .Some(value) = field_bytes(headers[i].value) else { fail EncodeError.BadHeaderValue { index: i } }
+        if std.text.eq_ignore_ascii_case(name, "content-length") {
+            lengths.push(i)
+        } else if !is_hop_by_hop(name, named) {
+            push_field(mut out, name, value.view_of())
+        }
+    }
+    lengths
+}
+
+priv fn field_bytes(value: str) -> Option<Vec<u8>> {
+    let encoded = std.bytes.of_str(value)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < encoded.len() {
+        let lead = encoded[at]
+        if lead < 128u8 {
+            out.push(lead)
+            at += 1
+        } else if (lead == 194u8 || lead == 195u8) && at + 1 < encoded.len() {
+            out.push(((lead & 3u8) << 6) | (encoded[at + 1] & 63u8))
+            at += 2
+        } else {
+            return .None
+        }
+    }
+    if is_field_text(out.view_of()) { .Some(out) } else { .None }
+}
+
+priv fn push_field(mut out: Vec<u8>, name: str, value: [u8]) {
+    out.push_str(name)
+    out.push_str(": ")
+    append(mut out, value)
+    out.push_str("\r\n")
+}
+
+priv fn connection_names(headers: Vec<Header>) -> Vec<str> fails { EncodeError } {
+    let names: Vec<str> = []
+    for i in 0..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, "connection") {
+            for item in move list_items(headers[i].value) {
+                if names.len() == MAX_CONNECTION_ITEMS { fail EncodeError.BadHeaderValue { index: i } }
+                names.push(move item)
+            }
+        }
+    }
+    names
+}
+
+priv fn is_hop_by_hop(name: str, named: Vec<str>) -> bool {
+    let fixed = [
+        "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+        "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+    ]
+    for other in fixed {
+        if std.text.eq_ignore_ascii_case(name, other) { return true }
+    }
+    for other in named {
+        if std.text.eq_ignore_ascii_case(name, other) { return true }
+    }
+    false
+}
+
+priv fn is_decimal(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if !std.text.is_ascii_digit(bytes[i]) { return false }
+    }
+    bytes.len > 0
+}

@@ -1,0 +1,885 @@
+namespace http1
+
+priv fn roomy() -> Limits { Limits { max_head: 1024, max_body: 64 } }
+
+priv fn drain(mut conn: Conn, mut events: Vec<Event>) {
+    while conn.next() is .Some(event) {
+        events.push(event.clone())
+    }
+}
+
+priv fn receive(limits: Limits, wire: str) -> Vec<Event> {
+    let conn = Conn.new(limits)
+    conn.push(std.bytes.of_str(wire))
+    let events: Vec<Event> = []
+    drain(mut conn, mut events)
+    events
+}
+
+priv fn get(target: str, keep_alive: bool) -> Request {
+    Request {
+        method: "GET",
+        target: target.clone(),
+        version: .Http11,
+        headers: [Header { name: "Host", value: "a" }],
+        body: [],
+        keep_alive,
+    }
+}
+
+priv fn completed_body(events: Vec<Event>) -> str {
+    for event in events {
+        if event is .Complete { request } { return request.body.to_str() ?? "not text" }
+    }
+    "no request"
+}
+
+test "a request reports its method, raw target, version, headers in order and body" {
+    let wire = "POST /a/../b%2F?q=1&q=2 HTTP/1.1\r\nHost: a\r\nX-Two:  second value \t\r\nContent-Length: 3\r\n\r\nabc"
+
+    let events = receive(roomy(), wire)
+
+    let expected = Request {
+        method: "POST",
+        target: "/a/../b%2F?q=1&q=2",
+        version: .Http11,
+        headers: [
+            Header { name: "Host", value: "a" },
+            Header { name: "X-Two", value: "second value" },
+            Header { name: "Content-Length", value: "3" },
+        ],
+        body: std.bytes.of_str("abc"),
+        keep_alive: true,
+    }
+    assert events == [Event.Complete { request: expected }]
+}
+
+test "pipelined requests arrive one by one in order" {
+    let wire = "GET /1 HTTP/1.1\r\nHost: a\r\n\r\nGET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Complete { request: get("/1", true) }, Event.Complete { request: get("/2", true) }]
+}
+
+test "a request split after its first byte completes when the rest arrives" {
+    let conn = Conn.new(roomy())
+    conn.push(b"G")
+    let early = conn.next()
+
+    conn.push(b"ET /1 HTTP/1.1\r\nHost: a\r\n\r\n")
+    let late = conn.next()
+
+    assert early == .None
+    assert late == .Some(Event.Complete { request: get("/1", true) })
+}
+
+test "an HTTP/1.1 request with Connection close ends the connection" {
+    let wire = "GET /1 HTTP/1.1\r\nHost: a\r\nConnection: Close\r\n\r\nGET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { request: Request { keep_alive: false, .. } }
+}
+
+test "an HTTP/1.0 request closes by default and needs no Host" {
+    let wire = "GET / HTTP/1.0\r\n\r\nGET / HTTP/1.0\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { request: Request { keep_alive: false, version: .Http10, .. } }
+}
+
+test "an HTTP/1.0 request with Connection keep-alive stays open" {
+    let wire = "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 2
+    assert events[0] is .Complete { request: Request { keep_alive: true, .. } }
+}
+
+test "a chunked body is decoded and its extensions and trailers are dropped" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3;name=v\r\nabc\r\nA\r\n0123456789\r\n0\r\nX-Sum: 1\r\n\r\nGET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert completed_body(events) == "abc0123456789"
+    assert events.len() == 2
+    assert events[1] == Event.Complete { request: get("/2", true) }
+}
+
+test "Expect 100-continue is announced before the body arrives" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-Continue\r\nContent-Length: 2\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Continue]
+}
+
+test "Expect 100-continue is announced once and the body follows" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nhi"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 2
+    assert events[0] == Event.Continue
+    assert completed_body(events) == "hi"
+}
+
+test "Expect 100-continue without a body is not announced" {
+    let wire = "GET /1 HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { .. }
+}
+
+test "Expect 100-continue on an oversized body is refused without a continue" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 65\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 413 }]
+}
+
+test "an upgrade hands back the bytes after its head" {
+    let wire = "GET /ws HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\nraw"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Upgrade { rest, .. } && rest == std.bytes.of_str("raw")
+}
+
+test "an upgrade ends the HTTP side of the connection" {
+    let conn = Conn.new(roomy())
+    conn.push(std.bytes.of_str("GET /ws HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n"))
+    let _ = conn.next()
+
+    conn.push(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    let after = conn.next()
+
+    assert after == .None
+}
+
+test "an Upgrade header without the Connection token is an ordinary request" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { .. }
+}
+
+test "an upgrade that carries a body is an ordinary request" {
+    let wire = "GET /ws HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nContent-Length: 2\r\n\r\nhi"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert completed_body(events) == "hi"
+}
+
+test "a head of exactly max head bytes is accepted" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(Limits { max_head: 27, max_body: 0 }, wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { .. }
+}
+
+test "a head one byte over max head is refused with 431" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(Limits { max_head: 26, max_body: 0 }, wire)
+
+    assert events == [Event.Refused { status: 431 }]
+}
+
+test "an unfinished head past max head is refused with 431" {
+    let wire = "GET /aaaaaaaaaaaaaaaa"
+
+    let events = receive(Limits { max_head: 8, max_body: 0 }, wire)
+
+    assert events == [Event.Refused { status: 431 }]
+}
+
+test "a Content-Length equal to max body is accepted" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nabcd"
+
+    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+
+    assert completed_body(events) == "abcd"
+}
+
+test "a Content-Length over max body is refused with 413 before any body byte" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"
+
+    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+
+    assert events == [Event.Refused { status: 413 }]
+}
+
+test "a Content-Length too large for u64 is refused with 413" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551616\r\n\r\n"
+
+    let events = receive(Limits { max_head: 1024, max_body: 18_446_744_073_709_551_615 }, wire)
+
+    assert events == [Event.Refused { status: 413 }]
+}
+
+test "chunks adding up to max body are accepted" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
+
+    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+
+    assert completed_body(events) == "abcd"
+}
+
+test "a chunk that passes max body is refused with 413 before its data" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n3\r\n"
+
+    let events = receive(Limits { max_head: 1024, max_body: 4 }, wire)
+
+    assert events == [Event.Refused { status: 413 }]
+}
+
+test "a chunk size too large for u64 is refused with 413" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 413 }]
+}
+
+test "a trailer section of exactly max head bytes is accepted" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n"
+
+    let events = receive(Limits { max_head: 82, max_body: 4 }, wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { .. }
+}
+
+test "a trailer section one byte over max head is refused with 431" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\r\n"
+
+    let events = receive(Limits { max_head: 81, max_body: 4 }, wire)
+
+    assert events == [Event.Refused { status: 431 }]
+}
+
+test "a chunk size line of exactly max head bytes is accepted" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1;eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\r\na\r\n0\r\n\r\n"
+
+    let events = receive(Limits { max_head: 82, max_body: 4 }, wire)
+
+    assert completed_body(events) == "a"
+}
+
+test "a chunk size line one byte over max head is refused with 400" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1;eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\r\n"
+
+    let events = receive(Limits { max_head: 81, max_body: 4 }, wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a bare line feed in the head is refused at once" {
+    let wire = "GET / HTTP/1.1\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a bare line feed after a header is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a carriage return without a line feed is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\rX"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a space before the header colon is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost : a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a folded header is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nX: a\r\n b\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a header without a colon is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nBroken\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a control byte in a header value is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nX: ab\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a request line with two spaces is refused" {
+    let wire = "GET  / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a request line with a trailing space is refused" {
+    let wire = "GET / HTTP/1.1 \r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an unknown protocol version is refused" {
+    let wire = "GET / HTTP/2.0\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a method that is not a token is refused" {
+    let wire = "G@T / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a tab in the target is refused" {
+    let wire = "GET /a\tb HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an empty line before the request line is refused" {
+    let wire = "\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "HTTP/1.1 without Host is refused" {
+    let wire = "GET / HTTP/1.1\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "HTTP/1.1 with two Host headers is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "HTTP/1.0 with two Host headers is refused" {
+    let wire = "GET / HTTP/1.0\r\nHost: a\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "Content-Length with Transfer-Encoding is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "Transfer-Encoding before Content-Length is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "two different Content-Lengths are refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Content-Length list is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1, 1\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a signed Content-Length is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: +1\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an empty Content-Length is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length:\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an unknown transfer coding is refused with 501" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 501 }]
+}
+
+test "an unknown coding before chunked is refused with 501" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 501 }]
+}
+
+test "chunked named twice is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an empty transfer coding is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked,\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "Transfer-Encoding in HTTP/1.0 is refused" {
+    let wire = "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a chunk size that is not hex is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nx\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "junk after a chunk size is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1 \r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a bare line feed after a chunk size is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "chunk data longer than its size is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nab"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a chunk closed by a carriage return alone is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\rx"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a malformed trailer is refused" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nbroken\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "identical repeated Content-Lengths are one length" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nhi"
+
+    let events = receive(roomy(), wire)
+
+    assert completed_body(events) == "hi"
+}
+
+test "nothing is read after a refusal" {
+    let conn = Conn.new(roomy())
+    conn.push(b"bad\r\n\r\n")
+    let refusal = conn.next()
+
+    conn.push(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    let after = conn.next()
+
+    assert refusal == .Some(Event.Refused { status: 400 })
+    assert after == .None
+}
+
+test "every token punctuation mark is accepted in a header name" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\n!#$$%&'*+-.^_`|~: v\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events[0] is .Complete { .. }
+}
+
+test "a delete byte in a header value is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nX: a\x7fb\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+priv fn high_bytes() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i in 128..256 {
+        bytes.push(i.to_u8())
+    }
+    bytes
+}
+
+test "header value bytes 0x80 to 0xFF survive a parse and an encode unchanged" {
+    let value = high_bytes()
+    let wire: Vec<u8> = []
+    wire.push_str("GET / HTTP/1.1\r\nHost: a\r\nX: ")
+    wire.append_copy(value)
+    wire.push_str("\r\n\r\n")
+    let expected: Vec<u8> = []
+    expected.push_str("HTTP/1.1 200 \r\nX: ")
+    expected.append_copy(value)
+    expected.push_str("\r\nContent-Length: 0\r\n\r\n")
+
+    let conn = Conn.new(roomy())
+    conn.push(wire.view_of())
+    let .Some(.Complete { request }) = conn.next() else { assert false; return }
+    let headers = [Header { name: "X", value: request.headers[1].value.clone() }]
+    let written = encode(Response { status: 200, headers: headers.to_vec(), body: [] }, .Full, .KeepAlive)?
+
+    assert written == expected
+}
+
+test "an h2c upgrade is an ordinary request and HTTP continues" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: h2c\r\n\r\nGET /2 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 2
+    assert events[0] is .Complete { request: Request { keep_alive: true, .. } }
+}
+
+test "a POST with a websocket upgrade is an ordinary request" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Complete { .. }
+}
+
+test "websocket is found in an Upgrade list in any case" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: h2c, WebSocket\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events.len() == 1
+    assert events[0] is .Upgrade { .. }
+}
+
+test "an upgraded request is not kept alive" {
+    let wire = "GET / HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events[0] is .Upgrade { request: Request { keep_alive: false, .. }, .. }
+}
+
+test "CONNECT is refused with 501" {
+    let wire = "CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 501 }]
+}
+
+test "OPTIONS accepts the asterisk target" {
+    let wire = "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "*"
+}
+
+test "the asterisk target is refused for GET" {
+    let wire = "GET * HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a relative target is refused" {
+    let wire = "GET a/b HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a target with a fragment is refused" {
+    let wire = "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an absolute target with another scheme is refused" {
+    let wire = "GET ftp://a/ HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an absolute http target is reported in origin form" {
+    let wire = "GET HTTP://A.example:80/p?q=1 HTTP/1.1\r\nHost: a.example\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "/p?q=1"
+}
+
+test "an absolute https target matches a Host with the default port" {
+    let wire = "GET https://a/p HTTP/1.1\r\nHost: a:443\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "/p"
+}
+
+test "an absolute target without a path becomes the root" {
+    let wire = "GET http://a HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "/"
+}
+
+test "an absolute target with only a query gets a root path" {
+    let wire = "GET http://a?x=1 HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "/?x=1"
+}
+
+test "an absolute target naming another host is refused" {
+    let wire = "GET http://b/ HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an absolute target naming another port is refused" {
+    let wire = "GET http://a:81/ HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "the https default port does not match plain http" {
+    let wire = "GET http://a:443/ HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an absolute target with user information is refused" {
+    let wire = "GET http://u@a/ HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an absolute target in HTTP/1.0 without a Host is refused" {
+    let wire = "GET http://a/ HTTP/1.0\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an empty Host is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: \r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a space is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a b\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a slash is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a/b\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with user information is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: u@a\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host list is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a, b\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with port zero is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a:0\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a port past 65535 is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a:65536\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with an empty port is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a:\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a broken escape is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: a%2\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a bad IPv6 literal is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: [::g]\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "a Host with a byte above ASCII is refused" {
+    let wire = "GET / HTTP/1.1\r\nHost: é\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    assert events == [Event.Refused { status: 400 }]
+}
+
+test "an IPv6 Host with the highest port is accepted" {
+    let wire = "GET / HTTP/1.1\r\nHost: [::1]:65535\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.target == "/"
+}
+
+test "a chunked request keeps its other headers but not Transfer-Encoding" {
+    let wire = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nX: 1\r\n\r\n0\r\n\r\n"
+
+    let events = receive(roomy(), wire)
+
+    let .Some(.Complete { request }) = events.get_view(0) else { assert false; return }
+    assert request.headers == [Header { name: "Host", value: "a" }, Header { name: "X", value: "1" }]
+}

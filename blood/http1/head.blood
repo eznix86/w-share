@@ -1,0 +1,233 @@
+namespace http1
+
+@derive(Copy)
+priv struct Refusal {
+    status: u16,
+}
+
+@derive(Copy)
+priv enum Framing { Sized { length: u64 }, Chunked }
+
+priv enum Head {
+    Upgrading { request: Request },
+    Ordinary { request: Request, framing: Framing, expects_continue: bool },
+}
+
+priv fn parse_head(head: [u8]) -> Head fails { Refusal } {
+    let line_end = line_length(head, 0)
+    let request = parse_request_line(head[0..line_end])?
+    let at = line_end + 2
+    while at < head.len {
+        let end = at + line_length(head, at)
+        request.headers.push(parse_header(head[at..end])?)
+        at = end + 2
+    }
+    classify(move request)?
+}
+
+priv fn line_length(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len && bytes[at] != 13u8 {
+        at += 1
+    }
+    at - from
+}
+
+priv fn index_of(bytes: [u8], needle: u8) -> Option<u64> {
+    for i in 0..bytes.len {
+        if bytes[i] == needle { return .Some(i) }
+    }
+    .None
+}
+
+priv fn parse_request_line(line: [u8]) -> Request fails { Refusal } {
+    let .Some(method_end) = index_of(line, ' ') else { fail Refusal { status: 400 } }
+    let after_method = line[method_end + 1..line.len]
+    let .Some(target_end) = index_of(after_method, ' ') else { fail Refusal { status: 400 } }
+    let method = line[0..method_end]
+    let target = after_method[0..target_end]
+    if !is_token(method) || !is_target(target) { fail Refusal { status: 400 } }
+    let protocol = text(after_method[target_end + 1..after_method.len])?
+    let version: Version = if protocol == "HTTP/1.1" {
+        .Http11
+    } else if protocol == "HTTP/1.0" {
+        .Http10
+    } else {
+        fail Refusal { status: 400 }
+    }
+    if method.len == 7 && text(method)? == "CONNECT" { fail Refusal { status: 501 } }
+    Request {
+        method: text(method)?,
+        target: text(target)?,
+        version,
+        headers: [],
+        body: [],
+        keep_alive: false,
+    }
+}
+
+priv fn parse_header(line: [u8]) -> Header fails { Refusal } {
+    let .Some(colon) = index_of(line, ':') else { fail Refusal { status: 400 } }
+    let name = line[0..colon]
+    let from = colon + 1
+    let to = line.len
+    while from < to && is_blank(line[from]) {
+        from += 1
+    }
+    while to > from && is_blank(line[to - 1]) {
+        to -= 1
+    }
+    let value = line[from..to]
+    if !is_token(name) || !is_field_text(value) { fail Refusal { status: 400 } }
+    Header { name: text(name)?, value: latin1_text(value)? }
+}
+
+priv fn latin1_text(bytes: [u8]) -> str fails { Refusal } {
+    let out: Vec<u8> = []
+    for i in 0..bytes.len {
+        let _ = out.push_scalar(bytes[i].to_u32())
+    }
+    text(out.view_of())?
+}
+
+priv fn text(bytes: [u8]) -> str fails { Refusal } {
+    try { std.bytes.to_str(bytes)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 400 },
+    }
+}
+
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == 9u8 }
+
+priv fn is_token_byte(byte: u8) -> bool {
+    let folded = byte | 32u8
+    std.text.is_ascii_digit(byte) || (folded >= 'a' && folded <= 'z')
+        || byte == '!' || byte == '#' || byte == '$' || byte == '%' || byte == '&'
+        || byte == '\'' || byte == '*' || byte == '+' || byte == '-' || byte == '.'
+        || byte == '^' || byte == '_' || byte == '`' || byte == '|' || byte == '~'
+}
+
+priv fn is_token(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if !is_token_byte(bytes[i]) { return false }
+    }
+    bytes.len > 0
+}
+
+priv fn is_target(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if bytes[i] <= 32u8 || bytes[i] >= 127u8 { return false }
+    }
+    bytes.len > 0
+}
+
+priv fn is_field_text(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        let byte = bytes[i]
+        if byte == 127u8 || (byte < 32u8 && byte != 9u8) { return false }
+    }
+    true
+}
+
+priv fn list_items(value: str) -> Vec<str> {
+    let items: Vec<str> = []
+    let bytes = std.bytes.of_str(value)
+    let start: u64 = 0
+    for i in 0..=bytes.len() {
+        if i < bytes.len() && bytes[i] != ',' { continue }
+        let from = start
+        let to = i
+        while from < to && is_blank(bytes[from]) {
+            from += 1
+        }
+        while to > from && is_blank(bytes[to - 1]) {
+            to -= 1
+        }
+        items.push(value[from..to].clone())
+        start = i + 1
+    }
+    items
+}
+
+priv fn parse_length(value: str) -> u64 fails { Refusal } {
+    let bytes = std.bytes.of_str(value)
+    if bytes.len() == 0 { fail Refusal { status: 400 } }
+    for i in 0..bytes.len() {
+        if !std.text.is_ascii_digit(bytes[i]) { fail Refusal { status: 400 } }
+    }
+    let length: u64 = 0
+    for i in 0..bytes.len() {
+        let digit = (bytes[i] - '0').to_u64()
+        if length > (std.u64.MAX - digit) / 10 { fail Refusal { status: 413 } }
+        length = length * 10 + digit
+    }
+    length
+}
+
+priv fn classify(move request: Request) -> Head fails { Refusal } {
+    let hosts: u64 = 0
+    let host: Option<Authority> = .None
+    let length: Option<u64> = .None
+    let codings: Vec<str> = []
+    let transfer_encoded = false
+    let close = false
+    let keep = false
+    let upgrade_token = false
+    let websocket = false
+    let expects_continue = false
+    for header in request.headers {
+        if std.text.eq_ignore_ascii_case(header.name, "host") {
+            hosts += 1
+            host = .Some(parse_authority(header.value)?)
+        } else if std.text.eq_ignore_ascii_case(header.name, "content-length") {
+            let next = parse_length(header.value)?
+            if length is .Some(seen) && seen != next { fail Refusal { status: 400 } }
+            length = .Some(next)
+        } else if std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") {
+            transfer_encoded = true
+            for item in move list_items(header.value) {
+                codings.push(move item)
+            }
+        } else if std.text.eq_ignore_ascii_case(header.name, "connection") {
+            for item in list_items(header.value) {
+                if std.text.eq_ignore_ascii_case(item, "close") { close = true }
+                if std.text.eq_ignore_ascii_case(item, "keep-alive") { keep = true }
+                if std.text.eq_ignore_ascii_case(item, "upgrade") { upgrade_token = true }
+            }
+        } else if std.text.eq_ignore_ascii_case(header.name, "upgrade") {
+            for item in list_items(header.value) {
+                if std.text.eq_ignore_ascii_case(item, "websocket") { websocket = true }
+            }
+        } else if std.text.eq_ignore_ascii_case(header.name, "expect") {
+            expects_continue = expects_continue || std.text.eq_ignore_ascii_case(header.value, "100-continue")
+        }
+    }
+    let modern = request.version is .Http11
+    if hosts > 1 || (modern && hosts == 0) { fail Refusal { status: 400 } }
+    request.target = origin_target(request.method, request.target, host)?
+    let framing: Framing = if transfer_encoded {
+        if !modern || length is .Some { .. } { fail Refusal { status: 400 } }
+        check_codings(codings)?
+        request.headers.retain { header => !std.text.eq_ignore_ascii_case(header.name, "transfer-encoding") }
+        .Chunked
+    } else {
+        .Sized { length: length ?? 0 }
+    }
+    request.keep_alive = !close && (modern || keep)
+    let bodiless = framing is .Sized { length: 0 }
+    if request.method == "GET" && modern && !close && upgrade_token && websocket && bodiless {
+        request.keep_alive = false
+        .Upgrading { request }
+    } else {
+        .Ordinary { request, framing, expects_continue: modern && expects_continue }
+    }
+}
+
+priv fn check_codings(codings: Vec<str>) fails { Refusal } {
+    let unknown = false
+    for coding in codings {
+        if coding.len == 0 { fail Refusal { status: 400 } }
+        if !std.text.eq_ignore_ascii_case(coding, "chunked") { unknown = true }
+    }
+    if unknown { fail Refusal { status: 501 } }
+    if codings.len() != 1 { fail Refusal { status: 400 } }
+}

@@ -1,0 +1,261 @@
+namespace http1
+
+priv fn written(status: u16, headers: [Header], body: str, reply: Reply) -> str fails { EncodeError, std.Malformed } {
+    encode(Response { status, headers: headers.to_vec(), body: std.bytes.of_str(body) }, reply, .KeepAlive)?.to_str()?
+}
+
+priv fn refusal(status: u16, headers: [Header]) -> Option<EncodeError> {
+    match try encode(Response { status, headers: headers.to_vec(), body: [] }, .Full, .KeepAlive) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+priv fn accepts(status: u16, headers: [Header], reply: Reply) -> bool {
+    let text: Option<str> = try written(status, headers, "", reply)
+    text is .Some(_)
+}
+
+test "a response carries its status, headers in order, length and body" {
+    let headers = [Header { name: "X-A", value: "1" }, Header { name: "X-B", value: "2" }]
+
+    let text = written(200, headers, "hello", .Full)?
+
+    assert text == "HTTP/1.1 200 \r\nX-A: 1\r\nX-B: 2\r\nContent-Length: 5\r\n\r\nhello"
+}
+
+test "an empty body is announced with length zero" {
+    let headers: [Header; 0] = []
+
+    let text = written(200, headers, "", .Full)?
+
+    assert text == "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n"
+}
+
+test "framing and hop-by-hop headers from the caller are dropped" {
+    let headers = [
+        Header { name: "content-length", value: "99" },
+        Header { name: "Transfer-Encoding", value: "chunked" },
+        Header { name: "Connection", value: "X-Private" },
+        Header { name: "Keep-Alive", value: "timeout=5" },
+        Header { name: "Proxy-Connection", value: "a" },
+        Header { name: "Proxy-Authenticate", value: "a" },
+        Header { name: "Proxy-Authorization", value: "a" },
+        Header { name: "TE", value: "trailers" },
+        Header { name: "Trailer", value: "X" },
+        Header { name: "Upgrade", value: "h2c" },
+        Header { name: "x-private", value: "1" },
+        Header { name: "X-Kept", value: "1" },
+    ]
+
+    let text = written(200, headers, "a", .Full)?
+
+    assert text == "HTTP/1.1 200 \r\nX-Kept: 1\r\nContent-Length: 1\r\n\r\na"
+}
+
+test "a HEAD reply keeps the caller's length and sends no body" {
+    let headers = [Header { name: "Content-Length", value: "42" }]
+
+    let text = written(200, headers, "ignored", .HeadOnly)?
+
+    assert text == "HTTP/1.1 200 \r\nContent-Length: 42\r\n\r\n"
+}
+
+test "a HEAD reply without a length from the caller has none" {
+    let headers: [Header; 0] = []
+
+    let text = written(200, headers, "ignored", .HeadOnly)?
+
+    assert text == "HTTP/1.1 200 \r\n\r\n"
+}
+
+test "a 204 reply has no length and no body" {
+    let headers = [Header { name: "Content-Length", value: "1" }]
+
+    let text = written(204, headers, "x", .Full)?
+
+    assert text == "HTTP/1.1 204 \r\n\r\n"
+}
+
+test "a 304 reply has no length and no body" {
+    let headers = [Header { name: "Content-Length", value: "1" }]
+
+    let text = written(304, headers, "x", .Full)?
+
+    assert text == "HTTP/1.1 304 \r\n\r\n"
+}
+
+test "statuses outside 200 to 599 are refused with the status" {
+    let statuses: Vec<u16> = [100, 101, 199, 200, 599, 600]
+
+    let errors = [refusal(status, []) for status in statuses]
+
+    assert errors == [
+        .Some(.BadStatus { status: 100 }),
+        .Some(.BadStatus { status: 101 }),
+        .Some(.BadStatus { status: 199 }),
+        .None,
+        .None,
+        .Some(.BadStatus { status: 600 }),
+    ]
+}
+
+test "the continue reply is the exact 100 bytes" {
+    let expected = std.bytes.of_str("HTTP/1.1 100 \r\n\r\n")
+
+    let bytes = encode_continue()
+
+    assert bytes == expected
+}
+
+test "a bad header name is reported with its index" {
+    let headers = [Header { name: "A", value: "1" }, Header { name: "B C", value: "2" }]
+
+    let error = refusal(200, headers)
+
+    assert error == .Some(.BadHeaderName { index: 1 })
+}
+
+test "a bad header value is reported with its index" {
+    let headers = [Header { name: "A", value: "1" }, Header { name: "B", value: "2" }, Header { name: "C", value: "\n" }]
+
+    let error = refusal(200, headers)
+
+    assert error == .Some(.BadHeaderValue { index: 2 })
+}
+
+test "a bad accept key has its own error" {
+    let headers: [Header; 0] = []
+
+    let result = try encode_upgrade("a\nb", headers.to_vec())
+
+    assert result == .Err(.BadAcceptKey)
+}
+
+test "sixteen Connection items are accepted and drop their headers" {
+    let headers = [
+        Header { name: "Connection", value: "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,X-Private" },
+        Header { name: "X-Private", value: "1" },
+    ]
+
+    let text = written(200, headers, "", .Full)?
+
+    assert text == "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n"
+}
+
+test "a seventeenth Connection item is refused with the index of its header" {
+    let headers = [
+        Header { name: "Connection", value: "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p" },
+        Header { name: "Connection", value: "q" },
+    ]
+
+    let error = refusal(200, headers)
+
+    assert error == .Some(.BadHeaderValue { index: 1 })
+}
+
+test "CR, LF and NUL in a header value are refused" {
+    let values = ["a\rb", "a\nb", "a\x00b"]
+
+    let results = [accepts(200, [Header { name: "X", value: value.clone() }], .Full) for value in values]
+
+    assert results == [false, false, false]
+}
+
+test "a header name that is not a token is refused" {
+    let names = ["a\rb", "a\nb", "a\x00b", "a b", "a:b", ""]
+
+    let results = [accepts(200, [Header { name: name.clone(), value: "v" }], .Full) for name in names]
+
+    assert results == [false, false, false, false, false, false]
+}
+
+test "a HEAD length that is not a number is refused" {
+    let headers = [Header { name: "Content-Length", value: "1, 2" }]
+
+    let accepted = accepts(200, headers, .HeadOnly)
+
+    assert !accepted
+}
+
+test "two HEAD lengths are refused" {
+    let headers = [Header { name: "Content-Length", value: "1" }, Header { name: "Content-Length", value: "1" }]
+
+    let accepted = accepts(200, headers, .HeadOnly)
+
+    assert !accepted
+}
+
+priv fn closing(status: u16) -> str fails { EncodeError, std.Malformed } {
+    let headers = [Header { name: "Connection", value: "keep-alive" }]
+    encode(Response { status, headers: headers.to_vec(), body: [] }, .Full, .Close)?.to_str()?
+}
+
+priv fn switched(accept_key: str, headers: [Header]) -> str fails { EncodeError, std.Malformed } {
+    encode_upgrade(accept_key, headers.to_vec())?.to_str()?
+}
+
+priv fn switches(accept_key: str, headers: [Header]) -> bool {
+    let text: Option<str> = try switched(accept_key, headers)
+    text is .Some(_)
+}
+
+test "a closing response says so once and drops the caller's Connection header" {
+    let status: u16 = 400
+
+    let text = closing(status)?
+
+    assert text == "HTTP/1.1 400 \r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+}
+
+test "a kept-alive response drops the caller's Connection header and adds none" {
+    let headers = [Header { name: "Connection", value: "close" }]
+
+    let text = written(200, headers, "", .Full)?
+
+    assert text == "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n"
+}
+
+test "an upgrade reply is a 101 with the accept key and the extra headers, without body or length" {
+    let headers = [
+        Header { name: "Sec-WebSocket-Protocol", value: "chat" },
+        Header { name: "Content-Length", value: "3" },
+        Header { name: "Connection", value: "close" },
+    ]
+
+    let text = switched("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", headers)?
+
+    assert text == "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n"
+}
+
+test "CR or LF in the accept key is refused" {
+    let keys = ["a\rb", "a\nb"]
+
+    let results = [switches(key, []) for key in keys]
+
+    assert results == [false, false]
+}
+
+test "CR or LF in an upgrade header is refused" {
+    let values = ["a\rb", "a\nb"]
+
+    let results = [switches("k", [Header { name: "X", value: value.clone() }]) for value in values]
+
+    assert results == [false, false]
+}
+
+test "a header value character above U+00FF is refused" {
+    let values = ["ÿ", "Ā", "€"]
+
+    let results = [(try encode(Response { status: 200, headers: [Header { name: "X", value: value.clone() }], body: [] }, .Full, .KeepAlive)) is .Ok { .. } for value in values]
+
+    assert results == [true, false, false]
+}
+
+test "control characters other than tab are refused in a response value" {
+    let values = ["a\tb", "a\x01b", "a\x7fb"]
+
+    let results = [accepts(200, [Header { name: "X", value: value.clone() }], .Full) for value in values]
+
+    assert results == [true, false, false]
+}

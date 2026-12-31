@@ -1,0 +1,119 @@
+namespace http1
+
+priv fn fragments() -> Vec<str> {
+    [
+        "GET /a?b=1 HTTP/1.1\r\nHost: a\r\n\r\n",
+        "POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello",
+        "POST /c HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n4;x=y\r\nwiki\r\n0\r\nT: 1\r\n\r\n",
+        "PUT /e HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nok",
+        "GET /old HTTP/1.0\r\nConnection: keep-alive\r\n\r\n",
+        "GET /bad HTTP/1.1\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: a\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nframes",
+    ]
+}
+
+priv struct Outcome {
+    events: Vec<Event>,
+    upgraded: Vec<u8>,
+}
+
+priv fn record(mut conn: Conn, mut outcome: Outcome) {
+    while conn.next() is .Some(event) {
+        match move event {
+            .Upgrade { request, rest } => {
+                outcome.upgraded.append_copy(rest)
+                outcome.events.push(.Upgrade { request, rest: [] })
+            },
+            .Continue => outcome.events.push(.Continue),
+            .Complete { request } => outcome.events.push(.Complete { request }),
+            .Refused { status } => outcome.events.push(.Refused { status }),
+        }
+    }
+}
+
+priv fn deliver(wire: Vec<u8>, mut tape: std.Tape, max_piece: u64) -> Outcome {
+    let conn = Conn.new(Limits { max_head: 256, max_body: 64 })
+    let outcome = Outcome { events: [], upgraded: [] }
+    let at: u64 = 0
+    while at < wire.len() {
+        let size = std.num.min<u64>(1 + tape.pick(max_piece), wire.len() - at)
+        let upgraded = outcome.events.len() > 0 && outcome.events[outcome.events.len() - 1] is .Upgrade { .. }
+        if upgraded {
+            outcome.upgraded.append_copy(wire.view_range(at, at + size).to_vec())
+        } else {
+            conn.push(wire.view_range(at, at + size))
+            record(mut conn, mut outcome)
+        }
+        at += size
+    }
+    outcome
+}
+
+priv fn deliver_whole(wire: Vec<u8>) -> Outcome {
+    let conn = Conn.new(Limits { max_head: 256, max_body: 64 })
+    let outcome = Outcome { events: [], upgraded: [] }
+    conn.push(wire.view_of())
+    record(mut conn, mut outcome)
+    outcome
+}
+
+test "splitting the same bytes at random points gives the same events" (seed: u64, mut tape: std.Tape) {
+    let choices = fragments()
+    for _ in 0..40 {
+        let wire: Vec<u8> = []
+        for _ in 0..1 + tape.pick(4) {
+            wire.push_str(choices[tape.pick(choices.len())])
+        }
+        let whole = deliver_whole(wire)
+
+        let max_piece = 1 + tape.pick(40)
+        let split = deliver(wire, mut tape, max_piece)
+
+        assert split.events == whole.events
+        assert split.upgraded == whole.upgraded
+    }
+}
+
+priv fn noise(mut tape: std.Tape) -> Vec<u8> {
+    let choices = fragments()
+    let grammar = [
+        "GET ", " HTTP/1.1", "\r\n", "\r", "\n", ": ", "Host", "Content-Length", "Transfer-Encoding",
+        "chunked", ",", ";", "CONNECT ", "OPTIONS ", "*", "http://a", "[::1]", ":", "?", "%", "0", "ffffffffffffffff", "99999999999999999999", " ", "\t", "é",
+    ]
+    let wire: Vec<u8> = []
+    for _ in 0..tape.pick(12) {
+        let kind = tape.pick(4)
+        if kind == 0 {
+            wire.push_str(choices[tape.pick(choices.len())])
+        } else if kind == 1 {
+            wire.push_byte(tape.pick(256).to_u8())
+        } else {
+            wire.push_str(grammar[tape.pick(grammar.len)])
+        }
+    }
+    for _ in 0..tape.pick(4) {
+        if wire.len() > 0 { wire[tape.pick(wire.len())] = tape.pick(256).to_u8() }
+    }
+    wire
+}
+
+test "random bytes under random limits never trap" (seed: u64, mut tape: std.Tape) {
+    let sizes: [u64; 6] = [0, 1, 2, 40, 256, 18_446_744_073_709_551_615]
+    for _ in 0..300 {
+        let wire = noise(mut tape)
+        let conn = Conn.new(Limits { max_head: sizes[tape.pick(sizes.len)], max_body: sizes[tape.pick(sizes.len)] })
+        let refusals: u64 = 0
+        let at: u64 = 0
+
+        while at < wire.len() {
+            let size = std.num.min<u64>(1 + tape.pick(16), wire.len() - at)
+            conn.push(wire.view_range(at, at + size))
+            while conn.next() is .Some(event) {
+                if event is .Refused { .. } { refusals += 1 }
+            }
+            at += size
+        }
+
+        assert refusals <= 1
+    }
+}

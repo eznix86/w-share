@@ -1,0 +1,34 @@
+namespace http1
+
+@derive(Copy)
+pub struct Limits {
+    pub max_head: u64,
+    pub max_body: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Version { Http10, Http11 }
+
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(Eq, Show)
+pub struct Request {
+    pub method: str,
+    pub target: str,
+    pub version: Version,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+    pub keep_alive: bool,
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Continue,
+    Complete { request: Request },
+    Upgrade { request: Request, rest: Vec<u8> },
+    Refused { status: u16 },
+}
