@@ -34,14 +34,55 @@ pub struct Route {
     pub auth: Option<protocol.Credentials>,
 }
 
+@derive(Copy)
+pub struct Limits {
+    pub pending_requests: u64,
+    pub pending_per_tunnel: u64,
+}
+
+pub struct Registration {
+    pub requested: Option<str>,
+    pub auth: Option<protocol.Credentials>,
+    pub generated: protocol.RequestedName,
+}
+
+pub struct Request {
+    pub method: str,
+    pub path: str,
+    pub headers: Vec<protocol.Header>,
+    pub body: Vec<u8>,
+    pub now_ns: u64,
+}
+
+pub struct SocketRequest {
+    pub path: str,
+    pub headers: Vec<protocol.Header>,
+}
+
+@derive(std.Eq)
+pub enum Enrollment {
+    Accepted { subdomain: str, url: str },
+    Refused { error: protocol.TunnelError },
+}
+
+@derive(std.Eq)
+pub enum Dispatch {
+    Sent { id: protocol.RequestId, message: protocol.ServerMessage },
+    Refused { refusal: Refusal },
+    Ignored,
+}
+
+@derive(std.Eq)
+pub enum Answer {
+    Delivered { browser: BrowserId, response: protocol.TunnelResponse },
+    NotRegistered,
+    Ignored,
+}
+
 pub enum Event {
-    TunnelRegister { tunnel: TunnelId, requested: Option<str>, auth: Option<protocol.Credentials>, generated: protocol.RequestedName },
-    TunnelResponded { tunnel: TunnelId, response: protocol.TunnelResponse },
     TunnelProxyData { tunnel: TunnelId, id: protocol.RequestId, kind: protocol.PayloadKind, data: Vec<u8> },
     TunnelProxyClose { tunnel: TunnelId, id: protocol.RequestId, code: Option<i64>, reason: Option<str> },
     TunnelLeft { tunnel: TunnelId },
-    RequestReady { browser: BrowserId, tunnel: TunnelId, method: str, path: str, headers: Vec<protocol.Header>, body: Vec<u8>, now_ns: u64 },
-    BrowserSocketOpened { browser: BrowserId, tunnel: TunnelId, path: str, headers: Vec<protocol.Header> },
     BrowserSocketData { browser: BrowserId, kind: protocol.PayloadKind, data: Vec<u8> },
     BrowserLeft { browser: BrowserId },
     TimePassed { now_ns: u64 },
@@ -57,8 +98,6 @@ pub enum Refusal {
 @derive(std.Eq)
 pub enum Action {
     SendToTunnel { tunnel: TunnelId, message: protocol.ServerMessage },
-    CloseTunnel { tunnel: TunnelId },
-    Deliver { browser: BrowserId, response: protocol.TunnelResponse },
     Refuse { browser: BrowserId, refusal: Refusal },
     SendToBrowser { browser: BrowserId, kind: protocol.PayloadKind, data: Vec<u8> },
     CloseBrowser { browser: BrowserId, close: BrowserClose },
@@ -78,4 +117,8 @@ pub fn Refusal.text(refusal: Refusal) -> str {
         .TimedOut => "Upstream timeout"
         .TunnelDisconnected => "Tunnel disconnected"
     }
+}
+
+pub fn Refusal.socket_close(refusal: Refusal) -> BrowserClose {
+    .Status { code: CloseCode(1011u16), reason: CloseReason(refusal.text()) }
 }

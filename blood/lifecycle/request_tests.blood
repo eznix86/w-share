@@ -3,12 +3,12 @@ namespace lifecycle
 test "an accepted request is sent to the tunnel with its body" {
     let state = server_with_tunnel()
 
-    let actions = request(mut state, 10u64, 1u64, "payload", 0u64)
+    let dispatch = request(mut state, 10u64, 1u64, "payload", 0u64)
 
-    assert actions == [Action.SendToTunnel {
-        tunnel: tunnel_id(1u64),
+    assert dispatch == Dispatch.Sent {
+        id: protocol.RequestId("r1"),
         message: protocol.ServerMessage.Request { id: protocol.RequestId("r1"), method: "GET", path: "/", headers: [], body: std.bytes.of_str("payload") },
-    }]
+    }
     assert state.pending_count() == 1u64
 }
 
@@ -34,7 +34,7 @@ test "a late answer to a timed out request never reaches another browser" {
     let late = respond(mut state, 1u64, old)
     let answered = respond(mut state, 1u64, fresh)
 
-    assert late.is_empty()
+    assert late == Answer.Ignored
     assert answered == delivered(11u64, fresh)
 }
 
@@ -47,8 +47,8 @@ test "when the id counter is used up a request is busy and a socket is closed" {
     let socket = open_browser_socket(mut state, 12u64, 1u64)
 
     assert sent_id(last) == "r18446744073709551615"
-    assert over == refused(11u64, .Busy)
-    assert socket == [closed(12u64, 1011u16, "Server is busy")]
+    assert over == turned_away(.Busy)
+    assert socket == turned_away(.Busy)
 }
 
 test "a browser is busy from its request until the answer" {
@@ -93,17 +93,17 @@ test "a second response to one request is ignored" {
     let id = accept(mut state, 10u64, 1u64, 0u64)
     let _ = respond(mut state, 1u64, id)
 
-    let actions = respond(mut state, 1u64, id)
+    let answered = respond(mut state, 1u64, id)
 
-    assert actions.is_empty()
+    assert answered == Answer.Ignored
 }
 
 test "a response with an unknown id is ignored" {
     let state = server_with_tunnel()
 
-    let actions = respond(mut state, 1u64, "nope")
+    let answered = respond(mut state, 1u64, "nope")
 
-    assert actions.is_empty()
+    assert answered == Answer.Ignored
 }
 
 test "a response from another tunnel is ignored and the request keeps waiting" {
@@ -111,19 +111,19 @@ test "a response from another tunnel is ignored and the request keeps waiting" {
     let _ = register(mut state, 2u64, .Some("beta"), "gen")
     let id = accept(mut state, 10u64, 1u64, 0u64)
 
-    let actions = respond(mut state, 2u64, id)
+    let answered = respond(mut state, 2u64, id)
 
-    assert actions.is_empty()
+    assert answered == Answer.Ignored
     assert state.pending_count() == 1u64
 }
 
-test "a response from an unregistered tunnel is an error and closes it" {
+test "a response from an unregistered tunnel is told apart and the request keeps waiting" {
     let state = server_with_tunnel()
     let id = accept(mut state, 10u64, 1u64, 0u64)
 
-    let actions = respond(mut state, 2u64, id)
+    let answered = respond(mut state, 2u64, id)
 
-    assert actions == [failed(2u64, .NotRegistered), Action.CloseTunnel { tunnel: tunnel_id(2u64) }]
+    assert answered == Answer.NotRegistered
     assert state.pending_count() == 1u64
 }
 
@@ -131,24 +131,100 @@ test "a request for a tunnel that left is refused as disconnected" {
     let state = server_with_tunnel()
     let _ = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
 
-    let actions = request(mut state, 10u64, 1u64, "token", 0u64)
+    let dispatch = request(mut state, 10u64, 1u64, "token", 0u64)
 
-    assert actions == refused(10u64, .TunnelDisconnected)
+    assert dispatch == turned_away(.TunnelDisconnected)
     assert state.pending_count() == 0u64
 }
 
 test "the last free pending place is taken and the next request is busy" {
-    let state = server_with_tunnel()
-    for index in 1u64..protocol.MAX_PENDING_REQUESTS {
-        let _ = accept(mut state, 100u64 + index, 1u64, 0u64)
-    }
+    let state = tunnel_with_limits(3u64, 3u64)
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = accept(mut state, 11u64, 1u64, 0u64)
 
-    let at_limit = request(mut state, 10u64, 1u64, "token", 0u64)
-    let past_limit = request(mut state, 11u64, 1u64, "token", 0u64)
+    let at_limit = request(mut state, 12u64, 1u64, "token", 0u64)
+    let past_limit = request(mut state, 13u64, 1u64, "token", 0u64)
 
     assert !sent_id(at_limit).is_empty()
-    assert past_limit == refused(11u64, .Busy)
-    assert state.pending_count() == protocol.MAX_PENDING_REQUESTS
+    assert past_limit == turned_away(.Busy)
+    assert state.pending_count() == 3u64
+}
+
+test "a full server refuses a tunnel that has nothing waiting" {
+    let state = tunnel_with_limits(2u64, 2u64)
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = accept(mut state, 11u64, 1u64, 0u64)
+
+    let other = request(mut state, 12u64, 2u64, "token", 0u64)
+
+    assert other == turned_away(.Busy)
+}
+
+test "a tunnel with its share taken is busy and the other tunnels are not" {
+    let state = tunnel_with_limits(10u64, 2u64)
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = accept(mut state, 11u64, 1u64, 0u64)
+
+    let past_share = request(mut state, 12u64, 1u64, "token", 0u64)
+    let first_other = request(mut state, 13u64, 2u64, "token", 0u64)
+    let second_other = request(mut state, 14u64, 2u64, "token", 0u64)
+
+    assert past_share == turned_away(.Busy)
+    assert !sent_id(first_other).is_empty()
+    assert !sent_id(second_other).is_empty()
+}
+
+test "an answered request gives its place in the tunnel back" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = respond(mut state, 1u64, id)
+
+    let next = request(mut state, 11u64, 1u64, "token", 0u64)
+
+    assert !sent_id(next).is_empty()
+}
+
+test "a timed out request gives its place in the tunnel back" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = state.apply(.TimePassed { now_ns: protocol.REQUEST_TIMEOUT_NS })
+
+    let next = request(mut state, 11u64, 1u64, "token", protocol.REQUEST_TIMEOUT_NS)
+
+    assert !sent_id(next).is_empty()
+}
+
+test "a request whose browser left gives its place in the tunnel back" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let _ = accept(mut state, 10u64, 1u64, 0u64)
+    let _ = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+
+    let next = request(mut state, 11u64, 1u64, "token", 0u64)
+
+    assert !sent_id(next).is_empty()
+}
+
+test "a refused request takes no place" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+    let refused_one = request(mut state, 11u64, 1u64, "token", 0u64)
+    let _ = respond(mut state, 1u64, id)
+
+    let next = request(mut state, 12u64, 1u64, "token", 0u64)
+
+    assert refused_one == turned_away(.Busy)
+    assert !sent_id(next).is_empty()
+}
+
+test "open sockets take no place in the share of a tunnel" {
+    let state = tunnel_with_limits(10u64, 1u64)
+    let _ = accept_socket(mut state, 10u64, 1u64)
+
+    let next = request(mut state, 11u64, 1u64, "token", 0u64)
+
+    assert !sent_id(next).is_empty()
 }
 
 test "a request waits until just before the timeout and is refused at it" {
@@ -179,9 +255,9 @@ test "a response after the timeout is ignored" {
     let id = accept(mut state, 10u64, 1u64, 0u64)
     let _ = state.apply(.TimePassed { now_ns: protocol.REQUEST_TIMEOUT_NS })
 
-    let actions = respond(mut state, 1u64, id)
+    let answered = respond(mut state, 1u64, id)
 
-    assert actions.is_empty()
+    assert answered == Answer.Ignored
 }
 
 test "a request made near the largest clock value times out at that value" {
@@ -204,7 +280,7 @@ test "a browser that leaves drops its request without an action" {
     let on_timeout = state.apply(.TimePassed { now_ns: std.u64.MAX })
 
     assert on_leave.is_empty()
-    assert on_response.is_empty()
+    assert on_response == Answer.Ignored
     assert on_timeout.is_empty()
     assert state.pending_count() == 0u64
 }
@@ -228,7 +304,7 @@ test "a second request from a waiting browser is ignored" {
     let second = request(mut state, 10u64, 1u64, "token", 0u64)
     let response = respond(mut state, 1u64, id)
 
-    assert second.is_empty()
+    assert second == Dispatch.Ignored
     assert response == delivered(10u64, id)
 }
 

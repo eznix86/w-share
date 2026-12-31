@@ -14,7 +14,8 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Empty `Origin` | Accepted | Refused with 403 | required |
 | Malformed HTTP | Partly refused | Refused more strictly | survival only, plus 400 for cases Bun also refuses |
 | Tunnel response with a bad header name or value, or status 100 to 199 | The whole server process exits | Must survive | required: the server must survive |
-| Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | Not decided | asserts the last one |
+| Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | All of them, when the client sends the `setCookies` field. The Bun client does not, so through it only the last one | asserts the last one, with the Bun client |
+| Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
 | Local path that starts with `//` | The client fetches that other host and returns its answer | Not decided | server passes the path unchanged, client bug not tested |
 | Close code and reason from the browser | Dropped, the upstream does not get them | Not decided | only that the upstream socket closes |
 | `ws-proxy-close` with no code | Browser gets 1000 | Not decided | not tested |

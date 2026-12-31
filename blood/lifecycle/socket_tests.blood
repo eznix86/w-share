@@ -26,9 +26,9 @@ priv fn to_browser() -> Vec<Action> {
 test "opening a browser socket tells the tunnel" {
     let state = server_with_tunnel()
 
-    let actions = open_browser_socket(mut state, 10u64, 1u64)
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
 
-    assert actions == [Action.SendToTunnel { tunnel: tunnel_id(1u64), message: protocol.ServerMessage.ProxyOpen { id: protocol.RequestId("r1"), path: "/live", headers: [] } }]
+    assert dispatch == Dispatch.Sent { id: protocol.RequestId("r1"), message: protocol.ServerMessage.ProxyOpen { id: protocol.RequestId("r1"), path: "/live", headers: [] } }
     assert state.pending_count() == 0u64
 }
 
@@ -89,12 +89,21 @@ test "a tunnel that leaves closes its browser sockets with 1011" {
     assert browser_data(mut state, 10u64).is_empty()
 }
 
-test "a socket for a tunnel that is not registered is closed at once" {
+test "a socket for a tunnel that is not registered is refused as disconnected" {
     let state = empty_server()
 
-    let actions = open_browser_socket(mut state, 10u64, 1u64)
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
 
-    assert actions == [closed(10u64, 1011u16, "Tunnel disconnected")]
+    assert dispatch == turned_away(.TunnelDisconnected)
+    assert !state.is_busy(browser_id(10u64))
+}
+
+test "a refused socket is closed with 1011 and the text of the refusal" {
+    let busy: Refusal = .Busy
+
+    let close = busy.socket_close()
+
+    assert close == BrowserClose.Status { code: CloseCode(1011u16), reason: CloseReason("Server is busy") }
 }
 
 test "a browser with a socket cannot open a second socket or a request" {
@@ -103,8 +112,8 @@ test "a browser with a socket cannot open a second socket or a request" {
     let second_socket = open_browser_socket(mut state, 10u64, 2u64)
     let second_request = request(mut state, 10u64, 1u64, "token", 0u64)
 
-    assert second_socket.is_empty()
-    assert second_request.is_empty()
+    assert second_socket == Dispatch.Ignored
+    assert second_request == Dispatch.Ignored
     assert tunnel_data(mut state, 1u64, "r1") == to_browser()
 }
 
@@ -112,9 +121,9 @@ test "a browser with a waiting request cannot open a socket" {
     let state = server_with_tunnel()
     let id = accept(mut state, 10u64, 1u64, 0u64)
 
-    let actions = open_browser_socket(mut state, 10u64, 1u64)
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
 
-    assert actions.is_empty()
+    assert dispatch == Dispatch.Ignored
     assert respond(mut state, 1u64, id) == delivered(10u64, id)
 }
 
@@ -126,7 +135,7 @@ test "a response or socket data naming the other kind of id is ignored" {
     let data = tunnel_data(mut state, 1u64, id)
     let close = tunnel_close(mut state, 1u64, id)
 
-    assert response.is_empty()
+    assert response == Answer.Ignored
     assert data.is_empty()
     assert close.is_empty()
     assert state.pending_count() == 1u64

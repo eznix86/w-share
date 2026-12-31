@@ -24,7 +24,7 @@ pub fn encode_client_message(message: ClientMessage) -> str {
             writer.field_str("type", "response")
             writer.field_str("id", response.id)
             writer.field_u64("status", response.status.to_u64())
-            write_headers(mut writer, response.headers)
+            write_response_headers(mut writer, response.headers)
             write_body(mut writer, response.body.view_of())
             if response.content_length is .Some(length) { writer.field_u64("contentLength", length) }
         }
@@ -90,6 +90,26 @@ priv fn write_headers(mut writer: std.json.Writer, headers: Vec<Header>) {
     writer.begin_object()
     for header in headers { writer.field_str(header.name, header.value) }
     writer.end_object()
+}
+
+priv fn write_response_headers(mut writer: std.json.Writer, headers: Vec<Header>) {
+    let cookies = [header.value.clone() for header in headers if is_set_cookie(header)]
+    let cookies_seen: u64 = 0
+    writer.key("headers")
+    writer.begin_object()
+    for header in headers {
+        if is_set_cookie(header) {
+            cookies_seen += 1u64
+            if cookies_seen < cookies.len() { continue }
+        }
+        writer.field_str(header.name, header.value)
+    }
+    writer.end_object()
+    if cookies.len() < 2u64 { return }
+    writer.key("setCookies")
+    writer.begin_array()
+    for cookie in cookies { writer.str(cookie) }
+    writer.end_array()
 }
 
 priv fn write_body(mut writer: std.json.Writer, body: [u8]) {

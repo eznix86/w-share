@@ -33,7 +33,7 @@ pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random } re
     let domain: str = settings.domain.clone()
     Engine {
         settings,
-        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain),
+        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain, lifecycle.Limits { pending_requests: protocol.MAX_PENDING_REQUESTS, pending_per_tunnel: protocol.MAX_PENDING_REQUESTS_PER_TUNNEL }),
         upgrades: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_UPGRADE_RATE_LIMIT_MAX, protocol.WS_UPGRADE_RATE_LIMIT_WINDOW_NS),
         failures: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_AUTH_FAILURE_LIMIT_MAX, protocol.WS_AUTH_FAILURE_LIMIT_WINDOW_NS),
         connections: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)),

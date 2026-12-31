@@ -17,28 +17,18 @@ priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Vis
     let headers = routing.request_headers_for_tunnel(received)
     routing.append_forwarded_headers(mut headers, host)
     let exchange = Exchange { framing, method: method.clone(), path, subdomain, client_ip, request_id: "", started_ns: turn.now_ns }
-    let actions = engine.lifecycle.apply(.RequestReady {
-        browser: lifecycle.BrowserId { serial },
-        tunnel,
-        method: move method,
-        path: move target,
-        headers: move headers,
-        body: move body,
-        now_ns: turn.now_ns,
-    })
-    if forwarded_id(actions) is .Some(id) {
-        exchange.request_id = id.clone()
-        log_request_forwarded(mut turn, exchange)
+    let sent = lifecycle.Request { method: move method, path: move target, headers: move headers, body: move body, now_ns: turn.now_ns }
+    match move engine.lifecycle.forward(lifecycle.BrowserId { serial }, tunnel, move sent) {
+        .Sent { id, message } => {
+            let request_id: str = id.clone()
+            exchange.request_id = request_id
+            log_request_forwarded(mut turn, exchange)
+            wait_for_answer(mut engine, serial, move exchange)
+            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+        }
+        .Refused { refusal } => complete(mut engine, mut turn, serial, move exchange, plain(refusal.status(), refusal.text()))
+        .Ignored => wait_for_answer(mut engine, serial, move exchange)
     }
-    wait_for_answer(mut engine, serial, move exchange)
-    perform_all(mut engine, mut turn, move actions)
-}
-
-priv fn forwarded_id(actions: Vec<lifecycle.Action>) -> Option<str> {
-    for action in actions {
-        if action is .SendToTunnel { message, .. } && message is .Request { id, .. } { return .Some(id.clone()) }
-    }
-    .None
 }
 
 priv fn wait_for_answer(mut engine: Engine, serial: u64, move exchange: Exchange) {

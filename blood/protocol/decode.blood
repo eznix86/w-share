@@ -112,6 +112,22 @@ priv fn headers_field(object: std.json.Value) -> Option<Vec<Header>> {
     .None
 }
 
+priv fn response_headers(object: std.json.Value) -> Option<Vec<Header>> {
+    let .Some(headers) = headers_field(object) else { return .None }
+    let .Some(value) = object.get_view("setCookies") else { return .Some(headers) }
+    if !value.is_array() { return .None }
+    let cookies: Vec<Header> = []
+    for index in 0u64..value.len() {
+        let .Some(item) = value.at_view(index) else { return .None }
+        let .Some(text) = item.as_str() else { return .None }
+        cookies.push(Header { name: "set-cookie", value: text.clone() })
+    }
+    if cookies.len() == 0u64 { return .Some(headers) }
+    let kept = [Header { name: header.name.clone(), value: header.value.clone() } for header in headers if !is_set_cookie(header)]
+    kept.append_move(move cookies)
+    .Some(kept)
+}
+
 priv fn decode_register(root: std.json.Value) -> Option<ClientMessage> {
     let .Some(token) = filled_field(root, "token") else { return .None }
     let auth: Option<Credentials> = .None
@@ -135,7 +151,7 @@ priv fn decode_response(root: std.json.Value) -> Option<ClientMessage> {
     let .Some(number) = status_value.as_u64() else { return .None }
     if number > 599u64 { return .None }
     let .Some(status) = HttpStatus.check(number.to_u16()) else { return .None }
-    let .Some(headers) = headers_field(root) else { return .None }
+    let .Some(headers) = response_headers(root) else { return .None }
     let .Some(body) = optional_body(root) else { return .None }
     let content_length: Option<u64> = .None
     if root.get_view("contentLength") is .Some(value) {

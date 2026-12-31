@@ -72,6 +72,70 @@ test "response header names are lowercased on decode" {
     assert decoded == accepted_from_client(ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: [Header { name: "x-kind", value: "a" }], body: [], content_length: .None } })
 }
 
+priv fn response_with_headers(move headers: Vec<Header>) -> Decoded<ClientMessage> {
+    accepted_from_client(ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: move headers, body: [], content_length: .None } })
+}
+
+test "two cookies travel in a list and the headers keep the last one" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"x-kind":"a","set-cookie":"b=2"},"setCookies":["a=1","b=2"]}"#
+    let message = ClientMessage.Response { response: TunnelResponse {
+        id: RequestId("r1"),
+        status: 200u16,
+        headers: [Header { name: "x-kind", value: "a" }, Header { name: "set-cookie", value: "a=1" }, Header { name: "set-cookie", value: "b=2" }],
+        body: [],
+        content_length: .None,
+    } }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "one cookie is written in the headers alone" {
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: [Header { name: "set-cookie", value: "a=1" }], body: [], content_length: .None } }
+
+    let encoded = encode_client_message(message)
+
+    assert encoded == r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"a=1"}}"#
+}
+
+test "the cookie list replaces the cookie of the headers and keeps its order" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"Set-Cookie":"old=1","x-kind":"a"},"setCookies":["z=1","a=2"]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "x-kind", value: "a" }, Header { name: "set-cookie", value: "z=1" }, Header { name: "set-cookie", value: "a=2" }])
+}
+
+test "a list with one cookie replaces the cookie of the headers" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"old=1"},"setCookies":["new=1"]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "set-cookie", value: "new=1" }])
+}
+
+test "an empty cookie list is ignored" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"a=1"},"setCookies":[]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "set-cookie", value: "a=1" }])
+}
+
+test "a cookie list of the wrong type makes the response invalid" {
+    let text = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":"a=1"}"#)
+    let null_list = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":null}"#)
+    let object = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":{"a":"1"}}"#)
+    let number_item = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":["a=1",2]}"#)
+
+    let results = [text, null_list, object, number_item]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
 test "proxy data from the client decodes and encodes" {
     let wire = r#"{"type":"ws-proxy-data","id":"w1","dataBase64":"aGk=","isBinary":true}"#
     let message = ClientMessage.ProxyData { id: RequestId("w1"), kind: .Binary, data: [104u8, 105u8] }

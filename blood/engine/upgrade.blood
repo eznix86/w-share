@@ -67,17 +67,16 @@ priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, vis
     let headers = routing.socket_headers_for_tunnel(raw)
     routing.append_forwarded_headers(mut headers, handshake.host)
     switch_to(mut engine, serial, .Browser { link: new_link(turn.now_ns) })
-    let actions = engine.lifecycle.apply(.BrowserSocketOpened { browser: lifecycle.BrowserId { serial }, tunnel, path: visit.request.target.clone(), headers: move headers })
-    if opened_id(actions) is .Some(id) { log_proxy_upgraded(mut turn, visit, handshake.subdomain, id) }
-    perform_all(mut engine, mut turn, move actions)
-    accept_bytes(mut engine, mut turn, serial, rest)
-}
-
-priv fn opened_id(actions: Vec<lifecycle.Action>) -> Option<str> {
-    for action in actions {
-        if action is .SendToTunnel { message, .. } && message is .ProxyOpen { id, .. } { return .Some(id.clone()) }
+    let opening = lifecycle.SocketRequest { path: visit.request.target.clone(), headers: move headers }
+    match move engine.lifecycle.open_socket(lifecycle.BrowserId { serial }, tunnel, move opening) {
+        .Sent { id, message } => {
+            log_proxy_upgraded(mut turn, visit, handshake.subdomain, id)
+            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+        }
+        .Refused { refusal } => close_browser(mut engine, mut turn, serial, refusal.socket_close())
+        .Ignored => {}
     }
-    .None
+    accept_bytes(mut engine, mut turn, serial, rest)
 }
 
 priv fn switch_to(mut engine: Engine, serial: u64, move next: State) {

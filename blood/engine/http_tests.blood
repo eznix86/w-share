@@ -81,6 +81,30 @@ test "HEAD carries the content length of the tunnel and no body" {
     assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\nContent-Length: 1234\r\n\r\n"
 }
 
+test "two cookies of one answer reach the browser as two header lines" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let cookies: Vec<protocol.Header> = [protocol.Header { name: "set-cookie", value: "a=1" }, protocol.Header { name: "set-cookie", value: "b=2" }]
+
+    let outputs = say(mut d, 1u64, response_to(id, 200u16, move cookies, ""))
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\nset-cookie: a=1\r\nset-cookie: b=2\r\nContent-Length: 0\r\n\r\n"
+}
+
+test "the 251st waiting request of one tunnel is busy" {
+    let d = with_tunnel("alpha")
+    for index in 0u64..250u64 {
+        let _ = visiting(mut d, 2u64 + index, visit("/"))
+    }
+    connect(mut d, 1_000u64)
+
+    let outputs = feed(mut d, 1_000u64, visit("/"))
+
+    assert sent_to(outputs, 1_000u64).starts_with("HTTP/1.1 503 \r\n")
+    assert sent_to(outputs, 1_000u64).ends_with("Server is busy")
+    assert d.engine.lifecycle.pending_count() == 250u64
+}
+
 test "HEAD on the root domain sends the length of the body it leaves out" {
     let d = driver()
     connect(mut d, 1u64)
