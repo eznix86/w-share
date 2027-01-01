@@ -1,0 +1,19 @@
+namespace session
+
+priv const BUSY_STATUS: u16 = 503u16
+priv const BUSY_CLOSE_CODE: i64 = 1013i64
+priv const BUSY_TEXT: str = "Too many requests at once"
+
+priv fn busy_answer(id: protocol.RequestId) -> protocol.TunnelResponse {
+    protocol.TunnelResponse {
+        id: id.clone(),
+        status: protocol.HttpStatus(BUSY_STATUS),
+        headers: [protocol.Header { name: "content-type", value: "text/plain; charset=utf-8" }],
+        body: std.bytes.of_str(BUSY_TEXT),
+        content_length: .None,
+    }
+}
+
+priv fn busy_close(id: protocol.RequestId) -> protocol.ClientMessage {
+    .ProxyClose { id: id.clone(), code: .Some(BUSY_CLOSE_CODE), reason: .Some(BUSY_TEXT.clone()) }
+}

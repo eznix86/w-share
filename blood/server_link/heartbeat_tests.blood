@@ -1,0 +1,90 @@
+namespace server_link
+
+test "a quiet server is pinged after thirty seconds and given up after two minutes" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.time_passed(30u64 * SECOND - 1u64)
+        let early = link.queued()
+        link.time_passed(30u64 * SECOND)
+        let pinged = sent_events(mut link)
+        link.time_passed(120u64 * SECOND - 1u64)
+        let waiting = link.take_end()
+        link.time_passed(120u64 * SECOND)
+
+        assert early == 0u64
+        assert pinged == [ping_text()]
+        assert waiting == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "any byte from the server counts as life" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let pong = from_server(.Pong)
+
+        let _ = link.received(pong.view_range(0u64, 1u64), 29u64 * SECOND)
+        link.time_passed(58u64 * SECOND)
+
+        assert link.queued() == 0u64
+        assert link.due_ns() == .Some(59u64 * SECOND)
+    }
+}
+
+test "bytes taken by a full socket count as life and bytes taken at once do not" {
+    provide { masks.Masks.Counting } {
+        let waited = opened(Limits {})
+        let direct = opened(Limits {})
+        waited.send(.Pong)
+        direct.send(.Pong)
+
+        waited.sent(1u64, .AfterWaiting, 20u64 * SECOND)
+        direct.sent(1u64, .AtOnce, 20u64 * SECOND)
+
+        assert waited.due_ns() == .Some(50u64 * SECOND)
+        assert direct.due_ns() == .Some(30u64 * SECOND)
+    }
+}
+
+test "a clock that jumped gives a ping first and never an end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.time_passed(3_600u64 * SECOND)
+
+        assert sent_events(mut link) == [ping_text()]
+        assert link.take_end() == .None
+    }
+}
+
+test "a clock that jumped while a ping waits gives one more ping and never an end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        link.time_passed(30u64 * SECOND)
+        let _ = drained(mut link)
+
+        link.time_passed(3_600u64 * SECOND)
+        let pinged = sent_events(mut link)
+        let kept = link.take_end()
+        link.time_passed(3_690u64 * SECOND)
+
+        assert pinged == [ping_text()]
+        assert kept == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "a ping of the server is answered with its bytes" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let ping: Vec<u8> = try { websocket.encode_server_ping(b"here")? } catch {
+            websocket.ControlTooLong { .. } => []
+        }
+
+        let _ = link.received(ping.view_of(), SECOND)
+
+        let expected: Vec<websocket.Event> = [.Pong(std.bytes.of_str("here"))]
+        assert sent_events(mut link) == expected
+    }
+}

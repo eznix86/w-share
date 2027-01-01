@@ -1,0 +1,48 @@
+namespace server_link
+
+@derive(Copy)
+pub struct Limits {
+    pub upgrade_ns: u64 = 10_000_000_000u64,
+    pub login_ns: u64 = 10_000_000_000u64,
+    pub close_wait_ns: u64 = 5_000_000_000u64,
+    pub ping_after_ns: u64 = 30_000_000_000u64,
+    pub silence_limit_ns: u64 = 120_000_000_000u64,
+    pub late_ns: u64 = 5_000_000_000u64,
+    pub message_bytes: u64 = protocol.MAX_WS_MESSAGE_BYTES,
+    pub queued_bytes: u64 = 134_217_728u64,
+}
+
+pub struct Login {
+    pub token: std.Redacted<str>,
+    pub auth: Option<protocol.Credentials>,
+    pub name: Option<str>,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum End {
+    Stopped,
+    Failed { outcome: reconnect.Outcome },
+}
+
+@derive(std.Eq)
+pub enum LinkEvent {
+    Registered { subdomain: str, url: str },
+    Message { message: protocol.ServerMessage },
+    ServerError,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Written {
+    AtOnce,
+    AfterWaiting,
+}
+
+priv enum Stage {
+    Upgrading { opening: server_opening.ServerOpening, login: Login, until_ns: u64 },
+    LoggingIn { until_ns: u64 },
+    Open { beat: heartbeat.Heartbeat },
+    Stopping { until_ns: u64 },
+    Flushing { end: End, until_ns: u64 },
+    Ended { end: End },
+    Reported,
+}

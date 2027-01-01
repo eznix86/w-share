@@ -1,0 +1,74 @@
+namespace session
+
+test "data and close of the visitor go to the stream of their id" {
+    let session = started(Limits {})
+
+    let opened = session.from_link(proxy_open("s"), moment(0u64))
+    let data = session.from_link(proxy_text("s"), moment(0u64))
+    let closed = session.from_link(proxy_close("s"), moment(0u64))
+
+    assert kinds(opened) == ["start stream s /socket"]
+    assert kinds(data) == ["to stream s data hi"]
+    assert kinds(closed) == ["to stream s close 4000 go"]
+}
+
+test "a message for an id that is gone changes nothing" {
+    let session = started(Limits {})
+    let _ = session.from_link(proxy_open("s"), moment(0u64))
+    session.stream_ended(id("s"))
+
+    let data = session.from_link(proxy_text("s"), moment(0u64))
+    let closed = session.from_link(proxy_close("other"), moment(0u64))
+    let said = session.stream_said(id("s"), [.ProxyClose { id: id("s"), code: .None, reason: .None }])
+
+    assert data.len() + closed.len() + said.len() == 0u64
+}
+
+test "what a live stream says goes to the server in order" {
+    let session = started(Limits {})
+    let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+    let said = session.stream_said(id("s"), [
+        .ProxyData { id: id("s"), kind: .Text, data: std.bytes.of_str("a") },
+        .ProxyClose { id: id("s"), code: .None, reason: .None },
+    ])
+
+    assert kinds(said) == ["send data s", "send close s 0"]
+}
+
+test "stream 1001 is closed with 1013" {
+    let session = started(Limits {})
+    for number in 0u64..1_000u64 {
+        assert session.from_link(proxy_open("$number"), moment(0u64)).len() == 1u64
+    }
+
+    let steps = session.from_link(proxy_open("late"), moment(0u64))
+
+    assert kinds(steps) == ["send close late 1013"]
+}
+
+test "the loop can end one stream with a code" {
+    let session = started(Limits { streams: 1u64 })
+    let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+    let steps = session.drop_stream(id("s"), 1013u16)
+    let again = session.drop_stream(id("s"), 1013u16)
+    let next = session.from_link(proxy_open("t"), moment(0u64))
+
+    assert kinds(steps) == ["end stream s", "send close s 1013"]
+    assert again.len() == 0u64
+    assert kinds(next) == ["start stream t /socket"]
+}
+
+test "the end of the link ends every call and stream once" {
+    let session = started(Limits {})
+    let _ = session.from_link(request("a", "/a"), moment(0u64))
+    let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+    let steps = session.link_ended()
+    let again = session.link_ended()
+    let late = session.call_ended(id("a"), received("x"), moment(1u64))
+
+    assert kinds(steps) == ["end call a", "end stream s"]
+    assert again.len() + late.len() == 0u64
+}

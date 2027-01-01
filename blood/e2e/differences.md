@@ -156,6 +156,17 @@ What the Blood client's request, answer and address packages do differently from
 | Empty WebSocket message | The server answers an empty `ws-proxy-data` from the client with `Invalid message`, and the client then drops the tunnel and connects again. The client ignores an empty one from the server, so the message is lost | Passed on in both directions. With a Bun server, an empty message of the local site still gets `Invalid message` from that server |
 | Data still queued for a local WebSocket 5 seconds into its closing | The runtime decides | Lost |
 | Connections for local requests | Reused: three requests in a row used one connection on Bun 1.5.0 | A new one for each request |
+| `error` message from the server after the login | Ends the session and connects again | One fixed line is shown, the tunnel stays. Before and during the login it ends the link |
+| Name the server gave, after a reconnect | Not kept, a new name is given unless `--name` was used | Kept and asked for again. A given name that cannot be asked for (such as one with `_`, which the Bun server makes) is not kept |
+| Ping to the server | An application ping every 15 seconds | An application ping after 30 quiet seconds |
+| Silent server | No check of its own | The link ends after 120 quiet seconds. After a jump of the clock a ping goes first |
+| Upgrade and login of the tunnel | No time limit of its own | 10 seconds each |
+| Extensions on the tunnel | `permessage-deflate` is offered | None is offered, an answer with one is refused |
+| Server message before the registration | Handled | Skipped |
+| Requests and WebSockets at once | No limit | 250 requests, then 503. 1,000 WebSockets, then close 1013 |
+| A second message with an id in use | A second request is forwarded too, a second WebSocket replaces the first | Skipped |
+| Ctrl-C | The process ends | Close 1000 to the server, at most 5 seconds for the answer |
+| Local calls when the tunnel is lost | Finish, their answers are thrown away | Ended |
 
 ## Linux
 

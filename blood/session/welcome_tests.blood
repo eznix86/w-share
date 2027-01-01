@@ -1,0 +1,37 @@
+namespace session
+
+test "a registration shows the public URL and the local target" {
+    let session = started(Limits {})
+
+    let steps = session.from_link(registered("amber"), moment(0u64))
+
+    assert shown(steps) == "Assigned URL https://amber.share.example.com\nForwarding to http://127.0.0.1:8000\n"
+}
+
+test "the name the server gave is asked for again after the link ends" {
+    let session = started(Limits {})
+    let _ = session.from_link(registered("amber"), moment(0u64))
+
+    let _ = session.link_ended()
+
+    assert session.name_to_ask() == .Some("amber")
+}
+
+test "a given name that cannot be asked for is not kept" {
+    let session = started(Limits {})
+
+    let _ = session.from_link(registered("ab_cd"), moment(0u64))
+
+    assert session.name_to_ask() == .None
+}
+
+test "an error of the server is shown with a fixed line" {
+    provide { std.sys.Host } {
+        let expected = snapshot("server_error")?
+        let session = started(Limits {})
+
+        let steps = session.from_link(.ServerError, moment(0u64))
+
+        assert shown(steps) == expected
+    }
+}

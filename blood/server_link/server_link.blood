@@ -1,0 +1,174 @@
+namespace server_link
+
+pub struct ServerLink {
+    priv limits: Limits,
+    priv stage: Stage,
+    priv frames: websocket.Connection,
+    priv out: send_queue.SendQueue,
+}
+
+pub fn ServerLink.new(server: addresses.Server, move login: Login, nonce: [u8; 16], now_ns: u64, limits: Limits) -> ServerLink
+    requires limits.ping_after_ns > 0u64 && limits.ping_after_ns < limits.silence_limit_ns && limits.message_bytes > 0u64
+{
+    let out = send_queue.SendQueue.new()
+    let stage: Stage = match server_opening.ServerOpening.new(server, nonce, mut out) {
+        .Some(opening) => .Upgrading { opening, login, until_ns: now_ns.saturating_add(limits.upgrade_ns) }
+        .None => .Ended { end: .Failed { outcome: .WrongAddress } }
+    }
+    let message_bytes = limits.message_bytes
+    let frames = websocket.Connection.new_client(websocket.Limits { max_frame_bytes: message_bytes, max_message_bytes: message_bytes })
+    ServerLink { limits, stage, frames, out }
+}
+
+pub fn ServerLink.unsent(link: ServerLink) -> [u8] {
+    link.out.unsent()
+}
+
+pub fn ServerLink.queued(link: ServerLink) -> u64 {
+    link.out.queued()
+}
+
+pub fn ServerLink.sent(mut link: ServerLink, count: u64, written: Written, now_ns: u64) requires count <= link.queued() {
+    link.out.advance(count)
+    if written == .AfterWaiting && count > 0u64 { alive(mut link, now_ns) }
+    end_when_flushed(mut link)
+}
+
+pub fn ServerLink.received(mut link: ServerLink, bytes: [u8], now_ns: u64) -> Vec<LinkEvent> needs { masks.Masks } {
+    let events: Vec<LinkEvent> = []
+    match move std.mem.replace(mut link.stage, .Reported) {
+        .Upgrading { opening, login, until_ns } => {
+            match opening.received(bytes) {
+                .Waiting => link.stage = .Upgrading { opening, login, until_ns }
+                .Opened { rest } => {
+                    log_in(mut link, move login, now_ns)
+                    read(mut link, rest.view_of(), now_ns, mut events)
+                }
+                .Failed { outcome } => finish(mut link, .Failed { outcome })
+            }
+        }
+        other => {
+            link.stage = other
+            if bytes.len > 0u64 { alive(mut link, now_ns) }
+            read(mut link, bytes, now_ns, mut events)
+        }
+    }
+    end_when_flushed(mut link)
+    events
+}
+
+pub fn ServerLink.connection_lost(mut link: ServerLink) {
+    match move std.mem.replace(mut link.stage, .Reported) {
+        .Upgrading { opening, .. } => match opening.connection_lost() {
+            .Failed { outcome } => finish(mut link, .Failed { outcome })
+            .Waiting | .Opened { .. } => finish(mut link, .Failed { outcome: .CouldNotConnect })
+        }
+        .LoggingIn { .. } | .Open { .. } => finish(mut link, .Failed { outcome: .ConnectionLost })
+        .Stopping { .. } => finish(mut link, .Stopped)
+        .Flushing { end, .. } => finish(mut link, end)
+        .Ended { end } => link.stage = .Ended { end }
+        .Reported => {}
+    }
+}
+
+pub fn ServerLink.time_passed(mut link: ServerLink, now_ns: u64) needs { masks.Masks } {
+    match move std.mem.replace(mut link.stage, .Reported) {
+        .Upgrading { opening, login, until_ns } => {
+            if now_ns >= until_ns {
+                finish(mut link, .Failed { outcome: .CouldNotConnect })
+            } else {
+                link.stage = .Upgrading { opening, login, until_ns }
+            }
+        }
+        .LoggingIn { until_ns } => {
+            if now_ns >= until_ns {
+                finish(mut link, .Failed { outcome: .ServerSilent })
+            } else {
+                link.stage = .LoggingIn { until_ns }
+            }
+        }
+        .Open { beat } => judge_silence(mut link, beat, now_ns)
+        .Stopping { until_ns } => {
+            if now_ns >= until_ns {
+                finish(mut link, .Stopped)
+            } else {
+                link.stage = .Stopping { until_ns }
+            }
+        }
+        .Flushing { end, until_ns } => {
+            if now_ns >= until_ns {
+                finish(mut link, end)
+            } else {
+                link.stage = .Flushing { end, until_ns }
+            }
+        }
+        .Ended { end } => link.stage = .Ended { end }
+        .Reported => {}
+    }
+}
+
+pub fn ServerLink.send(mut link: ServerLink, message: protocol.ClientMessage) needs { masks.Masks } {
+    if link.stage is .Open { .. } { send_text(mut link, message) }
+}
+
+pub fn ServerLink.close(mut link: ServerLink, now_ns: u64) needs { masks.Masks } {
+    let until_ns = now_ns.saturating_add(link.limits.close_wait_ns)
+    match move std.mem.replace(mut link.stage, .Reported) {
+        .Upgrading { .. } => finish(mut link, .Stopped)
+        .LoggingIn { .. } | .Open { .. } => {
+            link.stage = .Stopping { until_ns }
+            send_close(mut link, normal_close())
+        }
+        .Stopping { until_ns: earlier_ns } => link.stage = .Stopping { until_ns: earlier_ns }
+        .Flushing { until_ns: earlier_ns, .. } => link.stage = .Flushing { end: .Stopped, until_ns: earlier_ns }
+        .Ended { end } => link.stage = .Ended { end }
+        .Reported => {}
+    }
+}
+
+pub fn ServerLink.due_ns(link: ServerLink) -> Option<u64> {
+    match link.stage {
+        .Upgrading { until_ns, .. } => .Some(until_ns)
+        .LoggingIn { until_ns } | .Stopping { until_ns } | .Flushing { until_ns, .. } => .Some(until_ns)
+        .Open { beat } => .Some(beat.due_ns())
+        .Ended { .. } | .Reported => .None
+    }
+}
+
+pub fn ServerLink.take_end(mut link: ServerLink) -> Option<End> {
+    match move std.mem.replace(mut link.stage, .Reported) {
+        .Ended { end } => .Some(end)
+        other => {
+            link.stage = other
+            .None
+        }
+    }
+}
+
+priv fn alive(mut link: ServerLink, now_ns: u64) {
+    if link.stage is .Open { beat } {
+        let heard = beat
+        heard.heard(now_ns)
+        link.stage = .Open { beat: heard }
+    }
+}
+
+priv fn judge_silence(mut link: ServerLink, beat: heartbeat.Heartbeat, now_ns: u64) needs { masks.Masks } {
+    let kept = beat
+    if now_ns >= kept.due_ns().saturating_add(link.limits.late_ns) {
+        kept = heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns.saturating_sub(link.limits.ping_after_ns))
+    }
+    let found = kept.beat(now_ns)
+    link.stage = .Open { beat: kept }
+    match found {
+        .Quiet => {}
+        .PingDue => send_text(mut link, .Ping)
+        .Gone => finish(mut link, .Failed { outcome: .ServerSilent })
+    }
+}
+
+priv fn heartbeat_limits(limits: Limits) -> heartbeat.Limits
+    requires limits.ping_after_ns > 0u64
+{
+    heartbeat.Limits { ping_after_ns: limits.ping_after_ns, silence_limit_ns: limits.silence_limit_ns }
+}

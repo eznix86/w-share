@@ -1,0 +1,153 @@
+namespace server_link
+
+priv fn server_close(code: u16) -> Vec<u8> {
+    try { websocket.encode_server_close(.Status { code, reason: "bye" })? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => []
+    }
+}
+
+test "our close waits for the answer of the server" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.close(SECOND)
+        let sent = sent_events(mut link)
+        let before = link.take_end()
+        let _ = link.received(server_close(1000u16).view_of(), 2u64 * SECOND)
+
+        assert sent == [close_of(1000u16)]
+        assert before == .None
+        assert link.take_end() == .Some(.Stopped)
+    }
+}
+
+test "our close gives the server five seconds" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        link.close(SECOND)
+
+        link.close(3u64 * SECOND)
+        link.time_passed(6u64 * SECOND - 1u64)
+        let early = link.take_end()
+        link.time_passed(6u64 * SECOND)
+
+        assert early == .None
+        assert link.take_end() == .Some(.Stopped)
+    }
+}
+
+test "a close during the upgrade ends at once without sending" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+
+        link.close(SECOND)
+
+        assert link.queued() == 0u64
+        assert link.take_end() == .Some(.Stopped)
+    }
+}
+
+test "a close of the server is answered and the connection is lost" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        let _ = link.received(server_close(1001u16).view_of(), SECOND)
+        let sent = sent_events(mut link)
+
+        assert sent == [.Close(.Status { code: 1001u16, reason: "bye" })]
+        assert link.take_end() == failed(.ConnectionLost)
+    }
+}
+
+test "a close that the server never reads ends after five seconds" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let _ = link.received(server_close(1000u16).view_of(), SECOND)
+
+        link.time_passed(6u64 * SECOND)
+
+        assert link.take_end() == failed(.ConnectionLost)
+        assert link.queued() == 0u64
+    }
+}
+
+test "a message of sixteen mebibytes is accepted" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let head = r#"{"type":"pong","pad":""#
+        let pad = protocol.MAX_WS_MESSAGE_BYTES - head.len() - 2u64
+        let text = std.bytes.of_str(head)
+        for _ in 0u64..pad { text.push(97u8) }
+        text.push_str("\"}")
+
+        let _ = link.received(websocket.encode_server_binary(text.view_of()).view_of(), SECOND)
+
+        assert text.len() == 16_777_216u64
+        assert link.take_end() == .None
+        assert link.queued() == 0u64
+    }
+}
+
+test "a message above the limit closes with 1009" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits { message_bytes: 256u64 })
+        let large: str = "x"
+        for _ in 0u64..9u64 { large.push(large.clone()) }
+
+        let _ = link.received(websocket.encode_server_text(large).view_of(), SECOND)
+        let sent = sent_events(mut link)
+
+        assert sent == [close_of(1009u16)]
+        assert link.take_end() == failed(.OtherProtocol)
+    }
+}
+
+test "output that the server never takes ends the link at the limit" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits { queued_bytes: 200u64 })
+
+        for _ in 0u64..20u64 { link.send(.Ping) }
+
+        assert link.take_end() == failed(.ConnectionLost)
+        assert link.queued() == 0u64
+    }
+}
+
+priv fn noise(mut random: std.rand.Rng) -> Vec<u8> {
+    let messages: Vec<protocol.ServerMessage> = [registered(), request_message(), protocol.ServerMessage.failure(.AuthFailed), .Ping]
+    let bytes: Vec<u8> = []
+    match random.below(4u64) {
+        0u64 => bytes.append_move(std.bytes.of_str(SWITCH))
+        1u64 | 2u64 => bytes.append_move(from_server(messages[random.below(4u64)]))
+        _ => for _ in 0u64..random.below(12u64) { bytes.push(random.below(256u64).to_u8()) }
+    }
+    bytes
+}
+
+test "any input and any order of events end the link at most once and keep it ended" (seed: u64) {
+    provide { masks.Masks.Counting } {
+        let random = std.rand.seeded(seed)
+        for _ in 0u64..100u64 {
+            let link = connecting(Limits {})
+            let now: u64 = 0u64
+            let ends: u64 = 0u64
+            for _ in 0u64..40u64 {
+                now += random.below(20u64) * SECOND
+                match random.below(8u64) {
+                    0u64 => link.time_passed(now)
+                    1u64 => link.send(.Ping)
+                    2u64 => if random.below(8u64) == 0u64 { link.close(now) }
+                    3u64 => if random.below(8u64) == 0u64 { link.connection_lost() }
+                    4u64 => link.sent(random.below(link.queued() + 1u64), .AfterWaiting, now)
+                    _ => {
+                        let events = link.received(noise(mut random).view_of(), now)
+                        assert ends == 0u64 || events.len() == 0u64
+                    }
+                }
+                if link.take_end() is .Some(_) { ends += 1u64 }
+                assert ends == 0u64 || (link.queued() == 0u64 && link.due_ns() == .None)
+                assert ends <= 1u64
+            }
+        }
+    }
+}

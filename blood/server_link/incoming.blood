@@ -1,0 +1,58 @@
+namespace server_link
+
+priv fn log_in(mut link: ServerLink, move login: Login, now_ns: u64) needs { masks.Masks } {
+    link.stage = .LoggingIn { until_ns: now_ns.saturating_add(link.limits.login_ns) }
+    let Login { token, auth, name } = move login
+    send_text(mut link, .Register { token: token.expose().to_owned(), auth: move auth, name: move name })
+}
+
+priv fn read(mut link: ServerLink, bytes: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    if !(link.stage is .LoggingIn { .. } | .Open { .. } | .Stopping { .. }) { return }
+    let found = link.frames.receive(bytes)
+    for event in move found {
+        take_frame(mut link, move event, now_ns, mut events)
+    }
+}
+
+priv fn take_frame(mut link: ServerLink, move event: websocket.Event, now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    if link.stage is .Stopping { until_ns } {
+        if event is .Close(_) | .Failure { .. } { link.stage = .Flushing { end: .Stopped, until_ns } }
+        return
+    }
+    if !(link.stage is .LoggingIn { .. } | .Open { .. }) { return }
+    match move event {
+        .Text(text) => take_message(mut link, std.bytes.of_str(text).view_of(), now_ns, mut events)
+        .Binary(data) => take_message(mut link, data.view_of(), now_ns, mut events)
+        .Ping(payload) => send_pong(mut link, payload.view_of())
+        .Pong(_) => {}
+        .Close(status) => give_up(mut link, move status, .ConnectionLost, now_ns)
+        .Failure { code } => give_up(mut link, .Status { code, reason: "" }, .OtherProtocol, now_ns)
+    }
+}
+
+priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    let .Accepted { message } = protocol.decode_server_message(payload) else { return }
+    match move message {
+        .Failure { code, message: text } => {
+            if link.stage is .LoggingIn { .. } {
+                give_up(mut link, normal_close(), reconnect.outcome_of_failure(code, text), now_ns)
+            } else {
+                events.push(.ServerError)
+            }
+        }
+        .Registered { subdomain, url } => {
+            if !(link.stage is .LoggingIn { .. }) { return }
+            link.stage = .Open { beat: heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns) }
+            events.push(.Registered { subdomain, url })
+        }
+        .Request { id, method, path, headers, body } => pass_on(link, .Request { id, method, path, headers, body }, mut events)
+        .ProxyOpen { id, path, headers } => pass_on(link, .ProxyOpen { id, path, headers }, mut events)
+        .ProxyData { id, kind, data } => pass_on(link, .ProxyData { id, kind, data }, mut events)
+        .ProxyClose { id, code, reason } => pass_on(link, .ProxyClose { id, code, reason }, mut events)
+        .AuthOk | .Ping | .Pong => {}
+    }
+}
+
+priv fn pass_on(link: ServerLink, move message: protocol.ServerMessage, mut events: Vec<LinkEvent>) {
+    if link.stage is .Open { .. } { events.push(.Message { message }) }
+}

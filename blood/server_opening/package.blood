@@ -1,0 +1,13 @@
+Package {
+    name: "server_opening"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+    test_deps: [Dep { name: "protocol", caps: [] }]
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "server_link"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "heartbeat", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "send_queue", caps: [] }
+        Dep { name: "server_opening", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}
