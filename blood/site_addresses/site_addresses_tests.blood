@@ -1,0 +1,102 @@
+namespace site_addresses
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv fn found() -> lookup.Outcome {
+    .Found { addresses: [std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([10u8, 0u8, 0u8, 1u8]))] }
+}
+
+priv fn said(joined: Joined) -> str {
+    match joined {
+        .Known { found } => "$found"
+        .MustAsk => "ask"
+        .Waiting => "wait"
+    }
+}
+
+test "the address is asked for once, and the answer goes to all who wait, in their order" {
+    let book = Book.new("site.test")
+    let first = said(book.join(2u64, 0u64))
+    let second = said(book.join(1u64, SECOND))
+
+    let (released, _) = book.answer(found(), 2u64 * SECOND)
+
+    assert first == "ask" && second == "wait"
+    assert released == [1u64, 2u64]
+    assert book.waiting_len() == 0u64
+}
+
+test "a lookup that fails gives back everyone who waits, with its failure" {
+    let cases: Vec<(lookup.Outcome, Found)> = [
+        (.NotFound, .NameNotFound),
+        (.NoAnswer, .Unreachable),
+        (.Other, .Unreachable),
+    ]
+    for (outcome, expected) in cases {
+        let book = Book.new("site.test")
+        let _ = book.join(1u64, 0u64)
+        let _ = book.join(2u64, 0u64)
+
+        let (released, failure) = book.answer(outcome, SECOND)
+
+        assert released == [1u64, 2u64]
+        assert failure == expected
+    }
+}
+
+test "an answer is good for ten seconds and not one moment longer" {
+    let outcomes: Vec<lookup.Outcome> = [found(), .NotFound]
+    for outcome in outcomes {
+        let book = Book.new("site.test")
+        let _ = book.join(1u64, 0u64)
+        let _ = book.answer(outcome, SECOND)
+
+        let inside = said(book.join(2u64, SECOND + KEPT_NS - 1u64))
+        let after = said(book.join(3u64, SECOND + KEPT_NS))
+
+        assert inside != "ask" && inside != "wait"
+        assert after == "ask"
+    }
+}
+
+test "a lookup without an answer is asked again by the next start" {
+    let book = Book.new("site.test")
+    let _ = book.join(1u64, 0u64)
+    let _ = book.answer(.NoAnswer, SECOND)
+
+    let next = said(book.join(2u64, SECOND))
+
+    assert next == "ask"
+}
+
+test "one who left is not given the answer, and the question stays open" {
+    let book = Book.new("site.test")
+    let _ = book.join(1u64, 0u64)
+    book.leave(1u64)
+
+    let next = said(book.join(2u64, 0u64))
+    let (released, _) = book.answer(found(), SECOND)
+
+    assert next == "wait"
+    assert released == [2u64]
+}
+
+test "an answer that nobody asked for changes nothing" {
+    let book = Book.new("site.test")
+
+    let (released, _) = book.answer(found(), 0u64)
+
+    assert released.len() == 0u64
+    assert said(book.join(1u64, 0u64)) == "ask"
+}
+
+test "an address that is typed needs no question" {
+    let hosts: [str; 2] = ["127.0.0.1", "::1"]
+    for host in hosts {
+        let book = Book.new(host)
+
+        let joined = book.join(1u64, 0u64)
+
+        assert joined is .Known { found: .Addresses { .. } }
+    }
+}

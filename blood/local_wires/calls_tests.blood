@@ -1,0 +1,181 @@
+namespace local_wires
+
+test "a call is carried to the site and ends once with its answer" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("ping"), moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let asked = text_of(arrived(peer))
+        send(peer, ANSWER)
+
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        assert asked == "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 4\r\n\r\nping"
+        let expected: Vec<str> = ["call 1: 200 hello"]
+        assert shown(said) == expected
+        assert wires.open_count() == 0u64 && wires.waiting_bytes() == 0u64 && wires.due_ns() == .None
+        assert closed(peer)
+    }
+}
+
+test "an event of the wire that had the slot before is not given to the new one" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("old"), moment(0u64))
+        let old = wires.ids.lookup("1") ?? 0u64
+        wires.end_call(id("1"))
+        let gone = accepted(server)?
+        defer std.sys.Net.close_quiet(move gone)
+        said.append_move(wires.start_call(mut poller, id("2"), request("new"), moment(0u64)))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        let events: Vec<std.sys.PollEvent> = [std.sys.PollEvent {
+            token: std.sys.Token { raw: wire_slots.token(old, 1u64) },
+            readable: false,
+            writable: true,
+            hangup: false,
+            error: false,
+        }]
+
+        said.append_move(wires.ready(mut poller, events.view_of(), SECOND))
+
+        assert wire_slots.slot_of(wires.ids.lookup("2") ?? 0u64) == wire_slots.slot_of(old)
+        assert arrived(peer).len() == 0u64
+        assert said.len() == 0u64
+    }
+}
+
+test "a wire gets one turn in a round, also when it is due in the same round" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.wire.turn_bytes = 30u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request(""), moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send(peer, ANSWER)
+        wires.alarms.set(wires.ids.lookup("1") ?? 0u64, 0u64)
+
+        one_round(mut wires, mut poller, SECOND, mut said)
+        let after_one = said.len()
+        one_round(mut wires, mut poller, SECOND, mut said)
+
+        assert after_one == 0u64
+        let expected: Vec<str> = ["call 1: 200 hello"]
+        assert shown(said) == expected
+    }
+}
+
+test "an ended call says nothing and its connection is closed" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("ping"), moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let _ = arrived(peer)
+
+        wires.end_call(id("1"))
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        assert said.len() == 0u64 && wires.open_count() == 0u64
+        assert closed(peer)
+    }
+}
+
+test "an id that is unknown, over, or of the other kind does nothing" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("ping"), moment(0u64))
+
+        wires.end_call(id("9"))
+        said.append_move(wires.end_stream(mut poller, id("1"), 0u64))
+        said.append_move(wires.to_stream(mut poller, id("1"), visitor("x"), 0u64))
+        said.append_move(wires.to_stream(mut poller, id("9"), visitor("x"), 0u64))
+
+        assert said.len() == 0u64 && wires.open_count() == 1u64
+    }
+}
+
+test "a site that nobody listens on ends the call once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("ping"), moment(0u64))
+
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let expected: Vec<str> = ["call 1: Failure.CannotConnect"]
+        assert shown(said) == expected
+        assert wires.open_count() == 0u64
+    }
+}
+
+test "with no free slot a start ends at once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.wires = 1u64
+        let wires = wires_to("site.test:8000", move limits)?
+        defer wires.close()
+        let _ = wires.start_call(mut poller, id("1"), request("one"), moment(0u64))
+
+        let said = wires.start_call(mut poller, id("2"), request("two"), moment(0u64))
+        said.append_move(wires.start_stream(mut poller, id("3"), "/", [], moment(0u64)))
+
+        let expected: Vec<str> = ["call 2: Failure.CannotConnect", "stream 3 ends [close 0]"]
+        assert shown(said) == expected
+    }
+}
+
+test "a start that was ended while it waited gets no connection from the answer" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("site.test:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request("one"), moment(0u64))
+        said.append_move(wires.start_stream(mut poller, id("2"), "/", [], moment(0u64)))
+        said.clear()
+
+        wires.end_call(id("1"))
+        said.append_move(wires.end_stream(mut poller, id("2"), SECOND))
+        said.append_move(wires.addresses_answered(mut poller, address_found(), moment(SECOND)))
+
+        assert said.len() == 0u64
+        assert !pending(server) && wires.open_count() == 0u64
+    }
+}

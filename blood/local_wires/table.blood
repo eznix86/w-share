@@ -1,0 +1,35 @@
+namespace local_wires
+
+fn LocalWires.take(mut wires: LocalWires, key: u64) -> Option<Entry> {
+    if !wires.slots.holds(key) { return .None }
+    let slot = wire_slots.slot_of(key)
+    std.mem.replace<Option<Entry>>(mut wires.entries[slot], .None)
+}
+
+fn LocalWires.put(mut wires: LocalWires, key: u64, move entry: Entry) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls }
+    requires wires.slots.holds(key)
+{
+    let slot = wire_slots.slot_of(key)
+    if wires.entries.len() <= slot {
+        wires.entries.reserve(slot + 1u64 - wires.entries.len())
+        while wires.entries.len() <= slot { wires.entries.push_linear(.None) }
+    }
+    let before = std.mem.replace<Option<Entry>>(mut wires.entries[slot], .Some(move entry))
+    assert_vacant(move before)
+}
+
+priv fn assert_vacant(move entry: Option<Entry>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    if move entry is .Some(found) {
+        discard(move found)
+        assert false
+    }
+}
+
+fn discard_all(move entry: Option<Entry>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    if move entry is .Some(found) { discard(move found) }
+}
+
+priv fn discard(move entry: Entry) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let Entry { body, .. } = move entry
+    if move body is .Wire { wire } { wire.close() }
+}

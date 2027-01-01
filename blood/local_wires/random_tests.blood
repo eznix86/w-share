@@ -1,0 +1,156 @@
+namespace local_wires
+
+priv struct Record {
+    calls: Set<str> = Set.new(),
+    streams: Set<str> = Set.new(),
+    started: u64 = 0u64,
+    now_ns: u64 = SECOND,
+}
+
+priv fn accept_all(server: std.os.Fd, mut peers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    loop {
+        let found = try std.sys.Net.accept(server)
+        match move found {
+            .Ok(peer) => {
+                std.sys.Net.set_nonblocking(peer, true) ?? ()
+                peers.push_linear(move peer)
+            }
+            .Err(_) => break
+        }
+    }
+}
+
+priv fn close_peers(move peers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    std.Vec.drain_with(move peers) { move peer => std.sys.Net.close_quiet(move peer) }
+}
+
+priv fn serve_all(peers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for at in 0u64..peers.len() { serve(peers[at]) }
+}
+
+priv fn serve(peer: std.os.Fd) needs { std.sys.Net } {
+    let opening = text_of(arrived(peer))
+    if opening.starts_with("POST") {
+        send(peer, ANSWER)
+    } else if opening.starts_with("GET") {
+        try { send_switch(peer, opening)? } catch { websocket.InvalidKey { .. } => assert false }
+    } else {
+        std.sys.Net.send(peer, websocket.encode_server_text("hi").view_of()) ?? ()
+    }
+}
+
+priv fn close_last(mut peers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    if peers.len() == 0u64 { return }
+    match try peers.pop_linear() {
+        .Ok(peer) => std.sys.Net.close_quiet(move peer)
+        .Err(_) => {}
+    }
+}
+
+priv fn one_of(names: Set<str>, pick: u64) -> str {
+    let all: Vec<str> = [name.clone() for name in names.items_view()]
+    if all.len() == 0u64 { return "none" }
+    all[pick % all.len()].clone()
+}
+
+priv fn checked_off(said: Vec<Said>, mut calls: Set<str>, mut streams: Set<str>) {
+    for item in said {
+        match item {
+            .CallEnded { id, .. } => {
+                let name: str = id.clone()
+                assert calls.remove(name)
+            }
+            .StreamSaid { id, .. } => {
+                let name: str = id.clone()
+                assert streams.contains(name)
+            }
+            .StreamEnded { id, .. } => {
+                let name: str = id.clone()
+                assert streams.remove(name)
+            }
+            .NeedAddresses { .. } => {}
+        }
+    }
+}
+
+test "in any order of starts, ends, events and time each start has one end and no slot is lost" (seed: u64, mut t: std.Tape) {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.wires = 6u64
+        limits.waiting_bytes = 1_500u64
+        let wires = wires_to("site.test:8000", move limits)?
+        defer wires.close()
+        let record = Record {}
+        let peers = Vec.new_linear<std.os.Fd>()
+        let said: Vec<Said> = []
+        let outcomes: Vec<lookup.Outcome> = [address_found(), address_found(), .NotFound, .NoAnswer]
+        for _ in 0u64..60u64 {
+            let name = "${record.started}"
+            let pick = t.pick(16u64)
+            match t.pick(14u64) {
+                0u64 => {
+                    record.started += 1u64
+                    let _ = record.calls.insert(name.clone())
+                    said.append_move(wires.start_call(mut poller, id(name), request("ping"), moment(record.now_ns)))
+                }
+                1u64 => {
+                    record.started += 1u64
+                    let _ = record.streams.insert(name.clone())
+                    said.append_move(wires.start_stream(mut poller, id(name), "/", [], moment(record.now_ns)))
+                }
+                2u64 | 11u64 => said.append_move(wires.addresses_answered(mut poller, outcomes[pick % 4u64].clone(), moment(record.now_ns)))
+                3u64 => {
+                    let ended = one_of(record.calls, pick)
+                    wires.end_call(id(ended))
+                    let _ = record.calls.remove(ended)
+                }
+                4u64 => {
+                    let ended = one_of(record.streams, pick)
+                    said.append_move(wires.end_stream(mut poller, id(ended), record.now_ns))
+                    checked_off(said, mut record.calls, mut record.streams)
+                    said.clear()
+                    let _ = record.streams.remove(ended)
+                }
+                5u64 => said.append_move(wires.to_stream(mut poller, id(one_of(record.streams, pick)), visitor(filled(pick * 40u64)), record.now_ns))
+                6u64 | 12u64 | 13u64 => {
+                    one_round(mut wires, mut poller, record.now_ns, mut said)
+                    accept_all(server, mut peers)
+                    one_round(mut wires, mut poller, record.now_ns, mut said)
+                    serve_all(peers)
+                    rounds(mut wires, mut poller, record.now_ns, mut said)
+                }
+                7u64 => {
+                    accept_all(server, mut peers)
+                    close_last(mut peers)
+                }
+                8u64 => record.now_ns += if pick == 0u64 { 11u64 * SECOND } else { SECOND / 10u64 }
+                9u64 => said.append_move(if pick < 8u64 { wires.pause(mut poller, record.now_ns) } else { wires.go_on(mut poller, record.now_ns) })
+                _ => one_round(mut wires, mut poller, record.now_ns, mut said)
+            }
+            checked_off(said, mut record.calls, mut record.streams)
+            said.clear()
+            assert wires.open_count() >= record.calls.len() + record.streams.len()
+            assert wires.bytes.over(1_500u64) == .None
+        }
+
+        said.append_move(wires.addresses_answered(mut poller, .NoAnswer, moment(record.now_ns)))
+        said.append_move(wires.go_on(mut poller, record.now_ns))
+        accept_all(server, mut peers)
+        close_peers(move peers)
+        for _ in 0u64..6u64 {
+            record.now_ns += 40u64 * SECOND
+            one_round(mut wires, mut poller, record.now_ns, mut said)
+        }
+        checked_off(said, mut record.calls, mut record.streams)
+
+        assert record.calls.len() == 0u64
+        assert record.streams.len() == 0u64
+        assert wires.open_count() == 0u64
+        assert wires.waiting_bytes() == 0u64
+        assert wires.due_ns() == .None
+    }
+}

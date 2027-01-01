@@ -1,0 +1,158 @@
+namespace local_wires
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const ANSWER: str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+
+priv fn moment(now_ns: u64) -> local_dial.Moment {
+    local_dial.Moment { now_ns, wall: std.time.Timestamp { ns: 0i64 } }
+}
+
+priv fn id(text: str) -> protocol.RequestId { protocol.RequestId(text.clone()) }
+
+priv fn wires_to(target: str, move limits: Limits) -> LocalWires fails { addresses.AddressError } {
+    let site = local_site.LocalSite { target: addresses.parse_target(target)?, host_mode: .Rewrite, tunnel_auth: .Open }
+    LocalWires.new(move site, .Plain, move limits)
+}
+
+priv fn request(body: str) -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: "POST",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Ordinary { body: std.bytes.of_str(body) },
+    }
+}
+
+priv fn address_found() -> lookup.Outcome {
+    .Found { addresses: [std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]))] }
+}
+
+priv fn listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(8000u16), std.sys.ListenOptions { backlog: 64i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    std.sys.Net.set_nonblocking(server, true)?
+    move server
+}
+
+priv fn accepted(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(server)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.set_nonblocking(peer, true)?
+    move peer
+}
+
+priv fn arrived(peer: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break }
+            .Err(_) => break
+        }
+    }
+    move got
+}
+
+priv fn text_of(bytes: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(bytes.view_of()) }
+
+priv fn closed(peer: std.os.Fd) -> bool needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break true }
+            .Err(error) => break !(error.kind is .WouldBlock)
+        }
+    }
+}
+
+priv fn send(peer: std.os.Fd, text: str) needs { std.sys.Net } {
+    std.sys.Net.send(peer, std.bytes.of_str(text).view_of()) ?? ()
+}
+
+priv fn read_by_site(bytes: std.bytes.Bytes) -> Vec<websocket.Event> {
+    let site = websocket.Connection.new(websocket.Limits { max_frame_bytes: 65_536u64, max_message_bytes: 65_536u64 })
+    site.receive(bytes.view_of())
+}
+
+priv fn one_round(mut wires: LocalWires, mut poller: std.sys.Poller, now_ns: u64, mut said: Vec<Said>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = try std.sys.Poll.wait(mut poller, mut events, .Some(0u64))
+    said.append_move(wires.ready(mut poller, events.view_of(), now_ns))
+    said.append_move(wires.time_passed(mut poller, now_ns))
+}
+
+priv fn rounds(mut wires: LocalWires, mut poller: std.sys.Poller, now_ns: u64, mut said: Vec<Said>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    for _ in 0u64..4u64 { one_round(mut wires, mut poller, now_ns, mut said) }
+}
+
+priv fn shown(said: Vec<Said>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for item in said {
+        lines.push(match item {
+            .CallEnded { id, outcome } => {
+                let name: str = id.clone()
+                let end = match outcome {
+                    .Received { response } => "${response.status} ${std.text.from_utf8_lossy(response.body.view_of())}"
+                    .Failed { failure } => "$failure"
+                }
+                "call $name: $end"
+            }
+            .StreamSaid { id, messages } => {
+                let name: str = id.clone()
+                "stream $name says ${spoken(messages)}"
+            }
+            .StreamEnded { id, last_messages } => {
+                let name: str = id.clone()
+                "stream $name ends ${spoken(last_messages)}"
+            }
+            .NeedAddresses { host } => "need $host"
+        })
+    }
+    lines
+}
+
+priv fn spoken(messages: Vec<protocol.ClientMessage>) -> str {
+    let text: str = ""
+    for message in messages {
+        text = match message {
+            .ProxyData { data, .. } => "$text[${std.text.from_utf8_lossy(data.view_of())}]"
+            .ProxyClose { code, .. } => "$text[close ${code ?? 0i64}]"
+            _ => "$text[other]"
+        }
+    }
+    text
+}
+
+priv fn visitor(text: str) -> local_frames.FromVisitor {
+    .Data { kind: .Text, data: std.bytes.of_str(text) }
+}
+
+priv fn filled(length: u64) -> str {
+    let text: str = ""
+    for _ in 0u64..length { text.push_byte('x') }
+    text
+}
+
+priv fn send_switch(peer: std.os.Fd, opening: str) needs { std.sys.Net } fails { websocket.InvalidKey } {
+    let mark = "Sec-WebSocket-Key: "
+    let key: str = ""
+    for line in opening.split("\r\n") {
+        if line.starts_with(mark) { key = line[mark.len()..line.len()].clone() }
+    }
+    let accept = websocket.accept_key(key)?
+    send(peer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+}
+
+priv fn pending(server: std.os.Fd) -> bool needs { std.sys.Net } {
+    let found = try std.sys.Net.accept(server)
+    match move found {
+        .Ok(peer) => {
+            std.sys.Net.close_quiet(move peer)
+            true
+        }
+        .Err(_) => false
+    }
+}

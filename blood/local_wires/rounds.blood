@@ -1,0 +1,91 @@
+namespace local_wires
+
+pub fn LocalWires.ready(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    events: [std.sys.PollEvent],
+    now_ns: u64,
+) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    for ready in wires.slots.batch(events) {
+        let .Some(entry) = wires.take(ready.key) else { continue }
+        let Entry { kind, owner, body } = move entry
+        let next: Body = match move body {
+            .Waiting { work } => .Waiting { work: move work }
+            .Wire { wire } => {
+                wire.ready(ready.attempt, ready.event, now_ns)
+                let _ = wires.turned.insert(ready.key)
+                .Wire { wire: move wire }
+            }
+        }
+        wires.put(ready.key, Entry { kind, owner: move owner, body: move next })
+        wires.settle(mut poller, ready.key, now_ns)
+    }
+    wires.report()
+}
+
+pub fn LocalWires.time_passed(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    let due: Vec<u64> = []
+    while wires.alarms.take_due(now_ns) is .Some(key) { due.push(key) }
+    for key in due {
+        let .Some(entry) = wires.take(key) else { continue }
+        let Entry { kind, owner, body } = move entry
+        let next: Body = match move body {
+            .Waiting { work } => {
+                work.time_passed(now_ns)
+                .Waiting { work: move work }
+            }
+            .Wire { wire } => {
+                if !wires.turned.contains(key) { wire.time_passed(now_ns) }
+                .Wire { wire: move wire }
+            }
+        }
+        wires.put(key, Entry { kind, owner: move owner, body: move next })
+        wires.settle(mut poller, key, now_ns)
+    }
+    wires.turned = Set.new()
+    wires.report()
+}
+
+pub fn LocalWires.pause(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    wires.read_as(mut poller, .Paused, now_ns)
+    wires.report()
+}
+
+pub fn LocalWires.go_on(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    wires.read_as(mut poller, .Flowing, now_ns)
+    wires.report()
+}
+
+priv fn LocalWires.read_as(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    reading: local_wire.Reading,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    wires.reading = reading
+    for key in wires.slots.keys() {
+        let .Some(entry) = wires.take(key) else { continue }
+        let Entry { kind, owner, body } = move entry
+        let next: Body = match move body {
+            .Waiting { work } => .Waiting { work: move work }
+            .Wire { wire } => {
+                wire.set_reading(reading)
+                .Wire { wire: move wire }
+            }
+        }
+        wires.put(key, Entry { kind, owner: move owner, body: move next })
+        wires.settle(mut poller, key, now_ns)
+    }
+}

@@ -1,0 +1,92 @@
+namespace local_wires
+
+pub const RETIRE_NS: u64 = 5_000_000_000u64
+pub const WAITING_BYTES: u64 = 134_217_728u64
+
+pub struct Limits {
+    pub wire: local_wire.Limits = local_wire.Limits {},
+    pub call: local_call.Limits = local_call.Limits {},
+    pub stream: local_stream.Limits = local_stream.Limits {},
+    pub waiting_bytes: u64 = WAITING_BYTES,
+    pub wires: u64 = 4_096u64,
+}
+
+@derive(std.Eq)
+pub enum Said {
+    CallEnded { id: protocol.RequestId, outcome: local_call.Outcome }
+    StreamSaid { id: protocol.RequestId, messages: Vec<protocol.ClientMessage> }
+    StreamEnded { id: protocol.RequestId, last_messages: Vec<protocol.ClientMessage> }
+    NeedAddresses { host: str }
+}
+
+priv enum Owner {
+    Live { id: str }
+    Retired { until_ns: u64 }
+}
+
+priv enum Body {
+    Waiting { work: local_work.Work }
+    Wire { wire: local_wire.LocalWire }
+}
+
+priv struct Entry {
+    kind: wire_bytes.Kind,
+    owner: Owner,
+    body: Body,
+}
+
+pub linear struct LocalWires {
+    priv site: local_site.LocalSite,
+    priv security: local_dial.Security,
+    priv limits: Limits,
+    priv book: site_addresses.Book,
+    priv slots: wire_slots.Slots,
+    priv entries: Vec<Option<Entry>>,
+    priv ids: Map<str, u64>,
+    priv alarms: alarms.Alarms,
+    priv bytes: wire_bytes.Totals,
+    priv turned: Set<u64>,
+    priv reading: local_wire.Reading,
+    priv said: Vec<Said>,
+}
+
+pub fn LocalWires.new(move site: local_site.LocalSite, move security: local_dial.Security, move limits: Limits) -> LocalWires {
+    let book = site_addresses.Book.new(site.target.host)
+    LocalWires {
+        site: move site,
+        security: move security,
+        limits: move limits,
+        book: move book,
+        slots: wire_slots.Slots.new(limits.wires),
+        entries: Vec.new_linear<Option<Entry>>(),
+        ids: Map.new(),
+        alarms: alarms.Alarms.new(),
+        bytes: wire_bytes.Totals.new(),
+        turned: Set.new(),
+        reading: .Flowing,
+        said: [],
+    }
+}
+
+pub fn LocalWires.open_count(wires: LocalWires) -> u64 {
+    wires.slots.len()
+}
+
+pub fn LocalWires.waiting_bytes(wires: LocalWires) -> u64 {
+    wires.bytes.total()
+}
+
+pub fn LocalWires.due_ns(wires: LocalWires) -> Option<u64> {
+    wires.alarms.next_due()
+}
+
+pub fn LocalWires.close(move wires: LocalWires) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    for key in wires.slots.keys() {
+        wires.remove(key)
+    }
+    let LocalWires { security, entries, .. } = move wires
+    std.Vec.drain_with(move entries) { move entry => discard_all(move entry) }
+    if move security is .Tls { roots, .. } {
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+    }
+}
