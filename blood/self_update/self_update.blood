@@ -4,6 +4,7 @@ namespace self_update
 pub enum Outcome {
     AlreadyInstalled { version: str },
     Installed { from: str, to: Option<str> },
+    NewerThanLatest { version: str, latest: str },
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -21,6 +22,9 @@ pub fn update(tag: Option<str>, running: str) -> Outcome needs { releases.Releas
     let wanted = wanted_version(tag)?
     let from = installed_version.InstalledVersion.read() ?? running.clone()
     if bare(from) == bare(wanted.text()) { return .AlreadyInstalled { version: move from } }
+    if tag == .None && !may_replace(wanted, from) {
+        return .NewerThanLatest { version: move from, latest: bare(wanted.text()) }
+    }
     install(tag)?
     .Installed { from: move from, to: installed_version.InstalledVersion.read() }
 }
@@ -35,6 +39,11 @@ priv fn wanted_version(tag: Option<str>) -> versions.Version needs { releases.Re
     } catch {
         cause => fail Failure.LookUpFailed { cause },
     }
+}
+
+priv fn may_replace(latest: versions.Version, installed: str) -> bool {
+    let .Some(current) = versions.parse_version(installed) else { return true }
+    latest.is_update_for(current)
 }
 
 priv fn install(tag: Option<str>) needs { releases.Releases, installer.Installer } fails { Failure } {

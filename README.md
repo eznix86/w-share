@@ -117,7 +117,7 @@ w-share version --json
 w-share version --text
 ```
 
-Update the installed CLI with the latest release:
+Update the installed CLI to a newer release:
 
 ```bash
 w-share update
@@ -129,7 +129,7 @@ Install a specific release with:
 w-share update v1.0.4
 ```
 
-Without a tag, `w-share update` installs the latest normal release. It does so over a pre-release too.
+A tag also installs an older version. Without a tag, `w-share update` never does. It installs the latest normal release only if that release is newer than yours.
 
 Uninstall the CLI, installed completions, and legacy `w` binary if it belongs to this project:
 

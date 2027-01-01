@@ -23,6 +23,7 @@ priv fn run_update(tag: Option<str>) -> u8 needs { releases.Releases, installed_
 priv fn report_update(outcome: self_update.Outcome) -> u8 needs { std.sys.Stdio } {
     match outcome {
         .AlreadyInstalled { version } => print("w-share $version is already installed"),
+        .NewerThanLatest { version, latest } => print("w-share $version is newer than the latest release $latest. Nothing was changed."),
         .Installed { from, to } => match to {
             .Some(now) => print("Updated w-share from $from to $now"),
             .None => 0u8,

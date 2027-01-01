@@ -1,8 +1,8 @@
 namespace update_notice
 
-priv fn line_for(latest: str) -> Option<str> {
+priv fn line_for(latest: str, running: str = "1.5.0") -> Option<str> {
     provide { releases.Releases.Fixed(latest, "") } {
-        line("1.5.0", .Plain)
+        line(running, .Plain)
     }
 }
 
@@ -20,6 +20,22 @@ test "a release that is not newer gives no line" {
     let shown = line_for(latest)
 
     assert shown == .None
+}
+
+priv struct Pair {
+    running: str,
+    latest: str,
+}
+
+test "a pre-release hears of the releases after it and of no older one" {
+    let newer = [
+        Pair { running: "2.0.0-alpha.1", latest: "v2.0.0-alpha.2" },
+        Pair { running: "2.0.0-alpha.1", latest: "v2.0.0" },
+    ]
+    let older = [Pair { running: "2.0.0-alpha.1", latest: "v1.5.8" }]
+
+    for row in newer { assert line_for(row.latest, row.running) is .Some }
+    for row in older { assert line_for(row.latest, row.running) == .None }
 }
 
 test "a failed look-up gives no line" {

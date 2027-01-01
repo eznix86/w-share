@@ -34,6 +34,18 @@ test "an update to the version that is there says so" {
     assert result.out == "w-share 9.0.0 is already installed\n"
 }
 
+test "an update that would go back says so as in its snapshot and succeeds" {
+    let installed: Vec<Option<str>> = [.Some("2.0.0-alpha.1")]
+    provide { std.sys.Host } {
+        let expected = snapshot("update-newer")?
+
+        let result = updated(["update"], "v1.5.8", move installed)?
+
+        assert result.code == 0u8
+        assert result.out == expected
+    }
+}
+
 test "the tag on the command line is the wanted version" {
     let installed: Vec<Option<str>> = [.Some("9.0.0")]
 

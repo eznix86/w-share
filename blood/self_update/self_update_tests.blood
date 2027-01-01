@@ -37,6 +37,72 @@ test "a newer latest version is installed with no tag for the script" {
     assert ran.installer == "tag=none script=the-script\n"
 }
 
+priv struct Update {
+    installed: str,
+    latest: str,
+}
+
+test "without a tag a newer latest release is installed" {
+    let updates = [
+        Update { installed: "1.5.0", latest: "v1.5.8" },
+        Update { installed: "2.0.0-alpha.1", latest: "v2.0.0-alpha.2" },
+        Update { installed: "2.0.0-alpha.1", latest: "v2.0.0" },
+    ]
+
+    for row in updates {
+        let ran = updated(.None, [.Some(row.installed.clone())], row.latest)
+
+        assert ran.installer == "tag=none script=the-script\n"
+    }
+}
+
+test "without a tag a latest release that is older changes nothing" {
+    let updates = [
+        Update { installed: "2.0.0-alpha.1", latest: "v1.5.8" },
+        Update { installed: "2.0.0", latest: "v1.5.8" },
+        Update { installed: "v1.6.0", latest: "v1.5.8" },
+    ]
+
+    for row in updates {
+        let ran = updated(.None, [.Some(row.installed.clone())], row.latest)
+
+        assert ran.result == .Ok(.NewerThanLatest { version: row.installed.clone(), latest: row.latest[1..row.latest.len()].clone() })
+        assert ran.installer == ""
+    }
+}
+
+test "a tag installs an older version too" {
+    let updates = [
+        Update { installed: "2.0.0-alpha.1", latest: "v1.5.8" },
+        Update { installed: "2.0.0", latest: "v1.0.4" },
+    ]
+
+    for row in updates {
+        let ran = updated(.Some(row.latest.clone()), [.Some(row.installed.clone())], "v2.0.0")
+
+        assert ran.installer == "tag=${row.latest} script=the-script\n"
+    }
+}
+
+test "without a tag an installed version that is not a version is replaced" {
+    let answers = ["dev", "w-share 1.5.0", ""]
+
+    for answer in answers {
+        let ran = updated(.None, [.Some(answer.clone())], "v1.5.8")
+
+        assert ran.installer == "tag=none script=the-script\n"
+    }
+}
+
+test "without a tag the running version is compared when no w-share answers" {
+    let installed: Vec<Option<str>> = [.None]
+
+    let ran = updated(.None, move installed, "v1.5.8")
+
+    assert ran.result == .Ok(.NewerThanLatest { version: "2.0.0", latest: "1.5.8" })
+    assert ran.installer == ""
+}
+
 test "a tag is given to the script as it was typed" {
     let installed: Vec<Option<str>> = [.Some("1.6.0"), .Some("1.0.4")]
 

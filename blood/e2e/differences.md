@@ -90,6 +90,7 @@ The suite above judges the server only. These points are covered by `blood test`
 | Settings read | Broken and missing look the same | Both mean nothing saved, the result tells them apart |
 | Settings file over 64 KiB | Read | Not usable |
 | `update` when the latest version cannot be read | Runs the installer without a word | An error, nothing is run |
+| `update` without a tag when the installed version is newer than the latest release | Installs the latest release, which is older | Says so and changes nothing, exit code 0 |
 | `update` with a tag that is not a version | Given to the installer | Refused before anything is fetched |
 | `update` download of the installer | Bun's own HTTPS | `curl`, at most 256 KiB |
 | Environment of the installer and of `w-share version --text` | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
