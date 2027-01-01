@@ -1,0 +1,26 @@
+namespace lookup
+
+priv fn fixed(host: str) -> Option<Vec<std.sys.IpAddr>> {
+    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(host)?) } catch { std.Malformed { .. } => .None }
+    if typed is .Some(address) { return .Some([address]) }
+    if !names_this_machine(host) { return .None }
+    let loopback: Vec<std.sys.IpAddr> = [
+        .V4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8])),
+        .V6(std.sys.Ipv6Addr.from_octets([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8])),
+    ]
+    .Some(loopback)
+}
+
+priv fn names_this_machine(host: str) -> bool {
+    std.text.eq_ignore_ascii_case(host, "localhost") || ends_in_localhost(host)
+}
+
+priv fn ends_in_localhost(host: str) -> bool {
+    let suffix = ".localhost"
+    if host.len() < suffix.len() { return false }
+    let start = host.len() - suffix.len()
+    for i in 0u64..suffix.len() {
+        if std.text.ascii_lower(host.byte(start + i)) != suffix.byte(i) { return false }
+    }
+    true
+}

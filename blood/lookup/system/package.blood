@@ -1,0 +1,8 @@
+Package {
+    name: "lookup.system"
+    caps: [.Net, .Process, .Scheduler]
+    test_caps: [.Clock]
+    deps: [
+        Dep { name: "lookup", caps: [] }
+    ]
+}

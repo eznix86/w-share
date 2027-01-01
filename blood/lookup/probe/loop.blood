@@ -1,0 +1,44 @@
+namespace lookup.probe
+
+priv const WAKE_TOKEN: u64 = 0x8000_0000_0000_0000u64
+priv const SIGNAL_TOKEN: u64 = 0x8000_0000_0000_0001u64
+
+priv fn serve(mut poller: std.sys.Poller, pairs: Pairs) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, lookup.Resolver } fails { std.sys.IoError } {
+    let started_ns = std.sys.Clock.now()
+    let questions = lookup.Questions.new()
+    let _ = questions.ask("hang.test", started_ns)
+    let quick = questions.ask("quick.test", started_ns)
+    send_on_all(pairs)?
+    let served = 0u64
+    let answered = false
+    let reported = false
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(std.sys.Poll.batch_capacity())
+    loop {
+        let now_ns = std.sys.Clock.now()
+        let timeout: Option<u64> = match questions.next_take_ns() {
+            .Some(at_ns) => .Some(at_ns.saturating_sub(now_ns))
+            .None => .None
+        }
+        let _ = std.sys.Poll.wait(mut poller, mut events, timeout)?
+        for event in events {
+            if event.token.raw == SIGNAL_TOKEN {
+                std.sys.Stdio.eprintln("stopping")
+                return 0u8
+            }
+            if event.token.raw < SOCKETS {
+                echo(pairs, event.token.raw)?
+                served += 1u64
+            }
+        }
+        while questions.take(std.sys.Clock.now()) is .Some(answer) {
+            if answer.ticket == quick && answer.outcome is .Found { answered = true }
+        }
+        if !reported && answered && served == SOCKETS {
+            reported = true
+            let back = echoed(pairs)?
+            let took_ms = (std.sys.Clock.now() - started_ns) / 1_000_000u64
+            std.sys.Stdio.eprintln("served $served, echoed $back, quick answered, $took_ms ms with one lookup hanging")
+            std.sys.Stdio.eprintln("ready")
+        }
+    }
+}

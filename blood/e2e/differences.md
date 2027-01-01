@@ -175,3 +175,11 @@ What the Blood client's request, answer and address packages do differently from
 Run `blood/e2e/linux/run.sh` (needs Docker). It builds with the pinned Blood release, runs the gates, this suite, checks of the native process and a stop as process 1. The last line starts with `LINUX OK` or `LINUX FAILED`.
 
 The Bun suite runs for comparison only, on the Bun version of the repository `Dockerfile` (1.4.5). That version accepts two `Host` headers with 200, so one test fails there. Bun 1.5.0 refuses them with 400. It is not a Linux difference.
+
+## Client
+
+| Case | Bun | Blood |
+|---|---|---|
+| Name lookup that does not answer | The runtime decides how long it waits | No answer after 10 seconds |
+| `localhost` and names that end in `.localhost` | The runtime decides | 127.0.0.1, then ::1, without a lookup |
+| Ctrl-C while a name lookup hangs | Not verified | The process ends at once and drops the lookup |

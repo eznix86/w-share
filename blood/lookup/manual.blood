@@ -1,0 +1,37 @@
+namespace lookup
+
+pub service Control {
+    fn answer(ticket: Ticket, outcome: Outcome);
+    fn started() -> Vec<(Ticket, str)>;
+}
+
+priv struct Record {
+    started: Vec<(Ticket, str)>,
+    answers: Vec<Answer>,
+}
+
+pub layer Resolver.Manual: Resolver, Control {
+    let record: std.sync.Shared<std.sync.Mutex<Record>> = std.sync.Shared.new_mutex<Record>(Record { started: [], answers: [] })
+
+    fn start(job: Job) {
+        std.sync.Shared.with_mutex(record, |mut held: Record| { held.started.push((job.ticket, job.host.clone())) })
+    }
+
+    fn finished() -> Option<Answer> {
+        std.sync.Shared.with_mutex(record, |mut held: Record| {
+            if held.answers.len() == 0u64 { return .None }
+            try { .Some(held.answers.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+        })
+    }
+
+    fn answer(ticket: Ticket, outcome: Outcome) {
+        std.sync.Shared.with_mutex(record, |mut held: Record| { held.answers.push(Answer { ticket, outcome: outcome.clone() }) })
+    }
+
+    fn started() -> Vec<(Ticket, str)> {
+        std.sync.Shared.with_mutex(record, |mut held: Record| {
+            let jobs: Vec<(Ticket, str)> = [(job.0, job.1.clone()) for job in held.started]
+            jobs
+        })
+    }
+}

@@ -1,0 +1,88 @@
+namespace lookup
+
+pub const LIMIT_NS: u64 = 10_000_000_000u64
+pub const AT_ONCE: u64 = 2u64
+
+priv enum Stage {
+    Waiting { host: str }
+    Running
+    Ready { outcome: Outcome }
+}
+
+priv struct Question {
+    ticket: Ticket,
+    until_ns: u64,
+    stage: Stage,
+}
+
+pub struct Questions {
+    priv asked: u64 = 0u64,
+    priv open: Vec<Question> = [],
+    priv running: Vec<Ticket> = [],
+}
+
+pub fn Questions.new() -> Questions { Questions {} }
+
+pub fn Questions.next_take_ns(questions: Questions) -> Option<u64> {
+    let soonest: Option<u64> = .None
+    for question in questions.open {
+        let at = if question.stage is .Ready { 0u64 } else { question.until_ns }
+        if soonest is .Some(other) && other <= at { continue }
+        soonest = .Some(at)
+    }
+    soonest
+}
+
+priv fn add(mut questions: Questions, host: str, now_ns: u64) -> Ticket {
+    questions.asked = questions.asked + 1u64
+    let ticket = Ticket { number: questions.asked }
+    let stage: Stage = match fixed(host) {
+        .Some(addresses) => .Ready { outcome: .Found { addresses: move addresses } }
+        .None => .Waiting { host: host.clone() }
+    }
+    questions.open.push(Question { ticket, until_ns: now_ns.saturating_add(LIMIT_NS), stage: move stage })
+    ticket
+}
+
+priv fn next_job(mut questions: Questions, now_ns: u64) -> Option<Job> ensures { _ => questions.running.len() <= AT_ONCE } {
+    if questions.running.len() >= AT_ONCE { return .None }
+    for i in 0u64..questions.open.len() {
+        if now_ns >= questions.open[i].until_ns { continue }
+        let .Waiting { host } = questions.open[i].stage else { continue }
+        let job = Job { ticket: questions.open[i].ticket, host: host.clone() }
+        questions.open[i].stage = .Running
+        questions.running.push(job.ticket)
+        return .Some(move job)
+    }
+    .None
+}
+
+priv fn finish(mut questions: Questions, move answer: Answer, now_ns: u64) {
+    if !forget_running(mut questions, answer.ticket) { return }
+    for i in 0u64..questions.open.len() {
+        if questions.open[i].ticket == answer.ticket && now_ns < questions.open[i].until_ns {
+            questions.open[i].stage = .Ready { outcome: answer.outcome.clone() }
+        }
+    }
+}
+
+priv fn forget_running(mut questions: Questions, ticket: Ticket) -> bool {
+    let before = questions.running.len()
+    questions.running.retain { other => other != ticket }
+    questions.running.len() < before
+}
+
+priv fn settled(mut questions: Questions, now_ns: u64) -> Option<Answer> {
+    for i in 0u64..questions.open.len() {
+        let outcome: Outcome = match questions.open[i].stage {
+            .Ready { outcome } => outcome.clone()
+            .Waiting | .Running => {
+                if now_ns < questions.open[i].until_ns { continue }
+                .NoAnswer
+            }
+        }
+        let question = try { questions.open.remove(i)? } catch { std.NotFound { .. } => return .None }
+        return .Some(Answer { ticket: question.ticket, outcome: move outcome })
+    }
+    .None
+}

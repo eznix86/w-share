@@ -1,0 +1,68 @@
+namespace lookup.system
+
+priv const WOKEN: u64 = 9u64
+priv const HANG: std.time.Duration = std.time.millis(600)
+
+priv layer Names: std.sys.Dns needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "slow.test" { std.sys.Clock.sleep(HANG) }
+        if host == "missing.test" { fail std.sys.DnsError.NotFound { host: host.clone() } }
+        if host == "broken.test" { fail std.sys.DnsError.ServerFailure { host: host.clone() } }
+        if host == "garbled.test" { return ["not an address"] }
+        if host == "empty.test" { return [] }
+        ["192.0.2.7", "2001:db8::7"]
+    }
+}
+
+priv fn drop_codes(move codes: std.sync.Shared<std.sync.Mutex<Vec<u8>>>) { codes.release_mutex() }
+
+priv layer Exits(move codes: std.sync.Shared<std.sync.Mutex<Vec<u8>>>): std.sys.Process needs { std.sys.Process } {
+    defer drop_codes(move codes)
+
+    fn exit(code: u8) {
+        codes.with_mutex { mut held => held.push(code) }
+    }
+    ..
+}
+
+priv struct Seen {
+    woken: bool,
+    outcome: Option<lookup.Outcome>,
+}
+
+priv fn until_taken(mut poller: std.sys.Poller, mut questions: lookup.Questions, ticket: lookup.Ticket) -> Seen needs { std.sys.Poll, std.sys.Clock, lookup.Resolver } {
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(8u64)
+    loop {
+        let count = std.sys.Poll.wait(mut poller, mut events, .Some(5_000_000_000u64)) ?? 0u64
+        let woken = count > 0u64 && events[0u64].token.raw == WOKEN
+        while questions.take(std.sys.Clock.now()) is .Some(answer) {
+            if answer.ticket == ticket { return Seen { woken, outcome: .Some(answer.outcome.clone()) } }
+        }
+        if !woken { return Seen { woken, outcome: .None } }
+    }
+}
+
+priv fn asked_and_taken(host: str, mut poller: std.sys.Poller) -> Seen needs { std.sys.Poll, std.sys.Clock, lookup.Resolver } {
+    let questions = lookup.Questions.new()
+    let ticket = questions.ask(host, std.sys.Clock.now())
+    until_taken(mut poller, mut questions, ticket)
+}
+
+priv fn outcomes_of(hosts: Vec<str>, mut poller: std.sys.Poller) -> Vec<lookup.Outcome> needs { std.sys.Poll, std.sys.Clock, lookup.Resolver } {
+    let found: Vec<lookup.Outcome> = []
+    for host in hosts {
+        let seen = asked_and_taken(host, mut poller)
+        if seen.outcome is .Some(outcome) { found.push(outcome.clone()) }
+    }
+    found
+}
+
+priv fn quick_beside_slow(mut poller: std.sys.Poller) -> (Seen, bool) needs { std.sys.Poll, std.sys.Clock, lookup.Resolver } {
+    let questions = lookup.Questions.new()
+    let slow = questions.ask("slow.test", std.sys.Clock.now())
+    let quick = questions.ask("share.test", std.sys.Clock.now())
+    let first = until_taken(mut poller, mut questions, quick)
+    let slow_still_open = questions.next_take_ns().is_some()
+    let _ = slow
+    (first, slow_still_open)
+}

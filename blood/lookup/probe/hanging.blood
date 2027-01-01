@@ -1,0 +1,8 @@
+namespace lookup.probe
+
+priv layer Hanging: std.sys.Dns needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if host == "hang.test" { std.sys.Clock.sleep(std.time.seconds(30)) }
+        ["127.0.0.1"]
+    }
+}
