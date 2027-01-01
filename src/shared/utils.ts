@@ -51,6 +51,15 @@ export function normalizeTarget(target: string): URL {
   return new URL(`http://${trimmed}`);
 }
 
+export function upstreamUrl(targetUrl: URL, path: string): URL {
+  const root = new URL(targetUrl);
+  root.pathname = "/";
+  root.search = "";
+  root.hash = "";
+
+  return new URL(`${root.href}${path.startsWith("/") ? path.slice(1) : path}`);
+}
+
 export function getSubdomainFromHost(host: string, domain: string): string | null {
   const normalizedHost = host.split(":")[0]?.toLowerCase();
   const normalizedDomain = domain.toLowerCase();
