@@ -1,7 +1,7 @@
 Package {
     name: "cli"
     entry: "w.main"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     test_caps: [.Fs]
     ffi: Ffi {}
     deps: [
@@ -12,6 +12,10 @@ Package {
         Dep { name: "prompts", caps: [.Process, .Stdio, .Tty], allow_ffi: true }
         Dep { name: "saved_settings", caps: [.Env, .Fs], allow_ffi: true }
         Dep { name: "server_check", caps: [] }
+        Dep { name: "server_check_live", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock, .Process, .Scheduler, .Stdio] }
+        Dep { name: "masks", caps: [.Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
         Dep { name: "style", caps: [] }
         Dep { name: "tunnel_request", caps: [] }
         Dep { name: "tunnel_start", caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio, .Tty], allow_ffi: true }

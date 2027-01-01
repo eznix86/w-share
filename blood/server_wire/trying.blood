@@ -8,7 +8,14 @@ fn ServerWire.connect(
     let port: u16 = wire.server.port()
     let addresses: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.from_ip(address, port) for address in found]
     let moment = server_dial.Moment { now_ns, wall: wire.wall }
-    wire.take_up(server_dial.start(wire.server.clone(), addresses.view_of(), wire.roots, moment))
+    wire.take_up(server_dial.start(wire.server.clone(), addresses.view_of(), wire.roots, asking_of(wire.login), moment))
+}
+
+priv fn asking_of(login: server_link.Login) -> address_order.Asking {
+    match login {
+        .CheckOnly { .. } => .Once
+        .Tunnel { .. } => .Repeatedly
+    }
 }
 
 fn ServerWire.take_up(mut wire: ServerWire, move dialed: server_dial.Dialed) needs { std.sys.Net, tls.Tls } {
@@ -139,16 +146,19 @@ priv fn fresh_nonce() -> Option<[u8; 16]> needs { std.sys.Random } {
 }
 
 priv fn login_again(login: server_link.Login) -> server_link.Login {
-    server_link.Login {
-        token: std.Redacted.new(login.token.expose().to_owned()),
-        auth: match login.auth {
-            .Some(auth) => .Some(protocol.Credentials { username: auth.username.clone(), password: auth.password.clone() })
-            .None => .None
-        },
-        name: match login.name {
-            .Some(name) => .Some(name.clone())
-            .None => .None
-        },
+    match login {
+        .Tunnel { token, auth, name } => .Tunnel {
+            token: std.Redacted.new(token.expose().to_owned()),
+            auth: match auth {
+                .Some(auth) => .Some(protocol.Credentials { username: auth.username.clone(), password: auth.password.clone() })
+                .None => .None
+            },
+            name: match name {
+                .Some(name) => .Some(name.clone())
+                .None => .None
+            },
+        }
+        .CheckOnly { token } => .CheckOnly { token: std.Redacted.new(token.expose().to_owned()) }
     }
 }
 

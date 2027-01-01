@@ -1,0 +1,18 @@
+Package {
+    name: "server_check_live"
+    caps: [.Fs, .Net, .Random, .Clock, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "lookup.system", caps: [.Net, .Process, .Scheduler] }
+        Dep { name: "masks", caps: [.Random] }
+        Dep { name: "one_connection", caps: [.Net, .Clock] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "server_check", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "server_reach", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -137,7 +137,7 @@ test "random address lists are each tried once within the time, whatever the clo
 
 priv fn told(failures: [line_failure.Failure]) -> Step {
     let found: Vec<std.sys.SocketAddr> = [v4(i.to_u32()) for i in 1u64..=failures.len()]
-    let order = Order.for_server(found.view_of(), 0u64)
+    let order = Order.for_server(found.view_of(), .Repeatedly, 0u64)
     let step = order.first(0u64)
     for failure in failures { step = order.after(failure, 0u64) }
     step
@@ -145,7 +145,7 @@ priv fn told(failures: [line_failure.Failure]) -> Step {
 
 test "a server connection tries at most eight different addresses" {
     let found: Vec<std.sys.SocketAddr> = [v4((i / 2u64).to_u32() + 1u32) for i in 0u64..1_000u64]
-    let order = Order.for_server(found.view_of(), 0u64)
+    let order = Order.for_server(found.view_of(), .Repeatedly, 0u64)
     let tried = 0u64
 
     let step = order.first(0u64)
@@ -180,7 +180,7 @@ test "a certificate or version failure of a server is told unless another addres
 }
 
 test "an address that the time did not allow keeps a certificate failure from being told" {
-    let order = Order.for_server([v4(1u32), v4(2u32)], 0u64)
+    let order = Order.for_server([v4(1u32), v4(2u32)], .Repeatedly, 0u64)
     let _ = order.first(0u64)
 
     let step = order.after(.Certificate { reason: "expired" }, TOTAL_LIMIT_NS)
@@ -189,7 +189,7 @@ test "an address that the time did not allow keeps a certificate failure from be
 }
 
 priv fn tried_for_a_server(found: [std.sys.SocketAddr]) -> Vec<std.sys.SocketAddr> {
-    let order = Order.for_server(found, 0u64)
+    let order = Order.for_server(found, .Repeatedly, 0u64)
     let tried: Vec<std.sys.SocketAddr> = []
     let step = order.first(0u64)
     while address_of(step) is .Some(address) {
@@ -222,4 +222,18 @@ test "the family that the lookup gave first starts, and a repeated address does 
 
     let expected: Vec<std.sys.SocketAddr> = [v4(1u32), numbered_v6(1u64), v4(2u32), numbered_v6(2u64)]
     assert tried == expected
+}
+
+test "who asks only once reads about the certificate and not about the address that refused" {
+    let bad: line_failure.Failure = .Certificate { reason: "expired" }
+    let cases: Vec<(line_failure.Failure, line_failure.Failure)> = [(bad.clone(), .Refused), (.Refused, bad.clone())]
+    for (earlier, later) in cases {
+        let order = Order.for_server([v4(1u32), v4(2u32)], .Once, 0u64)
+        let _ = order.first(0u64)
+        let _ = order.after(earlier, 0u64)
+
+        let end = order.after(later, 0u64)
+
+        assert end == Step.GiveUp { failure: bad.clone() }
+    }
 }

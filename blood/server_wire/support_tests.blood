@@ -48,7 +48,7 @@ priv fn send(peer: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
 }
 
 priv fn login() -> server_link.Login {
-    server_link.Login { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+    server_link.Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
 }
 
 priv fn started(server: str, move with: server_link.Login) -> ServerWire

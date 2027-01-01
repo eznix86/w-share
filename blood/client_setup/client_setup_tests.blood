@@ -125,3 +125,11 @@ test "a token with a control character is asked again and never sent" {
     assert result.checks == "reach share.example:443\n"
     assert result.outcome == "Cancelled"
 }
+
+test "Ctrl-C during either check cancels the setup and saves nothing" {
+    let reaching = ran(typed("https://share.example", MARKER), .Cancelled)?
+    let checking = ran(typed("https://share.example", MARKER), .Reached, .Cancelled)?
+
+    assert reaching.outcome == "Cancelled" && checking.outcome == "Cancelled"
+    assert reaching.file == OLD && checking.file == OLD
+}

@@ -185,3 +185,25 @@ test "what the socket takes after it was full counts as a sign of life from the 
         }
     }
 }
+
+test "a check over the wire ends as checked and closes its socket" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started("ws://127.0.0.1:8000", server_link.Login.CheckOnly { token: std.Redacted.new(TOKEN.clone()) })?
+        defer wire.close()
+        let attempt = 0u64
+        let peer = upgraded(server, mut wire, mut attempt)?
+        let asked = arrived(peer)
+        send(peer, frame(.AuthOk).view_of())
+
+        turn(mut wire, mut attempt, SECOND)
+        turn(mut wire, mut attempt, SECOND)
+        turn(mut wire, mut attempt, SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text(r#"{"type":"auth-check","token":"fixture-token"}"#)]
+        assert seen_by_server(asked.view_of()) == expected
+        assert wire.take_end() == .Some(.Checked)
+        std.sys.Net.close_quiet(move peer)
+    }
+}

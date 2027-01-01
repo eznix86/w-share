@@ -1,0 +1,108 @@
+namespace one_connection
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv struct Script {
+    question: Option<str> = .None,
+    due_ns: Option<u64> = .None,
+    ends_on: str,
+}
+
+priv struct Seen {
+    inputs: str,
+    ending: str,
+    lookup_pending: bool,
+    at_ns: u64,
+}
+
+priv fn name_of(input: Input) -> str {
+    match input {
+        .Started => "started"
+        .Resolved { outcome } => "resolved $outcome"
+        .Ready => "ready"
+        .TimePassed => "time"
+    }
+}
+
+priv fn driven(script: Script, deadline_ns: u64, answer: Option<lookup.Outcome>) -> Seen
+    needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, lookup.Resolver, lookup.Control }
+    fails { std.sys.IoError }
+{
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let interrupts: Vec<std.sys.Signal> = [.Int]
+    let signals = std.sys.Signals.open(interrupts)?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let inputs: str = ""
+    if answer is .Some(outcome) { lookup.Control.answer(lookup.Ticket { number: 1u64 }, outcome) }
+
+    let found = drive(mut poller, signals, deadline_ns, { (input: Input, _now_ns: u64) -> Wanted<u8> =>
+        let name = name_of(input)
+        inputs.push("$name;")
+        let question: Option<str> = if name == "started" { script.question.clone() } else { .None }
+        let end: Option<u8> = if name.starts_with(script.ends_on) { .Some(7u8) } else { .None }
+        Wanted { question, step: .Keep, due_ns: script.due_ns, end }
+    })
+
+    let ending: str = match found.ending {
+        .Ended { result } => "ended $result"
+        .OutOfTime => "out of time"
+        .Interrupted => "interrupted"
+        .Broken => "broken"
+    }
+    Seen { inputs, ending, lookup_pending: found.lookup_pending, at_ns: std.sys.Clock.now() }
+}
+
+priv fn seen(move script: Script, deadline_ns: u64, answer: Option<lookup.Outcome> = .None) -> Seen fails { std.sys.IoError } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimClock, std.sim.SimNet, std.sim.SimPoll, std.sys.Signals.Test, lookup.Resolver.Manual } {
+        driven(script, deadline_ns, answer)?
+    }
+}
+
+test "a connection that has its end at once is not waited for" {
+    let script = Script { ends_on: "started" }
+
+    let found = seen(move script, SECOND)?
+
+    assert found.ending == "ended 7" && found.inputs == "started;" && found.at_ns == 0u64
+}
+
+test "the connection is told when its time has come" {
+    let script = Script { due_ns: .Some(SECOND), ends_on: "time" }
+
+    let found = seen(move script, 10u64 * SECOND)?
+
+    assert found.ending == "ended 7" && found.inputs == "started;time;" && found.at_ns == SECOND
+}
+
+test "the check is out of time at the limit and not before" {
+    let script = Script { ends_on: "never" }
+
+    let found = seen(move script, 10u64 * SECOND)?
+
+    assert found.ending == "out of time" && found.at_ns == 10u64 * SECOND && !found.lookup_pending
+}
+
+test "what comes due at the limit is too late" {
+    let script = Script { due_ns: .Some(10u64 * SECOND), ends_on: "time" }
+
+    let found = seen(move script, 10u64 * SECOND)?
+
+    assert found.ending == "out of time" && found.inputs == "started;"
+}
+
+test "the answer of the lookup reaches the connection" {
+    let script = Script { question: .Some("share.test"), ends_on: "resolved" }
+
+    let found = seen(move script, 10u64 * SECOND, .Some(.NotFound))?
+
+    assert found.ending == "ended 7" && found.inputs == "started;resolved Outcome.NotFound;" && !found.lookup_pending
+}
+
+test "a lookup that never answers is left behind as pending" {
+    let script = Script { question: .Some("share.test"), ends_on: "never" }
+
+    let found = seen(move script, 5u64 * SECOND)?
+
+    assert found.ending == "out of time" && found.lookup_pending
+}

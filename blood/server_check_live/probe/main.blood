@@ -1,0 +1,30 @@
+namespace server_check_probe
+
+pub fn main() -> u8 fails { std.sys.IoError, addresses.AddressError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Random, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 2u64 { return 2u8 }
+        let roots = server_check_live.Roots.Pem { pem: std.sys.Fs.read(args[1u64])? }
+        provide { prompts.Prompts.Terminal, saved_settings.FolderRights.Live } {
+            provide { server_check_live.ServerCheck.Live(move roots) } {
+                match args[0u64] {
+                    "setup" => std.sys.Stdio.write_out("${client_setup.run(saved_settings.load().settings()).text()}\n")?
+                    "check" => {
+                        if args.len() != 3u64 { return 2u8 }
+                        check(addresses.parse_server(args[2u64])?)?
+                    }
+                    _ => return 2u8
+                }
+                0u8
+            }
+        }
+    }
+}
+
+priv fn check(server: addresses.Server) needs { server_check.ServerCheck, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let token = std.Redacted.new(std.sys.Env.var("PROBE_TOKEN") ?? "")
+    let reach = server_check.ServerCheck.reach(server)
+    std.sys.Stdio.write_out("reach $reach\n")?
+    let login = server_check.ServerCheck.authenticate(server, token)
+    std.sys.Stdio.write_out("login $login\n")?
+}

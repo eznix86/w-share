@@ -19,7 +19,7 @@ priv fn nonce() -> [u8; 16] {
 }
 
 priv fn plain_login() -> Login {
-    Login { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+    Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
 }
 
 priv fn connecting(move limits: Limits) -> ServerLink {

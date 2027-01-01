@@ -46,7 +46,7 @@ priv fn started(certificate: str, wall_ns: i64) -> server_wire.ServerWire
 {
     let parsed = addresses.parse_server("wss://localhost:8000")?
     let roots = std.sync.Shared.new<tls.TrustStore>(trusting(certificate)?)
-    let login = server_link.Login { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+    let login = server_link.Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
     let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: wall_ns } }
     server_wire.ServerWire.start(move parsed, move login, server_link.Limits {}, server_wire.Limits {}, move roots, moment, socket_watch.LastAttempt.none())
 }

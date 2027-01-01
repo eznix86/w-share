@@ -196,16 +196,15 @@ describe("the questions of the http command in a terminal", () => {
   }, TEST_TIMEOUT_MS);
 
   for (const words of ["config", "http :1"]) {
-    test(`${words} stops at the missing server check, saves nothing and leaves the terminal as it was`, async () => {
+    test(`${words} stops at a server that cannot be reached, saves nothing and leaves the terminal as it was`, async () => {
       const { folder, session } = await terminal(words);
 
       await session.until(/Your w-share server URL/);
-      session.type("share.example.com\r");
+      session.type(`${NOWHERE}\r`);
       const [before, after] = await session.modes();
 
-      expect(session.shown()).toContain("error: the server cannot be checked in this version yet");
+      expect(session.shown()).toContain("Server is not reachable: Unable to reach server");
       expect(session.shown()).toContain("exit 1");
-      expect(session.shown()).not.toContain("Server is not reachable");
       expect(after).toBe(before);
       expect(existsSync(join(folder, ".config"))).toBe(false);
     }, TEST_TIMEOUT_MS);

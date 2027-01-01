@@ -34,7 +34,7 @@ priv fn linked(move limits: server_link.Limits) -> server_link.ServerLink needs 
     let sample = std.bytes.of_str("the sample nonce")
     let nonce: [u8; 16] = [0u8; 16]
     for index in 0u64..16u64 { nonce[index] = sample[index] }
-    let login = server_link.Login { token: std.Redacted.new("fixture-token"), auth: .None, name: .None }
+    let login = server_link.Login.Tunnel { token: std.Redacted.new("fixture-token"), auth: .None, name: .None }
     let link = server_link.ServerLink.new(server, move login, nonce, 0u64, move limits)
     link.sent(link.queued(), .AtOnce, 0u64)
     let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)

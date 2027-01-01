@@ -6,6 +6,11 @@ pub enum Reach {
     Refused { status: u16 },
     Unreachable,
     TimedOut,
+    NameNotFound,
+    CertificateRefused,
+    NoSecureConnection,
+    BadAnswer,
+    Cancelled,
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -15,6 +20,14 @@ pub enum Login {
     Unreachable,
     BadAnswer,
     TimedOut,
+    NameNotFound,
+    CertificateRefused,
+    NoSecureConnection,
+    WrongAddress,
+    OriginRefused,
+    UpgradeRateLimited,
+    AuthRateLimited,
+    Cancelled,
 }
 
 pub service ServerCheck {

@@ -35,7 +35,7 @@ priv fn probe() -> u8
     let .Some(token) = std.sys.Env.var("PROBE_TOKEN") else { return 2u8 }
     let server = addresses.parse_server(args[0u64])?
     let name: Option<str> = if args[2u64] == "-" { .None } else { .Some(args[2u64].clone()) }
-    let login = server_link.Login { token: std.Redacted.new(move token), auth: .None, name: move name }
+    let login = server_link.Login.Tunnel { token: std.Redacted.new(move token), auth: .None, name: move name }
     let ping_ns = number(args[3u64].clone()).saturating_mul(MILLISECOND)
     let silence_ns = number(args[4u64].clone()).saturating_mul(MILLISECOND)
     let link_limits = server_link.Limits { ping_after_ns: ping_ns, silence_limit_ns: silence_ns }

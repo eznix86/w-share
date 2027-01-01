@@ -31,6 +31,7 @@ priv fn holds_control_character(typed: str) -> bool {
 priv fn check_login(address: addresses.Server, token: std.Redacted<str>) needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {
     prompts.Prompts.tell("Checking token authentication")
     let found = server_check.ServerCheck.authenticate(address, token)
+    if found == .Cancelled { fail Stopped { setup: .Cancelled } }
     if found != .Accepted { fail Stopped { setup: .TokenNotAccepted { login: found } } }
     prompts.Prompts.tell("Token is valid")
 }

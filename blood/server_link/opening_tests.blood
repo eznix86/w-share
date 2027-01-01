@@ -39,7 +39,7 @@ test "the login after the switch is the message of the old client" {
 test "the login carries the password and the name asked for" {
     provide { masks.Masks.Counting } {
         let auth = protocol.Credentials { username: "fixture-user", password: "fixture-password" }
-        let login = Login { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .Some("fixed-name") }
+        let login = Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .Some("fixed-name") }
         let link = ServerLink.new(server(), move login, nonce(), 0u64, Limits {})
         let _ = drained(mut link)
 

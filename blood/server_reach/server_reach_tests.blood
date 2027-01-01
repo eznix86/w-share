@@ -1,0 +1,22 @@
+namespace server_reach
+
+test "a status of 2xx alone is a server that is reached" {
+    let statuses: Vec<u16> = [200u16, 204u16, 299u16, 199u16, 300u16, 302u16, 404u16, 500u16]
+
+    let reached = [status for status in statuses if reach_of(.Status { status }) == .Reached]
+
+    let expected: Vec<u16> = [200u16, 204u16, 299u16]
+    assert reached == expected
+}
+
+test "each failure of the line has its reason" {
+    let certificate = reach_of_failure(.Certificate { reason: "unknown issuer" })
+    let version = reach_of_failure(.Version { reason: "1.2" })
+    let handshake = reach_of_failure(.Tls { reason: "not TLS" })
+    let refused = reach_of_failure(.Refused)
+    let late = reach_of_failure(.TimedOut)
+
+    assert certificate == .CertificateRefused
+    assert version == .NoSecureConnection && handshake == .NoSecureConnection
+    assert refused == .Unreachable && late == .TimedOut
+}

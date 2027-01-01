@@ -1,0 +1,18 @@
+namespace server_reach
+
+priv fn reach_of(found: root_page.Found) -> server_check.Reach {
+    match found {
+        .Status { status } => if status >= 200u16 && status < 300u16 { .Reached } else { .Refused { status } }
+        .NotHttp => .BadAnswer
+        .Nothing => .Unreachable
+    }
+}
+
+priv fn reach_of_failure(failure: line_failure.Failure) -> server_check.Reach {
+    match failure {
+        .Certificate { .. } => .CertificateRefused
+        .Version { .. } | .Tls { .. } => .NoSecureConnection
+        .TimedOut => .TimedOut
+        .Refused | .Unreachable { .. } | .Reset => .Unreachable
+    }
+}

@@ -1,0 +1,25 @@
+namespace server_check_live
+
+priv fn login_of(end: server_link.End) -> server_check.Login {
+    match end {
+        .Checked => .Accepted
+        .Stopped => .Cancelled
+        .Failed { outcome } => login_of_failure(outcome)
+    }
+}
+
+priv fn login_of_failure(outcome: reconnect.Outcome) -> server_check.Login {
+    match outcome {
+        .TokenRefused => .Rejected
+        .CouldNotConnect | .ConnectionLost => .Unreachable
+        .ServerSilent => .TimedOut
+        .NameNotFound => .NameNotFound
+        .CertificateRefused => .CertificateRefused
+        .NoSecureConnection => .NoSecureConnection
+        .Redirected | .WrongAddress => .WrongAddress
+        .OriginRefused => .OriginRefused
+        .UpgradeRateLimited => .UpgradeRateLimited
+        .AuthRateLimited => .AuthRateLimited
+        .NameInUse | .InvalidName | .RegistrationFailed | .OtherProtocol => .BadAnswer
+    }
+}

@@ -2,13 +2,15 @@ namespace w
 
 priv const PROBE_LIMIT_NS: u64 = 10_000_000_000
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers, std.sys.Tty, std.os.Libc } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers, std.sys.Tty, std.os.Libc, std.sys.Dns, std.sys.TlsRoots } {
     provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell(0), prompts.Prompts.Terminal, saved_settings.FolderRights.Live } {
-        provide { server_check.ServerCheck.NotAvailable, client.Client.NotAvailable } {
-            let words = std.os.args()
-            if words.len() == 0u64 || words[0u64] != "serve" { return run(words) }
-            let allowed = provide { open_files.Sys, open_files.Live } { open_files.raise(server.Limits.wanted_open_files()) }
-            run_within(words, allowed)
+        provide { std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Random } {
+            provide { server_check_live.ServerCheck.Live(server_check_live.Roots.System), client.Client.NotAvailable } {
+                let words = std.os.args()
+                if words.len() == 0u64 || words[0u64] != "serve" { return run(words) }
+                let allowed = provide { open_files.Sys, open_files.Live } { open_files.raise(server.Limits.wanted_open_files()) }
+                run_within(words, allowed)
+            }
         }
     }
 }

@@ -1,0 +1,9 @@
+Package {
+    name: "root_page"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+    ]
+}

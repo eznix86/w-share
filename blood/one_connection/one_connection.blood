@@ -1,0 +1,80 @@
+namespace one_connection
+
+pub const WAKE_TOKEN: u64 = 0x8000_0000_0000_0000u64
+priv const SIGNAL_TOKEN: u64 = 0x8000_0000_0000_0001u64
+
+pub fn drive<R>(
+    mut poller: std.sys.Poller,
+    signals: std.sys.SignalWatcher,
+    deadline_ns: u64,
+    turn: (Input, u64) -> Wanted<R>,
+) -> Driven<R> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, lookup.Resolver } {
+    let questions = lookup.Questions.new()
+    let unanswered = false
+    let ending: Ending<R> = try {
+        watch_signals(mut poller, signals)?
+        let inputs: Vec<Input> = [.Started]
+        let due_ns: Option<u64> = .None
+        let events: Vec<std.sys.PollEvent> = []
+        loop (found: Option<Ending<R>> = .None) {
+            if found is .Some(ending) { break ending }
+            if std.sys.Clock.now() >= deadline_ns { break .OutOfTime }
+            for input in std.mem.replace(mut inputs, []) {
+                let wanted = turn(input.clone(), std.sys.Clock.now())
+                let Wanted { question, step, due_ns: next_ns, end } = move wanted
+                carry_out(mut poller, step)?
+                due_ns = next_ns
+                if question is .Some(host) {
+                    let _ = questions.ask(host, std.sys.Clock.now())
+                    unanswered = true
+                }
+                if end is .Some(result) { return Driven { ending: .Ended { result: move result }, lookup_pending: unanswered } }
+            }
+            let now_ns = std.sys.Clock.now()
+            while questions.take(now_ns) is .Some(answer) {
+                if answer.outcome != .NoAnswer { unanswered = false }
+                inputs.push(.Resolved { outcome: answer.outcome.clone() })
+            }
+            if inputs.len() == 0u64 {
+                events.clear()
+                let wake_ns = earliest(earliest(due_ns, questions.next_take_ns()), .Some(deadline_ns)) ?? deadline_ns
+                let _ = std.sys.Poll.wait(mut poller, mut events, .Some(wake_ns.saturating_sub(now_ns)))?
+                for event in events {
+                    if event.token.raw == SIGNAL_TOKEN {
+                        if std.sys.Signals.try_recv(signals)? is .Some(_) { return Driven { ending: .Interrupted, lookup_pending: unanswered } }
+                    } else if event.token.raw != WAKE_TOKEN {
+                        inputs.push(.Ready { attempt: event.token.raw, event })
+                    }
+                }
+                if due_ns is .Some(at_ns) && at_ns <= std.sys.Clock.now() { inputs.push(.TimePassed) }
+            }
+            continue(.None)
+        }
+    } catch {
+        std.sys.IoError { .. } => .Broken,
+    }
+    Driven { ending: move ending, lookup_pending: unanswered }
+}
+
+priv fn watch_signals(mut poller: std.sys.Poller, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let .Some(descriptor) = std.sys.Signals.poll_fd(signals) else { return }
+    std.sys.Poll.register_fd(mut poller, descriptor, std.sys.Token { raw: SIGNAL_TOKEN }, std.sys.Interest.of(.Readable))?
+}
+
+priv fn carry_out(mut poller: std.sys.Poller, step: socket_watch.Step) needs { std.sys.Poll } fails { std.sys.IoError } {
+    match step {
+        .Register { attempt, fd, interest } => std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Deregister { fd } => std.sys.Poll.deregister(mut poller, fd)?
+        .Keep => {}
+    }
+}
+
+priv fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    match (left, right) {
+        (.Some(a), .Some(b)) => .Some(std.num.min(a, b))
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+}

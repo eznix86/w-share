@@ -156,7 +156,7 @@ test "a connection that is lost after a part of the login was taken is the end" 
         defer std.sys.Net.close_quiet(move second)
         let password = "a".repeat(2_000_000u64)
         let auth = protocol.Credentials { username: "fixture-user", password: move password }
-        let long = server_link.Login { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .None }
+        let long = server_link.Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .None }
         let wire = started("ws://share.test:8000", move long)?
         defer wire.close()
         looked_up(mut wire, both_addresses()?, 0u64)

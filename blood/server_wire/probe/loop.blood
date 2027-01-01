@@ -58,6 +58,7 @@ priv fn drive(mut poller: std.sys.Poller, mut wire: server_wire.ServerWire, sign
         if wire.take_end() is .Some(end) {
             match end {
                 .Stopped => say("end stopped after $sockets sockets")
+                .Checked => say("end checked after $sockets sockets")
                 .Failed { outcome } => {
                     say("end $outcome after $sockets sockets")
                 }

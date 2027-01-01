@@ -4,6 +4,12 @@ pub const TOTAL_LIMIT_NS: u64 = 10_000_000_000u64
 pub const ADDRESS_LIMIT_NS: u64 = 3_000_000_000u64
 pub const SERVER_ADDRESSES: u64 = 8u64
 
+@derive(Copy)
+pub enum Asking {
+    Once
+    Repeatedly
+}
+
 @derive(Copy, std.Eq)
 priv enum Blame {
     Strongest
@@ -28,8 +34,12 @@ pub fn Order.new(found: [std.sys.SocketAddr], now_ns: u64) -> Order {
     ordered(found, 18_446_744_073_709_551_615u64, .Strongest, now_ns)
 }
 
-pub fn Order.for_server(found: [std.sys.SocketAddr], now_ns: u64) -> Order {
-    ordered(families_in_turn(found).view_of(), SERVER_ADDRESSES, .Shared, now_ns)
+pub fn Order.for_server(found: [std.sys.SocketAddr], asking: Asking, now_ns: u64) -> Order {
+    let blame: Blame = match asking {
+        .Once => .Strongest
+        .Repeatedly => .Shared
+    }
+    ordered(families_in_turn(found).view_of(), SERVER_ADDRESSES, blame, now_ns)
 }
 
 priv fn families_in_turn(found: [std.sys.SocketAddr]) -> Vec<std.sys.SocketAddr> {

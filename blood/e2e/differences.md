@@ -94,7 +94,14 @@ The suite above judges the server only. These points are covered by `blood test`
 | Environment of the installer and of `w-share version --text` | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
 | `w-share version --text` during `update` | No time limit | 10 seconds |
 | `update` on another system than macOS or Linux | Refused | Not checked, the program is built for these two only |
-| `config` | Asks for server and token, checks both, saves | Asks for the server, then says that it cannot be checked in this version yet and exits with code 1. Nothing is saved |
+| `config` server check | `fetch` of the typed address, so a `ws` or `wss` address is refused ("protocol must be http:, https: or s3:") and so is an `http` address with a path (404) | `GET /` on the host and port, over TLS unless `http` or `ws` was typed. Both are accepted, as `http` can use them |
+| `config` token check | Always on `/ws` | On the address that `http` uses. A `ws` or `wss` address without `/ws` fails and says to check the server address |
+| `config` check of a certificate that is refused, or of a server without TLS 1.3 | The message of the runtime | Says which of the two it is. Nothing is sent to that server |
+| `config` check over a proxy | `fetch` reads `HTTP_PROXY` and `HTTPS_PROXY` | Connects directly, as the tunnel does |
+| `config` certificate authorities | The list of Bun | The list of the system |
+| `config` time limit | None for the server check, 10 seconds for the token | 10 seconds for each |
+| `config` answer of the server check | Read as a whole | The head only, at most 64 KiB |
+| Ctrl-C during a check of `config` | The process ends | `Cancelled`, exit code 1 |
 | `config` questions | Decorated prompts and spinners | Plain lines on stderr |
 | `config` without a terminal | Waits for input | Says to run it in a terminal |
 | `config` server without a scheme, such as `share.example.com` | Refused | Accepted, saved as typed |
@@ -221,7 +228,7 @@ The Bun suite runs for comparison only, on the Bun version of the repository `Do
 | Case | Bun | Blood |
 |---|---|---|
 | `http` | Opens the tunnel | Says that it is not available in this version yet, exit code 1 |
-| Missing server or token | Runs the `config` flow | The same flow. It stops at the server check, which this version does not have, and saves nothing |
+| Missing server or token | Runs the `config` flow | The same flow, with the same checks |
 | Wrong `--auth`, `--name` or `--host-header` | Reported after the questions for server and token, and after the intro | Reported first: no intro, no question, no network, nothing saved |
 | Wrong target | Reported by the URL parser when the tunnel starts | Reported first, with a fixed text |
 | `--server` that is not an address | Saved, then fails to connect | Refused, nothing is saved |

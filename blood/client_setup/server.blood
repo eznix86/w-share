@@ -28,6 +28,7 @@ priv fn parsed(typed: str) -> Result<addresses.Server, addresses.AddressError> {
 priv fn check_reach(address: addresses.Server) needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {
     prompts.Prompts.tell("Checking server reachability")
     let found = server_check.ServerCheck.reach(address)
+    if found == .Cancelled { fail Stopped { setup: .Cancelled } }
     if found != .Reached { fail Stopped { setup: .ServerNotReached { reach: found } } }
     prompts.Prompts.tell("Server is reachable")
 }

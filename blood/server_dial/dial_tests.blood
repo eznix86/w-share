@@ -41,7 +41,7 @@ priv fn after_a_silent_server(beyond_connect_ns: u64) -> str
     let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
     defer std.sync.Shared.release<tls.TrustStore>(move roots)
     let found: Vec<std.sys.SocketAddr> = [local(8000u16), local(8001u16)]
-    let first = start(server()?, found.view_of(), roots, moment())
+    let first = start(server()?, found.view_of(), roots, .Repeatedly, moment())
     let .Some(dial) = started_dial(move first) else { return "not started" }
     shown(dial.after(.TimedOut, beyond_connect_ns, roots, 11_000_000_000u64))
 }
@@ -52,7 +52,7 @@ test "addresses that refuse at once give up with that failure" {
         defer std.sync.Shared.release<tls.TrustStore>(move roots)
         let found: Vec<std.sys.SocketAddr> = [local(8000u16), local(8001u16)]
 
-        let dialed = start(server()?, found.view_of(), roots, moment())
+        let dialed = start(server()?, found.view_of(), roots, .Repeatedly, moment())
 
         assert shown(move dialed) == "gave up Failure.Refused"
     }

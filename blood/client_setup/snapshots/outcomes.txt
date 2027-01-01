@@ -9,5 +9,16 @@ Token authentication failed: The server rejected the token
 Token authentication failed: Connection closed before authentication completed
 Token authentication failed: Server returned an invalid response
 Token authentication failed: Authentication timed out
+Server is not reachable: The server name was not found
+Server is not reachable: The certificate of the server was not accepted. It must name this host and be signed by an authority that this machine trusts
+Server is not reachable: No secure connection. The server must speak TLS 1.3
+Server is not reachable: Server did not answer with HTTP
+Token authentication failed: The server name was not found
+Token authentication failed: The certificate of the server was not accepted. It must name this host and be signed by an authority that this machine trusts
+Token authentication failed: No secure connection. The server must speak TLS 1.3
+Token authentication failed: The address does not answer as a w-share server, check the server address. A ws or wss address usually ends in /ws
+Token authentication failed: The server refused the connection because of its origin, check the server address
+Token authentication failed: Too many connections from this address, try again in a minute
+Token authentication failed: Too many wrong tokens from this address, try again in five minutes
 Could not save the config: HOME must be set to an absolute path
 Could not save the config to /h/.config/w-share/config.json: Permission denied

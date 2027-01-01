@@ -1,13 +1,16 @@
 namespace server_link
 
 priv fn log_in(mut link: ServerLink, move login: Login, now_ns: u64) needs { masks.Masks } {
+    let (asked, message): (Asked, protocol.ClientMessage) = match move login {
+        .Tunnel { token, auth, name } => (.Registration, .Register { token: token.expose().to_owned(), auth: move auth, name: move name })
+        .CheckOnly { token } => (.Check, .AuthCheck { token: token.expose().to_owned() })
+    }
     let until_ns = now_ns.saturating_add(link.limits.login_ns)
-    link.stage = .LoggingIn { until_ns, unsent: 0u64 }
-    let Login { token, auth, name } = move login
+    link.stage = .LoggingIn { asked, until_ns, unsent: 0u64 }
     let ceiling = link.limits.queued_bytes
-    let sent = send_text(mut link, .Register { token: token.expose().to_owned(), auth: move auth, name: move name }, ceiling)
+    let sent = send_text(mut link, message, ceiling)
     let waiting = link.out.queued()
-    if sent == .Queued { link.stage = .LoggingIn { until_ns, unsent: waiting } }
+    if sent == .Queued { link.stage = .LoggingIn { asked, until_ns, unsent: waiting } }
 }
 
 priv fn read(mut link: ServerLink, bytes: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
@@ -47,7 +50,7 @@ priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut event
             }
         }
         .Registered { subdomain, url } => {
-            let .LoggingIn { unsent, .. } = link.stage else { return }
+            let .LoggingIn { asked: .Registration, unsent, .. } = link.stage else { return }
             if unsent > 0u64 {
                 finish(mut link, .Failed { outcome: .OtherProtocol })
                 return
@@ -59,7 +62,15 @@ priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut event
         .ProxyOpen { id, path, headers } => pass_on(link, .ProxyOpen { id, path, headers }, mut events)
         .ProxyData { id, kind, data } => pass_on(link, .ProxyData { id, kind, data }, mut events)
         .ProxyClose { id, code, reason } => pass_on(link, .ProxyClose { id, code, reason }, mut events)
-        .AuthOk | .Ping | .Pong => {}
+        .AuthOk => {
+            let .LoggingIn { asked: .Check, unsent, .. } = link.stage else { return }
+            if unsent > 0u64 {
+                finish(mut link, .Failed { outcome: .OtherProtocol })
+                return
+            }
+            leave(mut link, normal_close(), .Checked, now_ns)
+        }
+        .Ping | .Pong => {}
     }
 }
 

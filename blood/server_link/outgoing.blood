@@ -8,7 +8,11 @@ priv fn normal_close() -> websocket.CloseStatus {
 }
 
 priv fn give_up(mut link: ServerLink, move status: websocket.CloseStatus, outcome: reconnect.Outcome, now_ns: u64) needs { masks.Masks } {
-    link.stage = .Flushing { end: .Failed { outcome }, until_ns: now_ns.saturating_add(link.limits.close_wait_ns) }
+    leave(mut link, move status, .Failed { outcome }, now_ns)
+}
+
+priv fn leave(mut link: ServerLink, move status: websocket.CloseStatus, end: End, now_ns: u64) needs { masks.Masks } {
+    link.stage = .Flushing { end, until_ns: now_ns.saturating_add(link.limits.close_wait_ns) }
     send_close(mut link, move status)
 }
 

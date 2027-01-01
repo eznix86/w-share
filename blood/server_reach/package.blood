@@ -1,0 +1,16 @@
+Package {
+    name: "server_reach"
+    caps: [.Fs, .Net, .Random, .Clock]
+    deps: [
+        Dep { name: "address_order", caps: [] }
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "checked_line", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "line_failure", caps: [] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "root_page", caps: [] }
+        Dep { name: "server_check", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

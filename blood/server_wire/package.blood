@@ -2,6 +2,7 @@ Package {
     name: "server_wire"
     caps: [.Fs, .Net, .Random, .Clock]
     deps: [
+        Dep { name: "address_order", caps: [] }
         Dep { name: "addresses", caps: [] }
         Dep { name: "checked_line", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
         Dep { name: "line_failure", caps: [] }
