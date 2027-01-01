@@ -52,3 +52,20 @@ priv fn Heartbeat.follow_clock_back(mut h: Heartbeat, now_ns: u64) {
     h.heard_ns = std.num.min(h.heard_ns, now_ns)
     if h.pinged_ns is .Some(pinged_ns) { h.pinged_ns = .Some(std.num.min(pinged_ns, now_ns)) }
 }
+
+@derive(Copy)
+pub struct WakeWatch {
+    priv mono_ns: u64,
+    priv wall_ns: i64,
+}
+
+pub fn WakeWatch.new(mono_ns: u64, wall_ns: i64) -> WakeWatch {
+    WakeWatch { mono_ns, wall_ns }
+}
+
+pub fn WakeWatch.slept(mut watch: WakeWatch, mono_ns: u64, wall_ns: i64, limit_ns: u64) -> bool {
+    let wall_passed = std.num.max(wall_ns - watch.wall_ns, 0i64).to_u64()
+    let mono_passed = mono_ns.saturating_sub(watch.mono_ns)
+    watch = WakeWatch { mono_ns, wall_ns }
+    wall_passed.saturating_sub(mono_passed) > limit_ns
+}

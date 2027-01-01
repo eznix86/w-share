@@ -1,0 +1,43 @@
+namespace one_session
+
+priv fn wire_is_over(mut running: Running, end: server_link.End) {
+    running.wire_ended = true
+    match end {
+        .Failed { outcome } => running.ended = .Some(outcome)
+        .Stopped => {}
+        .Checked => assert false
+    }
+}
+
+priv fn has_ended(running: Running) -> bool needs { std.sys.Clock } {
+    match running.stop {
+        .Some(stop) => running.wire_ended && running.wires.open_count() == 0u64 || std.sys.Clock.now() >= stop.until_ns
+        .None => running.wire_ended || running.ended is .Some(_)
+    }
+}
+
+priv fn lost(mut kit: Kit, mut running: Running) -> session_end.Ended
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks, logsink.LogSink }
+{
+    running.ended = .Some(.CouldNotConnect)
+    finish(mut kit, mut running)
+}
+
+priv fn finish(mut kit: Kit, mut running: Running) -> session_end.Ended
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks, logsink.LogSink }
+{
+    if running.stop is .Some(stop) { return .Stopped { by: stop.by } }
+    let _ = kit.session.link_ended()
+    running.wires.end_all(mut kit.poller, std.sys.Clock.now())
+    send_last_frames(mut kit, mut running)
+    terminal_writer.write_waiting(mut kit.screen)
+    .Failed { outcome: running.ended ?? .ConnectionLost }
+}
+
+priv fn send_last_frames(mut kit: Kit, mut running: Running)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut kit.poller, mut events, .Some(0u64)) ?? 0u64
+    let _ = running.wires.ready(mut kit.poller, events.view_of(), std.sys.Clock.now())
+}

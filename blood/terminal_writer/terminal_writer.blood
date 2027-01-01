@@ -1,0 +1,27 @@
+namespace terminal_writer
+
+pub const RETRY_NS: u64 = 20_000_000u64
+
+priv const PIECE_BYTES: u64 = 4_096u64
+priv const DRAIN_NS: u64 = 1_000_000_000u64
+
+pub fn write_waiting(mut screen: screen.Screen) needs { logsink.LogSink } {
+    while screen.has_pending() {
+        match logsink.LogSink.write(screen.front(PIECE_BYTES).view_of()) {
+            .Took { bytes } => {
+                if bytes == 0u64 { return }
+                screen.written(bytes)
+            }
+            .Lost => screen.lost()
+        }
+    }
+}
+
+pub fn drain(mut screen: screen.Screen) needs { logsink.LogSink, std.sys.Clock } {
+    let until = std.sys.Clock.now().saturating_add(DRAIN_NS)
+    write_waiting(mut screen)
+    while screen.has_pending() && std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.nanos(RETRY_NS))
+        write_waiting(mut screen)
+    }
+}

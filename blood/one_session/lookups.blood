@@ -1,0 +1,33 @@
+namespace one_session
+
+priv fn ask_for_the_server(mut kit: Kit, mut running: Running) needs { std.sys.Clock, lookup.Resolver } {
+    let .Some(question) = running.wire.take_question() else { return }
+    let ticket = kit.questions.ask(question.host(), std.sys.Clock.now())
+    running.asked.push(Asked { ticket, asker: .Server { question: move question } })
+}
+
+priv fn answers(mut kit: Kit, mut running: Running) -> Vec<local_wires.Said>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, lookup.Resolver, tls.Tls, localtls.UncheckedTls }
+{
+    let said: Vec<local_wires.Said> = []
+    while kit.questions.take(std.sys.Clock.now()) is .Some(answer) {
+        let .Some(asked) = taken(mut running.asked, answer.ticket) else { continue }
+        let now = std.sys.Clock.now()
+        match move asked.asker {
+            .Server { question } => running.wire.answered(move question, answer.outcome.clone(), now)
+            .Local => {
+                let moment = local_dial.Moment { now_ns: now, wall: std.sys.Clock.wall() }
+                said.append_move(running.wires.addresses_answered(mut kit.poller, answer.outcome, moment))
+            }
+        }
+    }
+    said
+}
+
+priv fn taken(mut asked: Vec<Asked>, ticket: lookup.Ticket) -> Option<Asked> {
+    for i in 0u64..asked.len() {
+        if asked[i].ticket != ticket { continue }
+        return try { .Some(asked.remove(i)?) } catch { std.NotFound { .. } => .None }
+    }
+    .None
+}

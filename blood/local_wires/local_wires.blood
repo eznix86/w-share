@@ -38,6 +38,16 @@ pub enum Said {
     IdInUse { session: u64, id: protocol.RequestId }
 }
 
+pub fn Said.session(said: Said) -> u64 {
+    match said {
+        .CallEnded { session, .. }
+        | .StreamSaid { session, .. }
+        | .StreamEnded { session, .. }
+        | .NeedAddresses { session, .. }
+        | .IdInUse { session, .. } => session
+    }
+}
+
 @derive(Copy, std.Eq)
 priv enum Kind {
     Call

@@ -1,0 +1,11 @@
+Package {
+    name: "tunnel_client"
+    caps: []
+    deps: [
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "reconnect.messages", caps: [] }
+        Dep { name: "session_end", caps: [] }
+    ]
+    test_deps: [Dep { name: "protocol", caps: [] }]
+    test_caps: [.Fs]
+}

@@ -2,12 +2,7 @@ namespace server_check_live
 
 priv const LIMIT_NS: u64 = 10_000_000_000u64
 
-pub enum Roots {
-    System
-    Pem { pem: Vec<u8> }
-}
-
-pub layer ServerCheck.Live(move roots: Roots): server_check.ServerCheck needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls, masks.Masks } {
+pub layer ServerCheck.Live(move roots: trust_roots.Roots): server_check.ServerCheck needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls, masks.Masks } {
     fn reach(server: addresses.Server) -> server_check.Reach {
         reach_over_network(server, roots)
     }
@@ -16,19 +11,10 @@ pub layer ServerCheck.Live(move roots: Roots): server_check.ServerCheck needs { 
     }
 }
 
-priv fn trusted(server: addresses.Server, roots: Roots) -> Option<std.sync.Shared<tls.TrustStore>> needs { std.sys.TlsRoots } {
+priv fn trusted(server: addresses.Server, roots: trust_roots.Roots) -> Option<std.sync.Shared<tls.TrustStore>> needs { std.sys.TlsRoots } {
     if !server.secure() { return .Some(std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())) }
-    let loaded: Result<tls.TrustStore, tls.Error> = match roots {
-        .System => try tls.TrustStore.system()
-        .Pem { pem } => try tls.TrustStore.from_pem(pem.view_of())
-    }
-    match move loaded {
-        .Ok(store) => {
-            if store.len() == 0u64 { return .None }
-            .Some(std.sync.Shared.new<tls.TrustStore>(move store))
-        }
-        .Err(_) => .None
-    }
+    let .Some(store) = trust_roots.load(roots) else { return .None }
+    .Some(std.sync.Shared.new<tls.TrustStore>(move store))
 }
 
 priv fn now_moment() -> server_dial.Moment needs { std.sys.Clock } {

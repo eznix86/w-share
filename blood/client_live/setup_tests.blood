@@ -1,0 +1,37 @@
+namespace client_live
+
+priv fn settings(server: str, target: str) -> client.Settings fails { addresses.AddressError } {
+    client.Settings {
+        server: addresses.parse_server(server)?,
+        token: std.Redacted.new("invented"),
+        target: addresses.parse_target(target)?,
+        host_mode: .Rewrite,
+        login: .None,
+        name: .None,
+        qr: .Hidden,
+        palette: .Plain,
+    }
+}
+
+test "the system certificates are needed when the server or the local site uses TLS" {
+    assert uses_tls(settings("https://share.example", ":80")?)
+    assert uses_tls(settings("wss://share.example", ":80")?)
+    assert uses_tls(settings("http://share.example", "https://site.test")?)
+    assert !uses_tls(settings("http://share.example", ":80")?)
+}
+
+priv fn refusal(server: str) -> str needs { std.sys.TlsRoots } fails { addresses.AddressError } {
+    let loaded = try roots_for(settings(server, ":80")?, .System)
+    match move loaded {
+        .Ok(roots) => "loaded ${roots.len()}"
+        .Err(error) => error.message.clone()
+    }
+}
+
+test "a system without certificates stops a secure tunnel with the text of the setup check" {
+    provide { std.sys.TlsRoots.Empty } {
+        let said = refusal("https://share.example")?
+
+        assert said == "error: The certificates of this computer could not be loaded"
+    }
+}

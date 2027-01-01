@@ -1,0 +1,17 @@
+Package {
+    name: "client_live_probe"
+    src: "."
+    entry: "client_live_probe.main"
+    caps: [.Fs, .Net, .Random, .Clock, .Env, .Process, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "client", caps: [] }
+        Dep { name: "client_live", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock, .Process, .Scheduler, .Stdio, .Env] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "open_files", allow_ffi: true, caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "trust_roots", caps: [.Fs] }
+    ]
+}

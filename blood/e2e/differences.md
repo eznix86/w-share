@@ -16,6 +16,7 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Tunnel response with a bad header name or value, or status 100 to 199 | The whole server process exits | Must survive | required: the server must survive |
 | Status line and headers of the server's own answers, the 404 page among them | A reason phrase (`404 Not Found`), a `Date` header | No reason phrase, no `Date`. Header names are written differently. The bodies are the same, byte for byte | not tested |
 | Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | All of them, when the client sends the `setCookies` field. The Bun client does not, so through it only the last one | asserts the last one, with the Bun client |
+| Reader of the server log goes away | The server ends with `EPIPE` | The server goes on serving, the log lines are lost |
 | Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
 | A `/ws` socket that has not registered | No limit of its own | Closed after 10 seconds (1008) or a message above 64 KiB (1009) | not tested here, unit tests |
 | Limits per client address over IPv6 (upgrade, login, password) | Per full address | Per /64 network. The log keeps the full address | required |
@@ -172,7 +173,7 @@ What the Blood client's request, answer and address packages do differently from
 | Local `https` site with a trusted certificate and only TLS 1.2 | Reached and checked | Reached with the local rule, which does not check the certificate |
 | Server that speaks only TLS 1.2 | Accepted | Refused. The checked rule needs TLS 1.3 |
 | Local `https` or server connection that stops without a TLS end | Not verified | A cut connection, reported as reset |
-| Time limit of a local request | None of its own, the runtime decides | 30 seconds in total from the start, also while the answer still comes in |
+| Time limit of a local request | None of its own, the runtime decides | 30 seconds in total from the start. The time also runs while the answer comes in, and while the client does not read the local site because the server takes the answers slowly. Then the visitor gets a 502 |
 | Body limit of the local answer | Checked after the whole body is in memory | Checked while it is read |
 | Head of the local answer, interim answers included | The limit of the runtime | At most 64 KiB, else 502 |
 | Time limit to open a local WebSocket | None of its own | 10 seconds |
@@ -212,7 +213,7 @@ What the Blood client's request, answer and address packages do differently from
 | Memory held for requests and WebSockets | No total | 128 MiB of bytes that wait for the local site on all WebSockets, and 512 MiB of partly received answers and messages. Above it the one that holds most is ended: a WebSocket with close code 1013, a request with the 502 of an answer that is too large |
 | WebSockets to the local site when the tunnel is lost | Left open | Closed with code 1001 |
 | Addresses of the site host | Asked by the runtime | Kept for 10 seconds. A question without an answer in 10 seconds counts as no answer |
-| Number of requests and WebSockets at once | No limit of its own | At most 4,096, fewer when the limit of open files is lower (32 files stay free). 64 places are kept for requests. Above it a request gets 503 `Too many requests at once` and a WebSocket is closed with 1013 |
+| Number of requests and WebSockets at once | No limit of its own | The 250 requests and 1,000 WebSockets above are the limit. The client raises its soft limit of open files for them. Where the hard limit does not allow that, there are fewer places (32 files stay free, 64 places are kept for requests). Above it a request gets 503 `Too many requests at once` and a WebSocket is closed with 1013 |
 
 ## Linux
 
@@ -246,3 +247,27 @@ The Bun suite runs for comparison only, on the Bun version of the repository `Do
 | Unknown option, or a word too many | The text of the library, with the word | The position, the word is not repeated |
 
 An option that is given twice counts with its last value, in all commands, as in Bun. Only that value is checked. An empty value of `--auth`, `--host-header`, `--name` and `--server` is accepted as in Bun. Other options still refuse an empty value.
+
+## Client
+
+Run the suite: `bun test ./e2e/client.e2e.ts` in `blood/`. It builds `w` and judges it against the Blood server and the Bun server.
+Set `W_SHARE_BUN_SERVER` to start the Bun server from another place. Set `W_SHARE_E2E_CLIENT` to judge another client, for example `bun run <path>/index.ts`.
+With the Bun client against the Blood server, four cases of the shared list fail: the first four rows below marked "seen".
+
+| Point | Bun client | Blood client | Suite |
+|---|---|---|---|
+| Request lines when stdout is not a terminal | None (seen) | One per request | asserted |
+| Empty WebSocket message from the local site | Does not arrive (seen) | Arrives | Blood server only: the Bun server drops it |
+| Wrong token | Tries for ever (seen) | Says so and ends with status 1 | asserted |
+| Lost connection to the server | Local WebSockets stay open (seen) | Closed with 1001 | asserted |
+| Wait before the next try | Always the same | 2 s, doubling up to 30 s | asserted |
+| Random address after a lost connection | A new one | The same one, unless the server made a name with `_`, which cannot be asked for | asserted |
+| Ctrl-C and SIGTERM | The signal kills it | Closes with 1000, says "Disconnected", status 130 or 143, at most 5 s, a second one ends at once | asserted |
+| SIGHUP | The signal kills it | The same | asserted |
+| Line while it connects | A spinner | None | not tested |
+| Certificates of the system that cannot be loaded, or none | Not applicable | `error: The certificates of this computer could not be loaded`, before any connection | asserted |
+| Sleep of the computer | Not checked | A jump of the wall clock past the monotonic clock pings the server at once | unit tests |
+| Output that the terminal or pipe does not take | Not checked | The tunnel goes on, above 1 MiB lines are dropped and counted | asserted for a pipe |
+| Output to a named pipe (FIFO) that nobody reads | Not checked | On macOS the client stops until the pipe is read | not tested |
+| Certificate of the server | Bun's own list of authorities | The certificates of the system. `NODE_EXTRA_CA_CERTS` is not read | refusal asserted |
+| Many requests at once for a local site with a short accept queue | 502 for some | 502 for some | not tested |

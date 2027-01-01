@@ -10,28 +10,6 @@ test "config greets, asks for the server and ends with exit code 1 when cancelle
     assert result.err == "Cancelled\n"
 }
 
-test "the missing client says so and gives exit code 1" {
-    provide { std.sys.Stdio.Capture } {
-        provide { client.Client.NotAvailable } {
-            let settings = client.Settings {
-                server: addresses.parse_server("share.example")?,
-                token: std.Redacted.new("t"),
-                target: addresses.parse_target(":80")?,
-                host_mode: .Rewrite,
-                login: .None,
-                name: .None,
-                qr: .Hidden,
-                palette: .Plain,
-            }
-
-            let code = client.Client.run(settings)
-
-            assert code == 1u8
-            assert std.sys.Stdio.Capture.stderr_text()? == "error: w-share http is not available in this version yet\n"
-        }
-    }
-}
-
 test "a wrong word of http is refused before the intro" {
     let words: Vec<str> = ["http", "--name", "a b", ":8000"]
 

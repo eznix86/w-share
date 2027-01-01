@@ -1,0 +1,39 @@
+namespace client_live
+
+pub layer tunnel_client.Sessions.Live(
+    kit: std.sync.Shared<std.sync.Mutex<one_session.Kit>>,
+    config: one_session.Config,
+    signals: std.sys.SignalWatcher,
+): tunnel_client.Sessions needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, lookup.Resolver, tls.Tls, localtls.UncheckedTls, masks.Masks, logsink.LogSink } {
+    fn run() -> session_end.Report {
+        std.sync.Shared.with_mutex<one_session.Kit, session_end.Report>(kit, |mut held: one_session.Kit| -> session_end.Report {
+            one_session.run(mut held, config, signals)
+        })
+    }
+
+    fn forget_name() {
+        std.sync.Shared.with_mutex<one_session.Kit, ()>(kit, |mut held: one_session.Kit| { held.session.forget_name() })
+    }
+
+    fn say(line: str) {
+        std.sync.Shared.with_mutex<one_session.Kit, ()>(kit, |mut held: one_session.Kit| {
+            held.screen.push("$line\n")
+            terminal_writer.write_waiting(mut held.screen)
+        })
+    }
+}
+
+pub layer tunnel_client.Pause.Live(
+    kit: std.sync.Shared<std.sync.Mutex<one_session.Kit>>,
+    signals: std.sys.SignalWatcher,
+): tunnel_client.Pause needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } {
+    fn wait(ns: u64) -> Option<session_end.StopSignal> {
+        std.sync.Shared.with_mutex<one_session.Kit, Option<session_end.StopSignal>>(kit, |mut held: one_session.Kit| -> Option<session_end.StopSignal> {
+            try { signal_pause.wait(mut held.screen, signals, ns)? } catch {
+                std.sys.IoError { .. } => {
+                    signal_pause.wait_without_poller(signals, ns)
+                }
+            }
+        })
+    }
+}

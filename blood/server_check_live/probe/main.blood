@@ -4,7 +4,7 @@ pub fn main() -> u8 fails { std.sys.IoError, addresses.AddressError } {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Random, std.os.Libc } {
         let args = std.os.args()
         if args.len() < 2u64 { return 2u8 }
-        let roots = server_check_live.Roots.Pem { pem: std.sys.Fs.read(args[1u64])? }
+        let roots = trust_roots.Roots.Pem { pem: std.sys.Fs.read(args[1u64])? }
         provide { prompts.Prompts.Terminal, saved_settings.FolderRights.Live } {
             if args[0u64] == "setup-with-a-lookup-that-hangs" {
                 provide { Hanging } {

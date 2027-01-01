@@ -1,0 +1,36 @@
+namespace one_session
+
+priv fn stops_at_once(mut kit: Kit, mut running: Running, signals: std.sys.SignalWatcher, events: [std.sys.PollEvent]) -> Option<session_end.StopSignal>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    if !has_signal(events) { return .None }
+    while stop_signals.arrived(signals) is .Some(by) {
+        if running.stop is .Some(stop) { return .Some(stop.by) }
+        begin_stop(mut kit, mut running, by)
+    }
+    .None
+}
+
+priv fn has_signal(events: [std.sys.PollEvent]) -> bool {
+    for event in events {
+        if event.token.raw == SIGNAL_TOKEN { return true }
+    }
+    false
+}
+
+priv fn begin_stop(mut kit: Kit, mut running: Running, by: session_end.StopSignal)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let now = std.sys.Clock.now()
+    running.stop = .Some(Stop { by, until_ns: now.saturating_add(STOP_LIMIT_NS) })
+    running.wire.stop(now)
+    let _ = kit.session.link_ended()
+    running.wires.end_all(mut kit.poller, now)
+}
+
+priv fn stop_limit(stop: Option<Stop>) -> Option<u64> {
+    match stop {
+        .Some(found) => .Some(found.until_ns)
+        .None => .None
+    }
+}

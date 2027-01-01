@@ -1,0 +1,8 @@
+Package {
+    name: "terminal_writer"
+    caps: [.Clock, .Net, .Stdio]
+    deps: [
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
+        Dep { name: "screen", caps: [] }
+    ]
+}

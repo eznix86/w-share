@@ -3,7 +3,7 @@ namespace server_check_live
 priv fn log_in_over_network(
     server: addresses.Server,
     token: std.Redacted<str>,
-    roots: Roots,
+    roots: trust_roots.Roots,
 ) -> server_check.Login needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls, masks.Masks } {
     let login: server_link.Login = .CheckOnly { token: std.Redacted.new(token.expose().to_owned()) }
     let found: server_check.Login = .Unreachable

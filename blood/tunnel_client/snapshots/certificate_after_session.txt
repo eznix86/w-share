@@ -1,0 +1,8 @@
+session
+say The connection was lost. Trying again in 2 s.
+wait 2
+session
+say The server certificate was refused. A hotel network or a proxy can cause this. Trying again in 30 s.
+wait 30
+session
+say Disconnected

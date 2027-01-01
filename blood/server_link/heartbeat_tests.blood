@@ -71,6 +71,20 @@ test "an open link asks for a tick within half the jump limit" {
     }
 }
 
+test "a link that woke from a sleep pings at once and does not end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        tick_until(mut link, 40u64 * SECOND)
+        let _ = drained(mut link)
+        let _ = link.received(from_server(.Pong).view_of(), 40u64 * SECOND)
+
+        link.woke(41u64 * SECOND)
+
+        assert sent_events(mut link) == [ping_text()]
+        assert link.take_end() == .None
+    }
+}
+
 test "a clock that jumped gives a ping first and never an end" {
     provide { masks.Masks.Counting } {
         let link = opened(Limits {})

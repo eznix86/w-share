@@ -147,6 +147,12 @@ pub fn ServerLink.due_ns(link: ServerLink) -> Option<u64> {
     }
 }
 
+pub fn ServerLink.woke(mut link: ServerLink, now_ns: u64) needs { masks.Masks } {
+    if !(link.stage is .Open { .. }) { return }
+    let overdue = heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns.saturating_sub(link.limits.ping_after_ns))
+    judge_silence(mut link, overdue, now_ns, now_ns)
+}
+
 pub fn ServerLink.take_end(mut link: ServerLink) -> Option<End> {
     match move std.mem.replace(mut link.stage, .Reported) {
         .Ended { end } => .Some(end)

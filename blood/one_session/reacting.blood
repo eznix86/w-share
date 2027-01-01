@@ -1,0 +1,121 @@
+namespace one_session
+
+priv fn react(mut kit: Kit, mut running: Running, move said: Vec<local_wires.Said>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, lookup.Resolver, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let events = running.wire.take_events()
+    if events.is_empty() && said.is_empty() && !has_crossed(running) { return }
+    let moment = session_moment()
+    let steps: Vec<session.Step> = []
+    for event in move events {
+        if running.stop is .Some(_) { continue }
+        if event is .Registered { .. } { running.registered = true }
+        steps.append_move(kit.session.from_link(move event, moment))
+    }
+    steps.append_move(told(mut kit, mut running, move said, moment))
+    carry_out(mut kit, mut running, move steps, moment)
+    while has_crossed(running) {
+        let paused = cross(mut kit, mut running)
+        let more = told(mut kit, mut running, move paused, moment)
+        carry_out(mut kit, mut running, move more, moment)
+    }
+}
+
+priv fn session_moment() -> session.Moment needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let local: std.time.DateTime = std.time.local(wall) ?? std.time.at_offset(wall, 0i64)
+    let seconds = local.time.hour.to_u32() * 3_600u32 + local.time.minute.to_u32() * 60u32 + local.time.second.to_u32()
+    session.Moment { now_ns: std.sys.Clock.now(), at: request_line.SecondOfDay(seconds % 86_400u32) }
+}
+
+priv fn told(mut kit: Kit, mut running: Running, move said: Vec<local_wires.Said>, moment: session.Moment) -> Vec<session.Step>
+    needs { std.sys.Clock, lookup.Resolver }
+{
+    let steps: Vec<session.Step> = []
+    for item in move said {
+        if item.session() != running.wires.session() { continue }
+        match move item {
+            .CallEnded { id, outcome, .. } => steps.append_move(kit.session.call_ended(id, move outcome, moment))
+            .StreamSaid { id, messages, .. } => steps.append_move(kit.session.stream_said(id, move messages))
+            .StreamEnded { id, last_messages, .. } => steps.append_move(kit.session.stream_ended(id, move last_messages))
+            .NeedAddresses { host, .. } => {
+                let ticket = kit.questions.ask_for_the_local_site(host, std.sys.Clock.now())
+                running.asked.push(Asked { ticket, asker: .Local })
+            }
+            .IdInUse { .. } => {}
+        }
+    }
+    steps
+}
+
+priv fn carry_out(mut kit: Kit, mut running: Running, move steps: Vec<session.Step>, moment: session.Moment)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, lookup.Resolver, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let waiting = move steps
+    while !waiting.is_empty() {
+        let batch = std.mem.replace(mut waiting, [])
+        for step in move batch {
+            let more = carried(mut kit, mut running, move step, moment)
+            waiting.append_move(move more)
+        }
+    }
+}
+
+priv fn carried(mut kit: Kit, mut running: Running, move step: session.Step, moment: session.Moment) -> Vec<session.Step>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, lookup.Resolver, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let now = std.sys.Clock.now()
+    let local_moment = local_dial.Moment { now_ns: now, wall: std.sys.Clock.wall() }
+    let said: Vec<local_wires.Said> = match move step {
+        .StartCall { id, request } => running.wires.start_call(mut kit.poller, id, move request, local_moment)
+        .StartStream { id, path, headers } => running.wires.start_stream(mut kit.poller, id, move path, move headers, local_moment)
+        .ToStream { id, message } => running.wires.to_stream(mut kit.poller, id, move message, now)
+        .EndCall { id } => {
+            running.wires.end_call(id)
+            []
+        }
+        .EndStream { id } => running.wires.end_stream(mut kit.poller, id, now)
+        .Send { outgoing } => return delivered(mut kit, mut running, move outgoing, now)
+        .Show { text } => {
+            kit.screen.push(text)
+            []
+        }
+    }
+    told(mut kit, mut running, move said, moment)
+}
+
+priv fn delivered(mut kit: Kit, mut running: Running, move outgoing: session.Outgoing, now_ns: u64) -> Vec<session.Step>
+    needs { std.sys.Net, tls.Tls, masks.Masks }
+{
+    let held: Option<session.Outgoing> = .Some(move outgoing)
+    let sent = running.wire.on_link(now_ns, { mut link =>
+        match std.mem.replace(mut held, .None) {
+            .Some(found) => kit.session.deliver(mut link, move found)
+            .None => []
+        }
+    })
+    match move sent {
+        .Some(steps) => steps
+        .None => []
+    }
+}
+
+priv fn level_of(queued: u64, level: watermark.Level) -> Option<watermark.Level> {
+    watermark.crossed(level, queued, watermark.Marks { above: PAUSE_ABOVE, below: GO_ON_BELOW })
+}
+
+priv fn has_crossed(running: Running) -> bool {
+    level_of(running.wire.queued(), running.level) is .Some(_)
+}
+
+priv fn cross(mut kit: Kit, mut running: Running) -> Vec<local_wires.Said>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, localtls.UncheckedTls }
+{
+    let .Some(next) = level_of(running.wire.queued(), running.level) else { return [] }
+    running.level = next
+    let now = std.sys.Clock.now()
+    match next {
+        .High => running.wires.pause(mut kit.poller, now)
+        .Low => running.wires.go_on(mut kit.poller, now)
+    }
+}

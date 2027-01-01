@@ -6,7 +6,15 @@ pub service Resolver {
 }
 
 pub fn Questions.ask(mut questions: Questions, host: str, now_ns: u64) -> Ticket needs { Resolver } {
-    let ticket = add(mut questions, host, now_ns)
+    questions.asked_by(.Server, host, now_ns)
+}
+
+pub fn Questions.ask_for_the_local_site(mut questions: Questions, host: str, now_ns: u64) -> Ticket needs { Resolver } {
+    questions.asked_by(.Local, host, now_ns)
+}
+
+priv fn Questions.asked_by(mut questions: Questions, side: Side, host: str, now_ns: u64) -> Ticket needs { Resolver } {
+    let ticket = add(mut questions, side, host, now_ns)
     start_waiting(mut questions, now_ns)
     ticket
 }

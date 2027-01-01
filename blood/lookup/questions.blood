@@ -9,8 +9,21 @@ priv enum Stage {
     Ready { outcome: Outcome }
 }
 
+@derive(Copy, std.Eq)
+priv enum Side {
+    Server
+    Local
+}
+
+@derive(Copy)
+priv struct Running {
+    ticket: Ticket,
+    side: Side,
+}
+
 priv struct Question {
     ticket: Ticket,
+    side: Side,
     until_ns: u64,
     stage: Stage,
 }
@@ -18,10 +31,12 @@ priv struct Question {
 pub struct Questions {
     priv asked: u64 = 0u64,
     priv open: Vec<Question> = [],
-    priv running: Vec<Ticket> = [],
+    priv running: Vec<Running> = [],
 }
 
 pub fn Questions.new() -> Questions { Questions {} }
+
+pub fn Questions.is_running(questions: Questions) -> bool { !questions.running.is_empty() }
 
 pub fn Questions.next_take_ns(questions: Questions) -> Option<u64> {
     let soonest: Option<u64> = .None
@@ -33,14 +48,21 @@ pub fn Questions.next_take_ns(questions: Questions) -> Option<u64> {
     soonest
 }
 
-priv fn add(mut questions: Questions, host: str, now_ns: u64) -> Ticket {
+priv fn Questions.looks_up_local(questions: Questions) -> bool {
+    for running in questions.running {
+        if running.side == .Local { return true }
+    }
+    false
+}
+
+priv fn add(mut questions: Questions, side: Side, host: str, now_ns: u64) -> Ticket {
     questions.asked = questions.asked + 1u64
     let ticket = Ticket { number: questions.asked }
     let stage: Stage = match fixed(host) {
         .Some(addresses) => .Ready { outcome: .Found { addresses: move addresses } }
         .None => .Waiting { host: host.clone() }
     }
-    questions.open.push(Question { ticket, until_ns: now_ns.saturating_add(LIMIT_NS), stage: move stage })
+    questions.open.push(Question { ticket, side, until_ns: now_ns.saturating_add(LIMIT_NS), stage: move stage })
     ticket
 }
 
@@ -49,9 +71,11 @@ priv fn next_job(mut questions: Questions, now_ns: u64) -> Option<Job> ensures {
     for i in 0u64..questions.open.len() {
         if now_ns >= questions.open[i].until_ns { continue }
         let .Waiting { host } = questions.open[i].stage else { continue }
+        let side = questions.open[i].side
+        if side == .Local && questions.looks_up_local() { continue }
         let job = Job { ticket: questions.open[i].ticket, host: host.clone() }
         questions.open[i].stage = .Running
-        questions.running.push(job.ticket)
+        questions.running.push(Running { ticket: job.ticket, side })
         return .Some(move job)
     }
     .None
@@ -68,7 +92,7 @@ priv fn finish(mut questions: Questions, move answer: Answer, now_ns: u64) {
 
 priv fn forget_running(mut questions: Questions, ticket: Ticket) -> bool {
     let before = questions.running.len()
-    questions.running.retain { other => other != ticket }
+    questions.running.retain { other => other.ticket != ticket }
     questions.running.len() < before
 }
 

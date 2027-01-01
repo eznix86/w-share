@@ -1,0 +1,11 @@
+session
+say Could not connect to the server. Trying again in 2 s.
+wait 2
+session
+say Could not connect to the server. Trying again in 4 s.
+wait 4
+session
+say The connection was lost. Trying again in 2 s.
+wait 2
+session
+say Disconnected

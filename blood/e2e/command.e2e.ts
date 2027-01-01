@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open, type Question } from "../prompts/e2e/session.ts";
+import { startFakeServer, type FakeServer } from "./fake-server.ts";
 import { judgesBunServer, REPO_ROOT, TEST_TIMEOUT_MS, TOKEN, withDeadline } from "./harness.ts";
 
 const WORKSPACE = join(import.meta.dir, "..");
@@ -12,6 +13,15 @@ const SAVED = JSON.stringify({ server: "http://127.0.0.1:1", token: TOKEN });
 const NOWHERE = "http://127.0.0.1:1";
 
 const built = { program: "", root: "" };
+const servers: FakeServer[] = [];
+
+async function fake(): Promise<{ server: FakeServer; saved: string }> {
+  const server = await startFakeServer();
+
+  servers.push(server);
+
+  return { server, saved: JSON.stringify({ server: server.url, token: TOKEN }) };
+}
 
 beforeAll(async () => {
   built.root = await mkdtemp(join(tmpdir(), "command-e2e-"));
@@ -29,7 +39,10 @@ beforeAll(async () => {
   expect(await build.exited).toBe(0);
 }, 600_000);
 
-afterAll(() => rm(built.root, { recursive: true }));
+afterAll(() => {
+  servers.forEach((server) => server.stop());
+  return rm(built.root, { recursive: true });
+});
 
 async function home(settings?: string): Promise<string> {
   const folder = await mkdtemp(join(built.root, "home-"));
@@ -63,6 +76,23 @@ async function ran(command: string[], folder: string) {
       command.join(" "),
     );
     return { out, err, code };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
+async function interrupted(words: string[], folder: string, server: FakeServer) {
+  const child = Bun.spawn([built.program, ...words], { env: offline(folder), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+
+  try {
+    const tunnel = await server.tunnels.take("the client to connect");
+    const login = await tunnel.messages.take("the login");
+    child.kill("SIGINT");
+    const [out, err, code] = await withDeadline(
+      Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]),
+      words.join(" "),
+    );
+    return { login, out, err, code };
   } finally {
     child.kill("SIGKILL");
   }
@@ -116,20 +146,23 @@ describe("the http command reads its words as the old program does", () => {
     }, TEST_TIMEOUT_MS);
   }
 
-  test("only the last of two values is checked, and the checked tunnel reaches the client", async () => {
+  test("only the last of two values is checked, and the checked tunnel reaches the server", async () => {
     const words = ["http", "--name", "a b", "--auth", "bad", "--host-header", "a b", "--name", "docs", "--auth", `me:${MARKER}`, "--host-header", "preserve", ":1"];
 
-    const result = await blood(words, await home(SAVED));
+    const { server, saved } = await fake();
 
-    expect(result.err).toBe("error: w-share http is not available in this version yet\n");
-    expect(result.code).toBe(1);
+    const result = await interrupted(words, await home(saved), server);
+
+    expect(result.login).toMatchObject({ type: "register", subdomain: "docs" });
+    expect(result.err).toBe("");
+    expect(result.code).toBe(130);
     expect(result.out).not.toContain(MARKER);
   }, TEST_TIMEOUT_MS);
 
   test("a wrong word is refused before anything is greeted, asked or saved", async () => {
     const folder = await home();
 
-    const result = await blood(["http", "--server", "share.example.com", "--name", "a b", ":1"], folder);
+    const result = await blood(["http", "--server", NOWHERE, "--name", "a b", ":1"], folder);
 
     expect(result).toEqual({ out: "", err: "--name must contain only lowercase letters, numbers, and hyphens\n", code: 1 });
     expect(existsSync(join(folder, ".config"))).toBe(false);
@@ -151,14 +184,15 @@ describe("the http command without a terminal", () => {
   }
 
   test("keeps the server of --server and the saved token", async () => {
+    const { server } = await fake();
     const folder = await home(SAVED);
     const file = join(folder, ".config", "w-share", "config.json");
 
-    await blood(["http", ":1", "--server", "share.example.com"], folder);
+    await interrupted(["http", ":1", "--server", server.url], folder, server);
     const kept = JSON.parse(await readFile(file, "utf8"));
-    await blood(["http", ":1", "--server", ""], folder);
+    await interrupted(["http", ":1", "--server", ""], folder, server);
 
-    expect(kept).toEqual({ server: "share.example.com", token: TOKEN });
+    expect(kept).toEqual({ server: server.url, token: TOKEN });
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(kept);
   }, TEST_TIMEOUT_MS);
 
@@ -181,16 +215,20 @@ describe("the questions of the http command in a terminal", () => {
   }
 
   test("never shows the asked password", async () => {
-    const { session } = await terminal("http :1 --auth", SAVED);
+    const { server, saved } = await fake();
+    const { session } = await terminal("http :1 --auth", saved);
 
     await session.until(/Basic Auth username/);
     session.type("me\r");
     await session.until(/Basic Auth password: /);
     session.type(`${MARKER}\r`);
+    const tunnel = await server.tunnels.take("the client to connect");
+    await tunnel.messages.take("the login");
+    session.type("\u0003");
     const [before, after] = await session.modes();
 
-    expect(session.shown()).toContain("error: w-share http is not available in this version yet");
-    expect(session.shown()).toContain("exit 1");
+    expect(session.shown()).toContain("Disconnected");
+    expect(session.shown()).toContain("exit 130");
     expect(session.shown()).not.toContain(MARKER);
     expect(after).toBe(before);
   }, TEST_TIMEOUT_MS);

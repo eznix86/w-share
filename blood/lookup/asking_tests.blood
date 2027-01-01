@@ -237,3 +237,34 @@ test "random questions, results and times agree with a plain list" (seed: u64, m
         assert questions.open.len() == 0u64 && questions.running.len() <= AT_ONCE
     }
 }
+
+test "two lookups for the local site never run at once, so the server still gets one" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let first = questions.ask_for_the_local_site("one.local", 0u64)
+        let _ = questions.take(LIMIT_NS)
+        let _ = questions.ask_for_the_local_site("two.local", LIMIT_NS)
+
+        let _ = questions.ask("share.test", LIMIT_NS)
+        let beside = hosts(Control.started())
+        Control.answer(first, .NotFound)
+        let _ = questions.take(LIMIT_NS + 1u64)
+
+        assert beside == ["one.local", "share.test"]
+        assert hosts(Control.started()) == ["one.local", "share.test", "two.local"]
+    }
+}
+
+test "a lookup runs until its answer is taken, also after its question gave up" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("share.test", 0u64)
+        let _ = questions.take(LIMIT_NS)
+
+        let hanging = questions.is_running()
+        Control.answer(ticket, .NotFound)
+        let _ = questions.take(LIMIT_NS + 1u64)
+
+        assert hanging && !questions.is_running()
+    }
+}

@@ -1,0 +1,22 @@
+namespace trust_roots
+
+pub const NOT_LOADED: str = "The certificates of this computer could not be loaded"
+
+pub enum Roots {
+    System
+    Pem { pem: Vec<u8> }
+}
+
+pub fn load(roots: Roots) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
+    let loaded: Result<tls.TrustStore, tls.Error> = match roots {
+        .System => try tls.TrustStore.system()
+        .Pem { pem } => try tls.TrustStore.from_pem(pem.view_of())
+    }
+    match move loaded {
+        .Ok(store) => {
+            if store.len() == 0u64 { return .None }
+            .Some(move store)
+        }
+        .Err(_) => .None
+    }
+}

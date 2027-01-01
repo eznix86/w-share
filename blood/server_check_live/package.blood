@@ -14,6 +14,7 @@ Package {
         Dep { name: "server_link", caps: [] }
         Dep { name: "server_reach", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
         Dep { name: "server_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "trust_roots", caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
 }

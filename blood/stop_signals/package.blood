@@ -1,0 +1,5 @@
+Package {
+    name: "stop_signals"
+    caps: [.Net, .Process]
+    deps: [Dep { name: "session_end", caps: [] }]
+}

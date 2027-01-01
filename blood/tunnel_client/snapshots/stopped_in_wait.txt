@@ -1,0 +1,4 @@
+session
+say The connection was lost. Trying again in 2 s.
+wait 2
+say Disconnected

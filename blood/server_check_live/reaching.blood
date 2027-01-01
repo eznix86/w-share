@@ -2,7 +2,7 @@ namespace server_check_live
 
 priv fn reach_over_network(
     server: addresses.Server,
-    roots: Roots,
+    roots: trust_roots.Roots,
 ) -> server_check.Reach needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
     let found: server_check.Reach = .Unreachable
     watched({ (mut poller: std.sys.Poller, signals: std.sys.SignalWatcher, waker: std.sys.Waker) -> u8 =>

@@ -1,0 +1,38 @@
+namespace signal_pause
+
+priv const SIGNAL_TOKEN: u64 = 1u64
+
+priv const SLICE_NS: u64 = 100_000_000u64
+
+pub fn wait(mut screen: screen.Screen, signals: std.sys.SignalWatcher, ns: u64) -> Option<session_end.StopSignal>
+    needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink }
+    fails { std.sys.IoError }
+{
+    let until = std.sys.Clock.now().saturating_add(ns)
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    stop_signals.watch(mut poller, signals, std.sys.Token { raw: SIGNAL_TOKEN })?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        terminal_writer.write_waiting(mut screen)
+        if stop_signals.arrived(signals) is .Some(stop) { return .Some(stop) }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let left = until - now
+        let timeout = if screen.has_pending() { std.num.min(left, terminal_writer.RETRY_NS) } else { left }
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(timeout))?
+    }
+}
+
+pub fn wait_without_poller(signals: std.sys.SignalWatcher, ns: u64) -> Option<session_end.StopSignal>
+    needs { std.sys.Clock, std.sys.Signals }
+{
+    let until = std.sys.Clock.now().saturating_add(ns)
+    loop {
+        if stop_signals.arrived(signals) is .Some(stop) { return .Some(stop) }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, SLICE_NS)))
+    }
+}

@@ -1,0 +1,87 @@
+namespace client_live
+
+priv fn tunnel(settings: client.Settings, roots: trust_roots.Roots) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Dns, std.sys.TlsRoots, std.os.Libc, std.tasks.Tasks, tls.awslc.Sys, localtls.Sys, open_files.Descriptors }
+    fails { CannotStart }
+{
+    let allowed = open_files.raise(local_wires.Limits.wanted_open_files())
+    let local = localtls.parse_local_name(settings.target.host)
+    let source = name_source(settings.name)
+    try {
+        let signals = stop_signals.open()?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let config = config_for(settings, roots_for(settings, roots)?, allowed)?
+        defer release_config(move config)
+        provide { masks.Masks.Random } {
+            provide { tls.awslc.Live } {
+                match move local {
+                    .Some(name) => provide { localtls.Live(name) } { on_one_poller(settings, config, signals, source)? }
+                    .None => provide { localtls.UncheckedTls.Refusing } { on_one_poller(settings, config, signals, source)? }
+                }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail CannotStart { message: "error: could not start the tunnel: ${kind.message()}" }
+        _ => ?
+    }
+}
+
+priv fn on_one_poller(settings: client.Settings, config: one_session.Config, signals: std.sys.SignalWatcher, source: reconnect.NameSource) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Dns, std.os.Libc, std.tasks.Tasks, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let poller = std.sys.Poll.open()?
+    stop_signals.watch(mut poller, signals, std.sys.Token { raw: one_session.SIGNAL_TOKEN })?
+    let waker = poller.waker(std.sys.Token { raw: one_session.WAKE_TOKEN })?
+    let kit = std.sync.Shared.new_mutex<one_session.Kit>(one_session.Kit {
+        poller: move poller,
+        questions: lookup.Questions.new(),
+        last_attempt: socket_watch.LastAttempt.none(),
+        screen: screen.Screen.holding(screen.CAPACITY),
+        session: session_for(settings),
+    })
+    defer release_kit(move kit)
+    with_name_lookups(kit, config, signals, move waker, source)?
+}
+
+priv fn with_name_lookups(
+    kit: std.sync.Shared<std.sync.Mutex<one_session.Kit>>,
+    config: one_session.Config,
+    signals: std.sys.SignalWatcher,
+    move waker: std.sys.Waker,
+    source: reconnect.NameSource,
+) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Dns, std.os.Libc, std.tasks.Tasks, tls.Tls, localtls.UncheckedTls, masks.Masks } fails { std.sys.IoError } {
+    defer waker.release()
+    provide { logsink.LogSink.StandardOutput } {
+        let desk = lookup.system.Desk.new()
+        let shared = desk.share()
+        provide { lookup.system.Queued(move shared) } {
+            lookup.system.run(move desk, waker, signals, { =>
+                provide { tunnel_client.Sessions.Live(kit, config, signals), tunnel_client.Pause.Live(kit, signals) } {
+                    let code = tunnel_client.run(source, reconnect.Limits.standard())
+                    std.sync.Shared.with_mutex<one_session.Kit, ()>(kit, |mut held: one_session.Kit| { terminal_writer.drain(mut held.screen) })
+                    if lookup_is_running(kit) { hidden_typing.end() }
+                    code
+                }
+            })
+        }
+    }
+}
+
+priv fn lookup_is_running(kit: view std.sync.Shared<std.sync.Mutex<one_session.Kit>>) -> bool {
+    std.sync.Shared.with_mutex<one_session.Kit, bool>(kit, |mut held: one_session.Kit| -> bool { held.questions.is_running() })
+}
+
+priv fn release_kit(move kit: std.sync.Shared<std.sync.Mutex<one_session.Kit>>) needs { std.sys.Poll } {
+    std.sync.Shared.release_mutex_with<one_session.Kit>(move kit, { move held => close_kit(move held) })
+}
+
+priv fn close_kit(move kit: one_session.Kit) needs { std.sys.Poll } {
+    let one_session.Kit { poller, .. } = move kit
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn release_config(move config: one_session.Config) {
+    let one_session.Config { roots, .. } = move config
+    std.sync.Shared.release<tls.TrustStore>(move roots)
+}
