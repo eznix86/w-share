@@ -1,0 +1,29 @@
+namespace local_wire
+
+fn limit_of(securing: Securing) -> Option<u64> {
+    match securing {
+        .Connecting { until_ns } => .Some(until_ns)
+        .Shaking { until_ns, .. } => .Some(until_ns)
+        .Up { .. } => .None
+    }
+}
+
+fn shaken_ns(securing: Securing, now_ns: u64) -> u64 {
+    match securing {
+        .Connecting { .. } => 0u64
+        .Shaking { since_ns, .. } => now_ns.saturating_sub(since_ns)
+        .Up { shaken_ns } => shaken_ns
+    }
+}
+
+fn secured(securing: Securing, phase: line.Phase, now_ns: u64, tls_ns: u64) -> Securing {
+    match phase {
+        .Connecting => securing
+        .Handshake => match securing {
+            .Connecting { .. } => .Shaking { since_ns: now_ns, until_ns: now_ns.saturating_add(tls_ns) }
+            .Shaking { since_ns, until_ns } => .Shaking { since_ns, until_ns }
+            .Up { shaken_ns } => .Up { shaken_ns }
+        }
+        .Open | .Finishing | .Finished | .Closed { .. } => .Up { shaken_ns: shaken_ns(securing, now_ns) }
+    }
+}

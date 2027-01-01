@@ -1,0 +1,8 @@
+session
+say This name is in use. If it was your last session, it is free again within 2 minutes. Trying again in 2 s.
+wait 2
+session
+say Your old address is still taken. Getting a new one.
+forget the name
+session
+say Disconnected

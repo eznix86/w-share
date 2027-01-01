@@ -1,0 +1,49 @@
+namespace lifecycle_model
+
+priv fn take(mut world: World, visitor: u64, owner: Peer, phase: Phase) -> u64 {
+    let request = world.minted
+    world.records[request] = Record { phase, visitor, owner, answers: 0u64, answered_by: .None }
+    world.minted += 1u64
+    request
+}
+
+priv fn ask(limits: Limits, mut world: World, mut seen: Seen, visitor: u64, slot: u64) {
+    let peer = peer_of(world, slot)
+    if holder_of(world, visitor).is_some() {
+        seen.reply = .Ignored
+    } else if !is_live(world, peer) {
+        seen.reply = .Refused { refusal: .TunnelDisconnected }
+    } else if waiting_of(world, peer) >= limits.per_tunnel || waiting_total(world) >= limits.total {
+        seen.reply = .Refused { refusal: .Busy }
+    } else {
+        let request = take(mut world, visitor, peer, .Waiting { age: 0u64 })
+        seen.reply = .Sent { request }
+        seen.tunnels[slot] = .Request { request }
+    }
+}
+
+priv fn open(limits: Limits, mut world: World, mut seen: Seen, visitor: u64, slot: u64) {
+    let peer = peer_of(world, slot)
+    if holder_of(world, visitor).is_some() {
+        seen.reply = .Ignored
+    } else if !is_live(world, peer) {
+        seen.reply = .Refused { refusal: .TunnelDisconnected }
+    } else if sockets_of(world, peer) >= limits.sockets {
+        seen.reply = .Refused { refusal: .Busy }
+    } else {
+        let request = take(mut world, visitor, peer, .Socket)
+        seen.reply = .Sent { request }
+        seen.tunnels[slot] = .Open { request }
+    }
+}
+
+priv fn hang_up(mut world: World, mut seen: Seen, visitor: u64) {
+    let .Some(request) = holder_of(world, visitor) else { return }
+    if world.records[request].phase is .Socket { seen.tunnels[world.records[request].owner.slot] = .Close { request } }
+    world.records[request].phase = .HungUp
+}
+
+priv fn visitor_sends(world: World, mut seen: Seen, visitor: u64) {
+    let .Some(request) = holder_of(world, visitor) else { return }
+    if world.records[request].phase is .Socket { seen.tunnels[world.records[request].owner.slot] = .Data { request } }
+}

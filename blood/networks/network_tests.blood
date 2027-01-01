@@ -1,0 +1,79 @@
+namespace networks
+
+priv fn address(text: str) -> std.sys.IpAddr {
+    literal(text) ?? .V4(std.sys.Ipv4Addr.UNSPECIFIED)
+}
+
+priv fn holds(network: str, member: str) -> bool {
+    match Network.parse(network) {
+        .Ok(found) => found.contains(address(member))
+        .Err(_) => false
+    }
+}
+
+priv fn mistake(text: str) -> Option<NetworkMistake> {
+    match Network.parse(text) {
+        .Ok(_) => .None
+        .Err(found) => .Some(found)
+    }
+}
+
+test "a network holds its first and last address and not the next one" {
+    let first = holds("10.1.2.0/23", "10.1.2.0")
+    let last = holds("10.1.2.0/23", "10.1.3.255")
+
+    let next = holds("10.1.2.0/23", "10.1.4.0")
+
+    assert first && last && !next
+}
+
+test "an IPv6 network holds its last address and not the next one" {
+    let last = holds("2001:db8::/47", "2001:db8:1:ffff:ffff:ffff:ffff:ffff")
+
+    let next = holds("2001:db8::/47", "2001:db8:2::")
+
+    assert last && !next
+}
+
+test "an address without a prefix holds only itself" {
+    assert holds("172.17.0.1", "172.17.0.1")
+    assert !holds("172.17.0.1", "172.17.0.2")
+    assert holds("::1", "::1")
+    assert !holds("::1", "::2")
+}
+
+test "a prefix of 0 holds every address of its family only" {
+    assert holds("0.0.0.0/0", "255.255.255.255")
+    assert !holds("0.0.0.0/0", "::1")
+    assert holds("::/0", "2001:db8::1")
+    assert !holds("::/0", "10.0.0.1")
+}
+
+test "an IPv4-mapped spelling is its IPv4 address on both sides" {
+    assert holds("::ffff:10.0.0.0/104", "10.9.9.9")
+    assert holds("10.0.0.0/8", "::ffff:10.9.9.9")
+    assert Network.parse("::ffff:172.17.0.1") == Network.parse("172.17.0.1")
+}
+
+test "bits after the prefix that are not 0 are a mistake" {
+    let texts: Vec<str> = ["10.0.0.1/8", "10.0.0.1/31", "2001:db8::1/64", "::ffff:10.0.0.0/8", "0.0.0.1/0"]
+
+    for text in texts {
+        assert mistake(text) == .Some(.BitsAfterPrefix)
+    }
+}
+
+test "a prefix up to the length of the address is accepted and one above it is not" {
+    assert mistake("10.0.0.1/32") == .None
+    assert mistake("::1/128") == .None
+    assert mistake("10.0.0.1/33") == .Some(.NotANetwork)
+    assert mistake("::1/129") == .Some(.NotANetwork)
+}
+
+test "text that is not a network is a mistake" {
+    let texts: Vec<str> = ["", "proxy", "10.0.0.0/", "/8", "10.0.0.0/8/8", "10.0.0.0/+8", "10.0.0.0/0008", "[::1]", "fe80::1%en0", " 10.0.0.1", "10.0.0.1:80"]
+
+    for text in texts {
+        assert mistake(text) == .Some(.NotANetwork)
+    }
+}

@@ -1,0 +1,63 @@
+namespace probe
+
+priv layer AsTls: tls.Tls needs { localtls.UncheckedTls } {
+    fn open_client(
+        server_name: tls.ServerName,
+        roots: std.sync.Shared<tls.TrustStore>,
+        alpn: [str],
+        sig_schemes: [tls.SigScheme],
+        seed: [u8; 32],
+        now: std.time.Timestamp,
+    ) -> tls.Conn fails { tls.Error } {
+        localtls.UncheckedTls.open_client(server_name, roots, alpn, sig_schemes, seed, now)?
+    }
+
+    fn open_server(move config: tls.ServerConfig) -> tls.Server fails { tls.Error, tls.ServerConfigError } {
+        localtls.UncheckedTls.open_server(move config)?
+    }
+
+    fn accept(server: tls.Server, seed: [u8; 32]) -> tls.Conn fails { tls.Error } {
+        localtls.UncheckedTls.accept(server, seed)?
+    }
+
+    fn close_server(move server: tls.Server) {
+        localtls.UncheckedTls.close_server(move server)
+    }
+
+    fn step(c: tls.Conn, mut rx: Vec<u8>, mut tx: Vec<u8>) -> tls.Step fails { tls.Error } {
+        localtls.UncheckedTls.step(c, mut rx, mut tx)?
+    }
+
+    fn open_record(
+        c: tls.Conn,
+        mut rx: Vec<u8>,
+        mut plain: Vec<u8>,
+        mut tx: Vec<u8>,
+    ) -> tls.Opened fails { tls.Error } {
+        localtls.UncheckedTls.open_record(c, mut rx, mut plain, mut tx)?
+    }
+
+    fn seal_pair(c: tls.Conn, head: [u8], body: [u8], mut tx: Vec<u8>) fails { tls.Error } {
+        localtls.UncheckedTls.seal_pair(c, head, body, mut tx)?
+    }
+
+    fn update_keys(c: tls.Conn, request: tls.UpdateRequest, mut tx: Vec<u8>) fails { tls.Error } {
+        localtls.UncheckedTls.update_keys(c, request, mut tx)?
+    }
+
+    fn is_alive(c: tls.Conn) -> bool {
+        localtls.UncheckedTls.is_alive(c)
+    }
+
+    fn peer_closed(c: tls.Conn) -> bool {
+        localtls.UncheckedTls.peer_closed(c)
+    }
+
+    fn close_notify(move c: tls.Conn, mut tx: Vec<u8>) -> bool {
+        localtls.UncheckedTls.close_notify(move c, mut tx)
+    }
+
+    fn close(move c: tls.Conn) {
+        localtls.UncheckedTls.close(move c)
+    }
+}

@@ -1,0 +1,48 @@
+namespace engine
+
+priv enum State {
+    Http { http: Http },
+    Tunnel { socket: link.Link, meter: frame_meter.Meter, tunnel: TunnelPeer },
+    Browser { socket: link.Link, meter: frame_meter.Meter },
+    Closing { socket: link.Link, meter: frame_meter.Meter },
+}
+
+priv struct TunnelPeer {
+    client_ip: str,
+    subdomain: Option<str>,
+    register_by_ns: u64,
+    congested: bool,
+}
+
+priv struct Turn {
+    now_ns: u64,
+    outputs: Vec<Output>,
+    resume: Vec<u64>,
+}
+
+priv fn new_turn(now_ns: u64) -> Turn {
+    Turn { now_ns, outputs: [], resume: [] }
+}
+
+priv fn send(mut turn: Turn, serial: u64, move bytes: Vec<u8>) {
+    turn.outputs.push(Output.Send { to: ConnectionId { serial }, bytes })
+}
+
+priv fn upgraded(mut turn: Turn, serial: u64) {
+    turn.outputs.push(Output.Upgraded { connection: ConnectionId { serial } })
+}
+
+priv fn prove(mut turn: Turn, serial: u64) {
+    turn.outputs.push(Output.Proven { connection: ConnectionId { serial } })
+}
+
+priv fn settle(mut engine: Engine, move turn: Turn) -> Vec<Output> {
+    let next: u64 = 0
+    while next < turn.resume.len() {
+        let serial = turn.resume[next]
+        next += 1u64
+        advance(mut engine, mut turn, serial)
+    }
+    let Turn { now_ns: _, outputs, resume: _ } = move turn
+    outputs
+}

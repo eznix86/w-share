@@ -1,0 +1,17 @@
+namespace trust_roots
+
+priv fn loads(roots: Roots) -> bool needs { std.sys.TlsRoots } {
+    load(roots).is_some()
+}
+
+test "a system without certificates gives no store" {
+    provide { std.sys.TlsRoots.Empty } {
+        assert !loads(.System)
+    }
+}
+
+test "a list that is not certificates gives no store" {
+    provide { std.sys.Host } {
+        assert !loads(.Pem { pem: std.bytes.of_str("no certificate").view_of().to_vec() })
+    }
+}

@@ -1,0 +1,47 @@
+namespace request_line
+
+priv const PATH_WIDTH: u64 = 48u64
+
+priv const METHOD_WIDTH: u64 = 6u64
+
+priv const LONGEST_METHOD: u64 = 7u64
+
+priv const STATUS_WIDTH: u64 = 3u64
+
+priv const DURATION_WIDTH: u64 = 4u64
+
+pub struct Finished {
+    pub at: SecondOfDay,
+    pub method: str,
+    pub path: str,
+    pub status: protocol.HttpStatus,
+    pub duration_ms: u64,
+    pub body_bytes: u64,
+}
+
+pub fn write(finished: Finished, palette: style.Palette) -> str {
+    let status: u16 = finished.status
+    let time = palette.paint(.Dim, clock(finished.at))
+    let whole = visible.text(finished.method)
+    let name = if columns_of(whole) > LONGEST_METHOD { cut_to(finished.method, LONGEST_METHOD) } else { whole.clone() }
+    let method = palette.paint(.Cyan, padded_end(name, columns_of(name), METHOD_WIDTH))
+    let path = cut_to(finished.path, PATH_WIDTH)
+    let code = palette.paint(status_tone(status), padded_start("$status", STATUS_WIDTH))
+    let took = finished.duration_ms
+    let duration = palette.paint(.Gray, "${padded_start("$took", DURATION_WIDTH)}ms")
+    let size = response_size(status, finished.body_bytes, palette)
+    "$time $method $path $code $duration $size"
+}
+
+priv fn status_tone(status: u16) -> style.Tone {
+    if status >= 500u16 { return .Red }
+    if status >= 400u16 { return .BrightRed }
+    if status >= 300u16 { return .Yellow }
+    .Green
+}
+
+priv fn response_size(status: u16, bytes: u64, palette: style.Palette) -> str {
+    if status >= 500u16 && bytes == 0u64 { return palette.paint(.Red, "error") }
+    let tone: style.Tone = if status >= 500u16 { .Red } else { .Gray }
+    palette.paint(tone, size_text(bytes))
+}

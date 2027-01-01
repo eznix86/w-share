@@ -1,0 +1,55 @@
+namespace http1.client
+
+priv const TEN_MB: u64 = 10_485_760
+
+priv fn read_large(head: str, tail: str) -> (u64, bool) {
+    let wire = std.bytes.of_str(head)
+    wire.append_copy(Vec.filled(TEN_MB, 7u8))
+    wire.push_str(tail)
+    let reader = ResponseReader.new("GET", http1.Limits { max_head: 1024, max_body: TEN_MB })
+    let at: u64 = 0
+    while at < wire.len() {
+        let end = std.num.min<u64>(at + 65_536, wire.len())
+        reader.push(wire.view_range(at, end))
+        if reader.next() is .Some(event) { return completed_length(event) }
+        at = end
+    }
+    reader.ended()
+    if reader.next() is .Some(event) { return completed_length(event) }
+    (0, false)
+}
+
+priv fn completed_length(event: ResponseEvent) -> (u64, bool) {
+    if event is .Complete { response } { (response.body.len(), true) } else { (0, false) }
+}
+
+test "a ten megabyte body goes out whole" {
+    let request = ClientRequest {
+        method: "POST",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "a" }],
+        form: .Ordinary { body: Vec.filled(TEN_MB, 7u8) },
+    }
+
+    let wire = encode_request(request)?
+
+    assert wire.len() == TEN_MB + "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10485760\r\n\r\n".len()
+}
+
+test "a ten megabyte body with a length comes in whole" {
+    let read = read_large("HTTP/1.1 200 \r\nContent-Length: 10485760\r\n\r\n", "")
+
+    assert read == (TEN_MB, true)
+}
+
+test "a ten megabyte chunk comes in whole" {
+    let read = read_large("HTTP/1.1 200 \r\nTransfer-Encoding: chunked\r\n\r\na00000\r\n", "\r\n0\r\n\r\n")
+
+    assert read == (TEN_MB, true)
+}
+
+test "a ten megabyte body that runs until the end comes in whole" {
+    let read = read_large("HTTP/1.1 200 \r\n\r\n", "")
+
+    assert read == (TEN_MB, true)
+}

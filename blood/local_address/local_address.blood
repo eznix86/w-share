@@ -1,0 +1,39 @@
+namespace local_address
+
+@derive(Copy)
+pub struct Near { priv address: std.sys.SocketAddr }
+
+pub fn near(address: std.sys.SocketAddr) -> Option<Near> {
+    let close_by = match address {
+        .V4 { ip, .. } => near_v4(ip.addr)
+        .V6 { ip, .. } => near_v6(ip.hi, ip.lo)
+    }
+    if close_by { .Some(Near { address }) } else { .None }
+}
+
+pub fn Near.address(near: Near) -> std.sys.SocketAddr {
+    near.address
+}
+
+priv fn near_v4(bits: u32) -> bool {
+    within(bits, 0x7f000000u32, 8u32)
+        || within(bits, 0x0a000000u32, 8u32)
+        || within(bits, 0xac100000u32, 12u32)
+        || within(bits, 0xc0a80000u32, 16u32)
+        || within(bits, 0xa9fe0000u32, 16u32)
+        || within(bits, 0x64400000u32, 10u32)
+}
+
+priv fn within(bits: u32, network: u32, prefix: u32) -> bool
+    requires prefix > 0u32 && prefix <= 32u32
+{
+    (bits >> (32u32 - prefix)) == (network >> (32u32 - prefix))
+}
+
+priv fn near_v6(hi: u64, lo: u64) -> bool {
+    let loopback = hi == 0u64 && lo == 1u64
+    let private_network = (hi >> 57u64) == 0x7eu64
+    let link_local = (hi >> 54u64) == 0x3fau64
+    let mapped = hi == 0u64 && (lo >> 32u64) == 0xffffu64
+    loopback || private_network || link_local || mapped && near_v4((lo & 0xffff_ffffu64).to_u32())
+}

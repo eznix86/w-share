@@ -1,0 +1,149 @@
+namespace server
+
+priv fn asked(mut server: Server, tunnel: std.os.Fd, path: str) -> (std.os.Fd, str) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let visitor = visitor_with(mut server, page(path))?
+    let ids = requests_in(hear(tunnel))
+    (move visitor, ids.get_cloned(0u64) ?? "none")
+}
+
+test "a visitor that closes its side while it waits still gets the answer" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            let (visitor, id) = asked(mut server, tunnel, "/")?
+            defer std.sys.Net.close_quiet(move visitor)
+            std.sys.Net.shutdown_write(visitor)?
+            turns(mut server, 2u64)?
+            answer(tunnel, id, "page")?
+
+            turns(mut server, 3u64)?
+
+            let heard = hear(visitor)
+            assert heard_text(heard).ends_with("page")
+            assert heard.closed
+        }
+    }
+}
+
+test "a tunnel with more than the high mark waiting makes the server answer 503" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            Faults.stall_sends(true)
+            queue_send(mut server, 1u64, Vec.filled(CONGESTION_MARKS.above + 1u64, 'x'))
+            turns(mut server, 1u64)?
+            let visitor = visitor_with(mut server, page("/"))?
+            defer std.sys.Net.close_quiet(move visitor)
+            Faults.stall_sends(false)
+
+            turns(mut server, 3u64)?
+
+            assert heard_text(hear(visitor)).starts_with("HTTP/1.1 503 ")
+        }
+    }
+}
+
+test "a stopping server answers a waiting visitor with 502" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            let (visitor, _) = asked(mut server, tunnel, "/")?
+            defer std.sys.Net.close_quiet(move visitor)
+            std.sys.Signals.Test.inject(.Term)
+
+            let _ = turn(mut server)?
+
+            assert heard_text(hear(visitor)).starts_with("HTTP/1.1 502 ")
+        }
+    }
+}
+
+priv fn answered(mut server: Server, tunnel: std.os.Fd) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let (visitor, id) = asked(mut server, tunnel, "/")?
+    errdefer std.sys.Net.close_quiet(move visitor)
+    answer(tunnel, id, "page")?
+    turns(mut server, 3u64)?
+    let _ = hear(visitor)
+    visitor
+}
+
+test "at the limit the idle connection goes and the one with a running request stays" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let limits = Limits.standard()
+            limits.connections = 3u64
+            let server = started_with(limits)?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            let running = answered(mut server, tunnel)?
+            defer std.sys.Net.close_quiet(move running)
+            say(running, page("/again"))?
+            turns(mut server, 2u64)?
+            let _ = hear(tunnel)
+            let idle = answered(mut server, tunnel)?
+            defer std.sys.Net.close_quiet(move idle)
+
+            let late = visitor_with(mut server, page("/late"))?
+            defer std.sys.Net.close_quiet(move late)
+
+            assert hear(idle).closed
+            assert !hear(running).closed
+        }
+    }
+}
+
+test "the second request of one read is answered in the next turn" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let visitor = dial(server)?
+            defer std.sys.Net.close_quiet(move visitor)
+            turns(mut server, 1u64)?
+            let requests: str = ""
+            for _ in 0u64..2u64 {
+                requests.push("GET /health HTTP/1.1\r\nHost: share.test\r\n\r\n")
+            }
+            say(visitor, requests)?
+            turns(mut server, 1u64)?
+            let first = std.text.split_views(heard_text(hear(visitor)), "HTTP/1.1 200").len() - 1u64
+
+            turns(mut server, 1u64)?
+
+            assert first == 1u64
+            assert std.text.split_views(heard_text(hear(visitor)), "HTTP/1.1 200").len() - 1u64 == 1u64
+        }
+    }
+}
+
+test "a second answer that does not fit leaves the first one whole" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let visitor = dial(server)?
+            defer std.sys.Net.close_quiet(move visitor)
+            turns(mut server, 1u64)?
+            Faults.stall_sends(true)
+            queue_send(mut server, 1u64, Vec.filled(9_437_184u64, 'a'))
+            queue_send(mut server, 1u64, Vec.filled(9_437_184u64, 'b'))
+            Faults.stall_sends(false)
+
+            turns(mut server, 2u64)?
+
+            let heard = hear(visitor)
+            assert heard.bytes.len() == 9_437_184u64
+            assert heard.closed
+        }
+    }
+}

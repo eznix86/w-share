@@ -1,0 +1,37 @@
+namespace masks
+
+priv layer std.sys.Random.Counted: std.sys.Random {
+    let drawn: std.sync.Shared<std.sync.Mutex<u8>> = std.sync.Shared.new_mutex<u8>(0u8)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let first: u8 = 0u8
+        std.sync.Shared.with_mutex<u8, ()>(drawn, |mut last: u8| {
+            last += 1u8
+            first = last
+        })
+        Vec.filled(n, first)
+    }
+}
+
+priv layer std.sys.Random.Failing: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "every mask is drawn anew from the random source" {
+    provide { std.sys.Random.Counted, Masks.Random } {
+        let first = Masks.next_mask()
+        let second = Masks.next_mask()
+
+        assert first == .Some([1u8, 1u8, 1u8, 1u8])
+        assert second == .Some([2u8, 2u8, 2u8, 2u8])
+    }
+}
+
+test "a random source that fails gives no mask" {
+    provide { std.sys.Random.Failing, Masks.Random } {
+        let mask = Masks.next_mask()
+
+        assert mask == .None
+    }
+}

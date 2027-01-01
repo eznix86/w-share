@@ -1,0 +1,41 @@
+namespace prompts_probe
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn ask_text() needs { prompts.Prompts, std.sys.Stdio } fails { std.sys.IoError } {
+    match prompts.Prompts.text("Server", "https://share.domain.tld", .None) {
+        .Given { text } => say("text given $text")?
+        .Cancelled => say("text cancelled")?
+        .NoTerminal => say("text no terminal")?
+        .Unreadable => say("text unreadable")?
+    }
+}
+
+priv fn ask_secret() needs { prompts.Prompts, std.sys.Stdio } fails { std.sys.IoError } {
+    match prompts.Prompts.secret("Token") {
+        .Given { secret } => say("secret given ${secret.expose().len()} bytes")?
+        .Cancelled => say("secret cancelled")?
+        .NoTerminal => say("secret no terminal")?
+        .Unreadable => say("secret unreadable")?
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Poll.Live } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        say("pid ${std.sys.Process.pid()}")?
+        provide { std.os.Libc, prompts.Prompts.Terminal } {
+            match args[0] {
+                "secret" => ask_secret()?,
+                "text" => ask_text()?,
+                "setup" => set_up(.Reached)?,
+                "setup-refused" => set_up(.Unreachable)?,
+                _ => return 2,
+            }
+        }
+        0
+    }
+}

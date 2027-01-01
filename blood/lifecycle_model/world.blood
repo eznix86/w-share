@@ -1,0 +1,67 @@
+namespace lifecycle_model
+
+pub const TUNNELS: u64 = 2u64
+pub const VISITORS: u64 = 2u64
+pub const REQUESTS: u64 = 3u64
+pub const LIVES: u64 = 2u64
+pub const TICKS_PER_LIMIT: u64 = 2u64
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Limits {
+    pub per_tunnel: u64,
+    pub total: u64,
+    pub sockets: u64,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Name {
+    Alpha,
+    Betas,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Peer {
+    pub slot: u64,
+    pub life: u64,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Tunnel {
+    pub life: u64,
+    pub name: Option<Name>,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Phase {
+    Unused,
+    Waiting { age: u64 },
+    Socket,
+    Answered,
+    TimedOut,
+    Disconnected,
+    HungUp,
+    Closed,
+    Ended,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct Record {
+    pub phase: Phase,
+    pub visitor: u64,
+    pub owner: Peer,
+    pub answers: u64,
+    pub answered_by: Option<Peer>,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct World {
+    pub tunnels: [Tunnel; 2],
+    pub records: [Record; 3],
+    pub minted: u64,
+}
+
+pub fn empty_world() -> World {
+    let tunnel = Tunnel { life: 0u64, name: .None }
+    let record = Record { phase: .Unused, visitor: 0u64, owner: Peer { slot: 0u64, life: 0u64 }, answers: 0u64, answered_by: .None }
+    World { tunnels: [tunnel, tunnel], records: [record.clone(), record.clone(), record], minted: 0u64 }
+}

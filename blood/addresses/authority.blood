@@ -1,0 +1,50 @@
+namespace addresses
+
+priv struct Endpoint {
+    host: str,
+    port: protocol.Port,
+    host_header: str,
+}
+
+priv fn parse_endpoint(authority: str, default_port: protocol.Port) -> Endpoint fails { AddressError } {
+    if std.text.find_byte_from(authority, 0u64, { byte => byte == '@' }) is .Some(_) { fail AddressError.UserInfo }
+    let name_end = name_length(authority)?
+    if name_end == 0u64 { fail AddressError.EmptyHost }
+    let name = std.text.ascii_lower_str(authority[0u64..name_end].clone())
+    let port = if name_end == authority.len() {
+        default_port
+    } else {
+        parse_port(authority[name_end + 1u64..authority.len()], default_port)?
+    }
+    if std.text.find_byte_from(name, 0u64, { byte => byte == '%' }) is .Some(_) || http1.parse_authority(name) is .None {
+        fail AddressError.BadHost
+    }
+    let host = if name.byte(0u64) == '[' { name[1u64..name.len() - 1u64].clone() } else { name.clone() }
+    let host_header = if port == default_port { name.clone() } else { "$name:${port.to_u64()}" }
+    Endpoint { host, port, host_header }
+}
+
+priv fn name_length(authority: str) -> u64 fails { AddressError } {
+    if std.text.starts_with(authority, "[") {
+        let .Some(close) = std.text.find_byte_from(authority, 0u64, { byte => byte == ']' }) else { fail AddressError.BadHost }
+        let end = close + 1u64
+        if end < authority.len() && authority.byte(end) != ':' { fail AddressError.BadHost }
+        return end
+    }
+    let .Some(colon) = std.text.find_byte_from(authority, 0u64, { byte => byte == ':' }) else { return authority.len() }
+    if std.text.find_byte_from(authority, colon + 1u64, { byte => byte == ':' }) is .Some(_) { fail AddressError.BadHost }
+    colon
+}
+
+priv fn parse_port(digits: str, default_port: protocol.Port) -> protocol.Port fails { AddressError } {
+    if digits.len() == 0u64 { return default_port }
+    let number: u64 = 0u64
+    for index in 0u64..digits.len() {
+        let byte = digits.byte(index)
+        if !std.text.is_ascii_digit(byte) { fail AddressError.BadPort }
+        number = number * 10u64 + (byte - '0').to_u64()
+        if number > 65_535u64 { fail AddressError.BadPort }
+    }
+    let .Some(port) = protocol.Port.check(number.to_u16()) else { fail AddressError.BadPort }
+    port
+}

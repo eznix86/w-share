@@ -1,0 +1,61 @@
+namespace backlog
+
+@derive(Copy, std.Eq)
+pub enum Class {
+    Ordinary,
+    Tunnel,
+}
+
+@derive(Copy)
+pub struct Held {
+    pub bytes: u64,
+    pub still_since_ns: u64,
+    pub class: Class,
+}
+
+pub struct Backlog {
+    priv held: Map<u64, Held>,
+    priv total: u64,
+}
+
+pub fn Backlog.new() -> Backlog {
+    Backlog { held: Map.new<u64, Held>(), total: 0u64 }
+}
+
+pub fn Backlog.set(mut backlog: Backlog, owner: u64, held: Held) {
+    backlog.forget(owner)
+    if held.bytes > 0u64 {
+        backlog.total += held.bytes
+        backlog.held.insert(owner, held)
+    }
+}
+
+pub fn Backlog.forget(mut backlog: Backlog, owner: u64) {
+    if backlog.held.remove(owner) is .Some(held) { backlog.total -= held.bytes }
+}
+
+pub fn Backlog.total(backlog: Backlog) -> u64 {
+    backlog.total
+}
+
+pub fn Backlog.over(backlog: Backlog, limit: u64) -> Option<u64> {
+    if backlog.total <= limit { return .None }
+    let worst: Option<u64> = .None
+    let found = Held { bytes: 0u64, still_since_ns: 0u64, class: .Tunnel }
+    for owner in backlog.held.keys_view() {
+        let .Some(held) = backlog.held.lookup(owner) else { continue }
+        let goes_first = if worst is .Some(other) { goes_before(owner, held, other, found) } else { true }
+        if goes_first {
+            worst = .Some(owner)
+            found = held
+        }
+    }
+    worst
+}
+
+priv fn goes_before(owner: u64, held: Held, other: u64, found: Held) -> bool {
+    if held.class != found.class { return held.class == .Ordinary }
+    if held.still_since_ns != found.still_since_ns { return held.still_since_ns < found.still_since_ns }
+    if held.bytes != found.bytes { return held.bytes > found.bytes }
+    owner < other
+}

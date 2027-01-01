@@ -1,0 +1,38 @@
+namespace link
+
+pub enum Step {
+    Idle,
+    Text { data: Vec<u8> },
+    Binary { data: Vec<u8> },
+    Reply { bytes: Vec<u8> },
+    Answered { bytes: Vec<u8> },
+    Failed { status: websocket.CloseStatus },
+    Over,
+}
+
+pub fn Link.read(mut socket: Link, bytes: [u8], now_ns: u64) -> Vec<websocket.Event> {
+    socket.heard(now_ns)
+    socket.frames.receive(bytes)
+}
+
+pub fn Link.heard(mut socket: Link, now_ns: u64) {
+    if socket.phase is .Open { silence } {
+        let heard = silence
+        heard.heard(now_ns)
+        socket.phase = .Open { silence: heard }
+    }
+}
+
+pub fn Link.take(socket: Link, move event: websocket.Event) -> Step {
+    if !socket.is_open() {
+        return if event is .Close(_) { .Over } else { .Idle }
+    }
+    match move event {
+        .Text(text) => .Text { data: std.bytes.of_str(text) }
+        .Binary(data) => .Binary { data: move data }
+        .Ping(payload) => .Reply { bytes: pong_frame(payload.view_of()) }
+        .Pong(_) => .Idle
+        .Close(status) => .Answered { bytes: close_frame(echo_of(status)) }
+        .Failure { code } => .Failed { status: .Status { code, reason: "" } }
+    }
+}

@@ -1,0 +1,302 @@
+namespace server_link
+
+test "the token is not queued before the upgrade is checked" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+
+        let first = std.text.from_utf8_lossy(link.unsent())
+
+        assert first.starts_with("GET /ws HTTP/1.1\r\n")
+        assert !first.contains(TOKEN)
+        assert !first.contains("Origin")
+    }
+}
+
+test "an answer with the wrong accept value never gets the token" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+        let _ = drained(mut link)
+
+        let _ = link.received(std.bytes.of_str("HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n").view_of(), SECOND)
+
+        assert link.queued() == 0u64
+        assert link.take_end() == failed(.OtherProtocol)
+    }
+}
+
+test "the login after the switch is the message of the old client" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+        let _ = drained(mut link)
+
+        let _ = link.received(std.bytes.of_str(SWITCH).view_of(), SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text(r#"{"type":"register","token":"fixture-token"}"#)]
+        assert sent_events(mut link) == expected
+    }
+}
+
+test "the login carries the password and the name asked for" {
+    provide { masks.Masks.Counting } {
+        let auth = protocol.Credentials { username: "fixture-user", password: "fixture-password" }
+        let login = Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .Some("fixed-name") }
+        let link = ServerLink.new(server(), move login, nonce(), 0u64, Limits {})
+        let _ = drained(mut link)
+
+        let _ = link.received(std.bytes.of_str(SWITCH).view_of(), SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text(r#"{"type":"register","token":"fixture-token","basicAuth":{"username":"fixture-user","password":"fixture-password"},"subdomain":"fixed-name"}"#)]
+        assert sent_events(mut link) == expected
+    }
+}
+
+test "every frame gets a mask of its own" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.send(.Ping)
+        let first = drained(mut link)
+        link.send(.Ping)
+        let second = drained(mut link)
+
+        assert first.view_range(2u64, 6u64).to_vec() != second.view_range(2u64, 6u64).to_vec()
+    }
+}
+
+test "the registration and what follows it are read in any two pieces" {
+    provide { masks.Masks.Counting } {
+        let wire = from_server(registered())
+        wire.append_move(from_server(request_message()))
+        let expected: Vec<LinkEvent> = [
+            .Registered { subdomain: "amber", url: "https://amber.share.example.com" },
+            .Message { message: request_message() },
+        ]
+        for cut in 0u64..=wire.len() {
+            let link = switched(Limits {})
+
+            let events = link.received(wire.view_range(0u64, cut), SECOND)
+            events.append_move(link.received(wire.view_range(cut, wire.len()), SECOND))
+
+            assert events == expected
+        }
+    }
+}
+
+test "an error before the login ends the link with its outcome after a close" {
+    provide { masks.Masks.Counting } {
+        let link = switched(Limits {})
+        let refusal = protocol.ServerMessage.failure(.AuthFailed)
+
+        let _ = link.received(from_server(refusal).view_of(), SECOND)
+        let before = link.take_end()
+        let sent = sent_events(mut link)
+
+        assert before == .None
+        assert sent == [close_of(1000u16)]
+        assert link.take_end() == failed(.TokenRefused)
+        assert link.take_end() == .None
+    }
+}
+
+test "an error after the login is only reported and the link stays open" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let complaint = protocol.ServerMessage.failure(.InvalidMessage)
+
+        let events = link.received(from_server(complaint).view_of(), SECOND)
+        let after = link.received(from_server(request_message()).view_of(), SECOND)
+
+        assert events == [LinkEvent.ServerError]
+        assert after == [LinkEvent.Message { message: request_message() }]
+        assert link.queued() == 0u64
+        assert link.take_end() == .None
+    }
+}
+
+test "a message that is not understood is skipped" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let wire = websocket.encode_server_text("not json")
+        wire.append_move(websocket.encode_server_text(r#"{"type":"something-new"}"#))
+        wire.append_move(websocket.encode_server_text(r#"{"type":"register","token":"x"}"#))
+        wire.append_move(from_server(.Pong))
+
+        let events = link.received(wire.view_of(), SECOND)
+
+        assert events.len() == 0u64
+        assert link.queued() == 0u64
+        assert link.take_end() == .None
+    }
+}
+
+test "a message in a binary frame is read like a text frame" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let text = std.bytes.of_str(protocol.encode_server_message(request_message()))
+
+        let events = link.received(websocket.encode_server_binary(text.view_of()).view_of(), SECOND)
+
+        assert events == [LinkEvent.Message { message: request_message() }]
+    }
+}
+
+test "a tunnel message before the registration is not passed on" {
+    provide { masks.Masks.Counting } {
+        let link = switched(Limits {})
+
+        let events = link.received(from_server(request_message()).view_of(), SECOND)
+
+        assert events.len() == 0u64
+    }
+}
+
+test "a second registration changes nothing" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        let events = link.received(from_server(registered()).view_of(), SECOND)
+
+        assert events.len() == 0u64
+    }
+}
+
+test "a message for the tunnel before the registration is dropped" {
+    provide { masks.Masks.Counting } {
+        let link = switched(Limits {})
+
+        link.send(.Pong)
+
+        assert link.queued() == 0u64
+    }
+}
+
+test "an upgrade with no answer ends after ten seconds" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+
+        link.time_passed(10u64 * SECOND - 1u64)
+        let early = link.take_end()
+        link.time_passed(10u64 * SECOND)
+
+        assert early == .None
+        assert link.take_end() == failed(.CouldNotConnect)
+    }
+}
+
+test "a login with no answer ends ten seconds after the switch" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+        let _ = drained(mut link)
+        let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 4u64 * SECOND)
+
+        link.time_passed(14u64 * SECOND - 1u64)
+        let early = link.take_end()
+        link.time_passed(14u64 * SECOND)
+
+        assert early == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "a lost connection ends each stage with its outcome" {
+    provide { masks.Masks.Counting } {
+        let upgrading = connecting(Limits {})
+        let logging_in = switched(Limits {})
+        let open = opened(Limits {})
+        let stopping = opened(Limits {})
+        stopping.close(SECOND)
+
+        upgrading.connection_lost()
+        logging_in.connection_lost()
+        open.connection_lost()
+        stopping.connection_lost()
+
+        assert upgrading.take_end() == failed(.CouldNotConnect)
+        assert logging_in.take_end() == failed(.ConnectionLost)
+        assert open.take_end() == failed(.ConnectionLost)
+        assert stopping.take_end() == .Some(.Stopped)
+    }
+}
+
+test "a welcome before the login was taken whole breaks the protocol and drops the rest of the login" {
+    let left_of_the_login: Vec<u64> = [1u64, 20u64]
+    provide { masks.Masks.Counting } {
+        for left in left_of_the_login {
+            let link = connecting(Limits {})
+            let _ = drained(mut link)
+            let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+            link.sent(link.queued() - left, .AtOnce, 0u64)
+
+            let events = link.received(from_server(registered()).view_of(), SECOND)
+
+            assert events.len() == 0u64 && link.queued() == 0u64
+            assert link.take_end() == failed(.OtherProtocol)
+        }
+    }
+}
+
+test "a server that takes no byte of the login and keeps sending is silent at the login limit" {
+    provide { masks.Masks.Counting } {
+        let link = connecting(Limits {})
+        let _ = drained(mut link)
+        let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+        let ping: [u8; 2] = [0x89u8, 0u8]
+
+        for second in 1u64..10u64 {
+            let _ = link.received(ping, second * SECOND)
+            link.time_passed(second * SECOND)
+        }
+        let early = link.take_end()
+        link.time_passed(10u64 * SECOND)
+
+        assert early == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "of many pings that come together only the last one is answered" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let _ = drained(mut link)
+        let pings: [u8; 9] = [0x89u8, 1u8, 0x61u8, 0x89u8, 1u8, 0x62u8, 0x89u8, 1u8, 0x63u8]
+
+        let _ = link.received(pings, SECOND)
+
+        let expected: Vec<websocket.Event> = [.Pong([0x63u8])]
+        assert sent_events(mut link) == expected
+    }
+}
+
+test "a mebibyte of empty pings is answered with one pong" {
+    let flood: Vec<u8> = []
+    for _ in 0u64..524_288u64 {
+        flood.push(0x89u8)
+        flood.push(0u8)
+    }
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let _ = drained(mut link)
+
+        let _ = link.received(flood.view_of(), SECOND)
+
+        assert link.queued() == 6u64
+    }
+}
+
+test "no mask is drawn for a pong that has no room" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits { queued_bytes: 100u64, reserve_bytes: 0u64 })
+        let _ = drained(mut link)
+        let ping = std.bytes.of_str("").view_of().to_vec()
+        ping.push(0x89u8)
+        ping.push(125u8)
+        for _ in 0u64..125u64 { ping.push(0u8) }
+
+        let _ = link.received(ping.view_of(), SECOND)
+        let _ = link.send(.Ping)
+        let frame = drained(mut link)
+
+        let second_mask: Vec<u8> = [2u8, 2u8, 2u8, 2u8]
+        assert frame.view_range(2u64, 6u64).to_vec() == second_mask
+    }
+}

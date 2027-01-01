@@ -1,0 +1,135 @@
+namespace lookup.system
+
+test "the result of a lookup wakes the poll loop" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Process.Test, Names } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let watched: Vec<std.sys.Signal> = []
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: WOKEN })?
+        defer waker.release()
+        let desk = Desk.new()
+        let seen: std.sync.Shared<std.sync.Mutex<Vec<(bool, Option<lookup.Outcome>)>>> = std.sync.Shared.new_mutex([])
+        defer seen.release_mutex()
+
+        provide { Queued(desk.share()) } {
+            let _ = run(move desk, waker, signals, { =>
+                let found = asked_and_taken("share.test", mut poller)
+                seen.with_mutex { mut held => held.push((found.woken, found.outcome.clone())) }
+                0u8
+            })
+        }
+
+        let v4: std.sys.IpAddr = std.sys.IpAddr.parse("192.0.2.7")?
+        let v6: std.sys.IpAddr = std.sys.IpAddr.parse("2001:db8::7")?
+        let expected: Vec<(bool, Option<lookup.Outcome>)> = [(true, .Some(.Found { addresses: [v4, v6] }))]
+        assert seen.with_mutex { held => held == expected }
+    }
+}
+
+test "a missing name and the other failures are told apart" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Process.Test, Names } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let watched: Vec<std.sys.Signal> = []
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: WOKEN })?
+        defer waker.release()
+        let desk = Desk.new()
+        let seen: std.sync.Shared<std.sync.Mutex<Vec<lookup.Outcome>>> = std.sync.Shared.new_mutex([])
+        defer seen.release_mutex()
+
+        provide { Queued(desk.share()) } {
+            let _ = run(move desk, waker, signals, { =>
+                let hosts: Vec<str> = ["missing.test", "broken.test", "garbled.test", "empty.test"]
+                for outcome in outcomes_of(hosts, mut poller) {
+                    seen.with_mutex { mut held => held.push(outcome.clone()) }
+                }
+                0u8
+            })
+        }
+
+        let expected: Vec<lookup.Outcome> = [.NotFound, .Other, .Other, .Other]
+        assert seen.with_mutex { held => held == expected }
+    }
+}
+
+test "a second lookup ends while the first one hangs" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Process.Test, Names } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let watched: Vec<std.sys.Signal> = []
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: WOKEN })?
+        defer waker.release()
+        let desk = Desk.new()
+        let seen: std.sync.Shared<std.sync.Mutex<Vec<(bool, bool)>>> = std.sync.Shared.new_mutex([])
+        defer seen.release_mutex()
+
+        provide { Queued(desk.share()) } {
+            let _ = run(move desk, waker, signals, { =>
+                let (first, slow_still_open) = quick_beside_slow(mut poller)
+                seen.with_mutex { mut held => held.push((first.outcome.is_some(), slow_still_open)) }
+                0u8
+            })
+        }
+
+        let expected: Vec<(bool, bool)> = [(true, true)]
+        assert seen.with_mutex { held => held == expected }
+    }
+}
+
+test "a lookup that still runs at the end makes the process end with the code of the body" {
+    let codes: std.sync.Shared<std.sync.Mutex<Vec<u8>>> = std.sync.Shared.new_mutex([])
+    defer codes.release_mutex()
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Process.Test, Exits(codes.share()), Names } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let watched: Vec<std.sys.Signal> = []
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: WOKEN })?
+        defer waker.release()
+        let desk = Desk.new()
+
+        provide { Queued(desk.share()) } {
+            let _ = run(move desk, waker, signals, { =>
+                let questions = lookup.Questions.new()
+                let _ = questions.ask("slow.test", std.sys.Clock.now())
+                7u8
+            })
+        }
+
+        let expected: Vec<u8> = [7u8]
+        assert codes.with_mutex { held => held == expected }
+    }
+}
+
+test "a run with no lookup left returns the code of the body and ends nothing" {
+    let codes: std.sync.Shared<std.sync.Mutex<Vec<u8>>> = std.sync.Shared.new_mutex([])
+    defer codes.release_mutex()
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Process.Test, Exits(codes.share()), Names } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let watched: Vec<std.sys.Signal> = []
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: WOKEN })?
+        defer waker.release()
+        let desk = Desk.new()
+
+        provide { Queued(desk.share()) } {
+            let code = run(move desk, waker, signals, { =>
+                let _ = asked_and_taken("share.test", mut poller)
+                3u8
+            })
+
+            assert code == 3u8
+        }
+
+        assert codes.with_mutex { held => held.len() == 0u64 }
+    }
+}

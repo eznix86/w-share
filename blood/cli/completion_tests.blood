@@ -1,0 +1,39 @@
+namespace w
+
+priv fn long_options(topic: Topic) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in std.text.split(help_text(topic), "\n") {
+        let text = line.trim()
+        if !text.starts_with("--") { continue }
+        let name = std.text.split(text, " ")[0u64].clone()
+        found.push(name[2u64..name.len()].clone())
+    }
+    found
+}
+
+test "completion prints the script of the shell exactly" {
+    let words: Vec<str> = ["completion", "fish"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 0u8
+    assert result.out == completion.script(.Fish)
+}
+
+test "every option that a command help lists is completed for that command" {
+    let topics: Vec<Topic> = [.Serve, .Version, .Uninstall]
+    let commands: Vec<str> = ["serve", "version", "uninstall"]
+    let script = completion.script(.Fish)
+    let missing: Vec<str> = []
+    let checked: u64 = 0u64
+
+    for index in 0u64..topics.len() {
+        for option in long_options(topics[index]) {
+            checked += 1u64
+            if !script.contains("__fish_seen_subcommand_from ${commands[index]}' -l $option ") { missing.push(option.clone()) }
+        }
+    }
+
+    assert missing.is_empty()
+    assert checked == 7u64
+}

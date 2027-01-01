@@ -1,0 +1,5 @@
+Package {
+    name: "names"
+    caps: [.Random]
+    deps: [Dep { name: "protocol", caps: [] }]
+}

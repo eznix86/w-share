@@ -1,0 +1,32 @@
+namespace engine
+
+priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, tunnel: lifecycle.TunnelId, handshake: Handshake, rest: [u8]) {
+    if is_congested(engine, tunnel.serial) {
+        let _ = respond(mut engine, mut turn, serial, visit.framing, busy())
+        return
+    }
+    let .Some(answer) = switching_protocols(handshake.accept, visit.headers) else {
+        reject(mut engine, mut turn, serial, 400u16)
+        return
+    }
+    let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in visit.request.headers]
+    let headers = routing.socket_headers_for_tunnel(raw)
+    routing.append_forwarded_headers(mut headers, handshake.host)
+    let opening = lifecycle.SocketRequest { path: visit.request.target.clone(), headers: move headers }
+    match move engine.lifecycle.open_socket(lifecycle.BrowserId { serial }, tunnel, move opening) {
+        .Sent { id, message } => {
+            send(mut turn, serial, move answer)
+            upgraded(mut turn, serial)
+            prove(mut turn, serial)
+            let socket = link.Link.open(MAX_VISITOR_MESSAGE_BYTES, turn.now_ns)
+            switch_to(mut engine, serial, .Browser { socket, meter: frame_meter.Meter.new(std.u64.MAX) })
+            note(mut turn, .ProxyUpgraded { client_ip: visit.client_ip.clone(), subdomain: handshake.subdomain.clone(), request_id: id.clone(), path: visit.path.clone() })
+            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+            accept_bytes(mut engine, mut turn, serial, rest)
+        }
+        .Refused { refusal } => {
+            let _ = respond(mut engine, mut turn, serial, visit.framing, answers.plain(refusal.status(), refusal.text()))
+        }
+        .Ignored => {}
+    }
+}

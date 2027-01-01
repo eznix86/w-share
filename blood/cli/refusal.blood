@@ -1,0 +1,60 @@
+namespace w
+
+pub enum Refusal {
+    NoCommand,
+    UnknownCommand,
+    UnknownRootOption,
+    BadArguments { command: str, mistake: Mistake },
+    MissingOption { option: str, placeholder: str },
+    BadDomain,
+    DomainIsToken,
+    BadPort,
+    BadClientIpHeader,
+    BadTrustedProxy { mistake: access.ProxyListMistake },
+    HeaderNeverRead,
+    TokenMissing,
+    TokenEmpty,
+    BadLogLevel,
+    UnsupportedShell,
+    BadRequest { error: tunnel_request.WordError },
+}
+
+pub fn Refusal.message(refusal: Refusal) -> str {
+    match refusal {
+        .NoCommand => help_text(.Root),
+        .UnknownCommand => "error: unknown command, see 'w-share --help'",
+        .UnknownRootOption => "error: unknown option, see 'w-share --help'",
+        .BadArguments { command, mistake } => mistake_message(command, mistake),
+        .MissingOption { option, placeholder } => "error: required option '$option $placeholder' not specified",
+        .BadDomain => "error: --domain must be a host name without '/', ':', spaces or control characters",
+        .DomainIsToken => "error: --domain must not be the token",
+        .BadPort => "error: --port must be a number from 1 to 65535",
+        .BadClientIpHeader => "error: --client-ip-header must be a valid header name",
+        .BadTrustedProxy { mistake } => proxy_list_message(mistake),
+        .HeaderNeverRead => "error: --client-ip-header cannot be used with --trusted-proxy none, the header would never be read",
+        .TokenMissing => "error: $TOKEN_VARIABLE is required",
+        .TokenEmpty => "error: $TOKEN_VARIABLE must not be empty",
+        .BadLogLevel => "error: $LOG_LEVEL_VARIABLE must be one of: trace, debug, info, warn, error, fatal, silent",
+        .UnsupportedShell => "error: unsupported shell, expected one of: bash, zsh, fish",
+        .BadRequest { error } => error.text(),
+    }
+}
+
+priv fn mistake_message(command: str, mistake: Mistake) -> str {
+    match mistake {
+        .UnknownOption { at } => "error: unknown option (argument $at after '$command')",
+        .UnexpectedArgument { at } => "error: too many arguments for '$command' (argument $at after '$command')",
+        .MissingValue { option, placeholder } => "error: option '$option $placeholder' argument missing",
+        .UnwantedValue { option } => "error: option '$option' takes no value",
+        .MissingPositional { name } => "error: missing required argument '$name'",
+    }
+}
+
+priv fn proxy_list_message(mistake: access.ProxyListMistake) -> str {
+    match mistake {
+        .EmptyPart { position } => "error: --trusted-proxy: part $position of the list is empty",
+        .NotANetwork { part } => "error: --trusted-proxy: '${visible.text(part)}' is not an address, a network or 'none'",
+        .BitsAfterPrefix { part } => "error: --trusted-proxy: '${visible.text(part)}' has bits after the prefix that are not 0",
+        .NoneWithOthers => "error: --trusted-proxy: 'none' cannot be listed with other values",
+    }
+}

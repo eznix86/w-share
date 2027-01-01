@@ -1,0 +1,63 @@
+namespace activity
+
+priv fn entry_of(level: loglevel.Level, event: str, msg: str, move rest: Vec<logline.Field>) -> logline.Entry {
+    let fields: Vec<logline.Field> = [logline.text_field("event", event)]
+    for field in move rest {
+        fields.push(move field)
+    }
+    logline.Entry { level, fields, msg: msg.clone() }
+}
+
+priv fn client(level: loglevel.Level, event: str, msg: str, client_ip: str, move rest: Vec<logline.Field>) -> logline.Entry {
+    let fields: Vec<logline.Field> = [logline.text_field("client_ip", client_ip)]
+    for field in move rest {
+        fields.push(move field)
+    }
+    entry_of(level, event, msg, move fields)
+}
+
+priv fn request_fields(request: Request) -> Vec<logline.Field> {
+    [
+        logline.text_field("subdomain", request.subdomain),
+        logline.text_field("request_id", request.request_id),
+        logline.text_field("method", request.method),
+        logline.text_field("path", request.path),
+    ]
+}
+
+pub fn entry(event: Event) -> logline.Entry {
+    match event {
+        .UpgradeRateLimited { client_ip } => client(.Warn, "ws_upgrade_rate_limited", "WebSocket upgrade rate limited", client_ip, [])
+        .UpgradeAccepted { client_ip } => client(.Info, "ws_upgrade_accepted", "WebSocket upgraded", client_ip, [])
+        .UpgradeFailed { client_ip } => client(.Warn, "ws_upgrade_failed", "WebSocket upgrade failed", client_ip, [])
+        .InvalidMessage { client_ip } => client(.Warn, "ws_invalid_message", "Invalid WebSocket message", client_ip, [])
+        .AuthRateLimited { client_ip } => client(.Warn, "ws_auth_rate_limited", "WebSocket auth rate limited", client_ip, [])
+        .AuthFailed { client_ip } => client(.Warn, "ws_auth_failed", "WebSocket auth failed", client_ip, [])
+        .AuthCheckSucceeded { client_ip } => client(.Info, "auth_check_succeeded", "Tunnel auth check succeeded", client_ip, [])
+        .UnregisteredResponse { client_ip } => client(.Warn, "ws_response_from_unregistered_client", "Response from unregistered client", client_ip, [])
+        .OriginRejected { client_ip, origin } => client(.Warn, "ws_origin_rejected", "WebSocket origin rejected", client_ip, [logline.text_field("origin", origin)])
+        .RootNotFound { client_ip, path } => client(.Info, "root_not_found", "Root path not found", client_ip, [logline.text_field("path", path)])
+        .SubdomainNotFound { client_ip, subdomain, path } => client(.Info, "subdomain_not_found", "Tunnel subdomain not found", client_ip, [logline.text_field("subdomain", subdomain), logline.text_field("path", path)])
+        .TunnelRegistered { client_ip, subdomain, url } => client(.Info, "tunnel_registered", "Tunnel registered", client_ip, [logline.text_field("subdomain", subdomain), logline.text_field("url", url)])
+        .TunnelDisconnected { client_ip, subdomain } => {
+            let named: Vec<logline.Field> = []
+            if subdomain is .Some(name) { named.push(logline.text_field("subdomain", name)) }
+            client(.Info, "tunnel_disconnected", "Tunnel disconnected", client_ip, move named)
+        }
+        .ProxyUpgraded { client_ip, subdomain, request_id, path } => client(.Info, "ws_proxy_upgraded", "Browser WebSocket upgraded, proxy opened to tunnel", client_ip, [logline.text_field("subdomain", subdomain), logline.text_field("request_id", request_id), logline.text_field("path", path)])
+        .RequestForwarded { request } => client(.Info, "request_forwarded", "Request forwarded to tunnel client", request.client_ip, request_fields(request))
+        .RequestCompleted { request, status, duration_ms } => {
+            let fields = request_fields(request)
+            fields.push(logline.number_field("status", status.to_u64()))
+            fields.push(logline.number_field("duration_ms", duration_ms))
+            client(.Info, "request_completed", "Request completed", request.client_ip, move fields)
+        }
+        .ServerStarted { port, domain } => entry_of(.Info, "server_started", "Server started", [logline.number_field("port", port.to_u64()), logline.text_field("domain", domain)])
+        .Ipv6Unavailable { port } => entry_of(.Warn, "ipv6_unavailable", "IPv6 is not available, listening on IPv4 only", [logline.number_field("port", port.to_u64())])
+        .SystemError { operation, error } => entry_of(.Error, "system_error", "System error", [logline.text_field("operation", operation), logline.text_field("error", error)])
+        .LogLinesDropped { count } => entry_of(.Error, "log_lines_dropped", "Log lines dropped", [logline.number_field("count", count)])
+        .ConnectionLimitReached { limit } => entry_of(.Warn, "connection_limit_reached", "Connection limit reached", [logline.number_field("limit", limit)])
+        .ConnectionLimitCleared { limit } => entry_of(.Info, "connection_limit_cleared", "Below the connection limit again", [logline.number_field("limit", limit)])
+        .OpenFilesLimited { open_files, connections } => entry_of(.Warn, "open_files_limited", "Open files limit lowers the connection limit", [logline.number_field("open_files", open_files), logline.number_field("connections", connections)])
+    }
+}

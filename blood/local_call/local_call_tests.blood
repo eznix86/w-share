@@ -1,0 +1,300 @@
+namespace local_call
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv fn request_for(method: str, move body: Vec<u8>) -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: method.clone(),
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Ordinary { body },
+    }
+}
+
+priv fn started(method: str) -> LocalCall {
+    LocalCall.new(request_for(method, []), 0u64, Limits {})
+}
+
+priv fn small(max_head: u64, max_body: u64) -> LocalCall {
+    LocalCall.new(request_for("GET", []), 0u64, Limits { max_head, max_body })
+}
+
+priv fn fed(mut call: LocalCall, wire: str) -> Option<Outcome> {
+    call.received(wire)
+    call.take_outcome()
+}
+
+priv fn body_of(outcome: Option<Outcome>) -> str {
+    if outcome is .Some(.Received { response }) { return std.text.from_utf8_lossy(response.body.view_of()) }
+    "no response"
+}
+
+priv fn failure_in(outcome: Option<Outcome>) -> Option<local_answer.Failure> {
+    if outcome is .Some(.Failed { failure }) { return .Some(failure) }
+    .None
+}
+
+priv fn answers() -> Vec<str> {
+    [
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\nhello",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n0\r\nT: 1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\nuntil the end",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok?",
+        "junk\r\n\r\n",
+        "",
+    ]
+}
+
+priv fn in_pieces(wire: str, size: u64) -> Option<Outcome> {
+    let bytes = std.bytes.of_str(wire)
+    let call = started("GET")
+    let at: u64 = 0u64
+    while at < bytes.len() {
+        let end = std.num.min<u64>(at + size, bytes.len())
+        call.received(bytes.view_range(at, end))
+        at = end
+    }
+    call.input_ended(.Clean)
+    call.take_outcome()
+}
+
+priv fn split_at(wire: str, cut: u64) -> Option<Outcome> {
+    let bytes = std.bytes.of_str(wire)
+    let call = started("GET")
+    call.received(bytes.view_range(0u64, cut))
+    call.received(bytes.view_range(cut, bytes.len()))
+    call.input_ended(.Clean)
+    call.take_outcome()
+}
+
+test "an answer one byte at a time, in any two pieces or all at once gives the same outcome" {
+    for wire in answers() {
+        let whole = in_pieces(wire, 4096u64)
+
+        let single = in_pieces(wire, 1u64)
+
+        assert single == whole
+        assert whole is .Some(_)
+        for cut in 0u64..=wire.len() {
+            assert split_at(wire, cut) == whole
+        }
+    }
+}
+
+test "the request goes out in the pieces that the loop takes" {
+    let call = LocalCall.new(request_for("POST", std.bytes.of_str("abc")), 0u64, Limits {})
+    let written: str = ""
+
+    while call.unsent().len > 0u64 {
+        let count = std.num.min<u64>(7u64, call.unsent().len)
+        written.push(std.text.from_utf8_lossy(call.unsent()[0u64..count]))
+        call.sent(count)
+    }
+
+    assert written == "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 3\r\n\r\nabc"
+}
+
+test "an answer that comes before the whole body is sent counts and the rest is not sent" {
+    let call = LocalCall.new(request_for("POST", Vec.filled(1_000u64, 7u8)), 0u64, Limits {})
+    call.sent(10u64)
+
+    let outcome = fed(mut call, "HTTP/1.1 413 Too Large\r\nContent-Length: 3\r\n\r\nbig")
+
+    assert body_of(outcome) == "big"
+    assert call.unsent().len == 0u64
+}
+
+test "after a failed write nothing more is sent and the answer is still read" {
+    let call = started("GET")
+
+    call.write_failed()
+    let outcome = fed(mut call, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+
+    assert call.unsent().len == 0u64
+    assert body_of(outcome) == "hi"
+}
+
+test "a call without an answer times out thirty seconds after its start" {
+    let call = LocalCall.new(request_for("GET", []), 5u64 * SECOND, Limits {})
+
+    call.time_passed(35u64 * SECOND - 1u64)
+    let early = call.take_outcome()
+    call.time_passed(35u64 * SECOND)
+    let late = call.take_outcome()
+
+    assert early == .None
+    assert failure_in(late) == .Some(local_answer.Failure.TimedOut)
+}
+
+test "an answer that drips in does not get more than thirty seconds" {
+    let call = started("GET")
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+    let ended_after: u64 = 0u64
+
+    for second in 2u64..=60u64 {
+        call.received("x")
+        call.time_passed(second * SECOND)
+        if ended_after == 0u64 && call.due_ns() == .Some(0u64) { ended_after = second }
+    }
+
+    assert ended_after == 30u64
+    assert failure_in(call.take_outcome()) == .Some(local_answer.Failure.TimedOut)
+}
+
+test "the loop is told to come back at the end of the thirty seconds, also after bytes" {
+    let call = LocalCall.new(request_for("GET", []), SECOND, Limits {})
+
+    call.received("HTTP/1.1 ")
+    call.time_passed(20u64 * SECOND)
+
+    assert call.due_ns() == .Some(31u64 * SECOND)
+}
+
+test "bytes read after the deadline and before the time is judged still count" {
+    let call = started("GET")
+
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+    call.received("hi")
+    call.time_passed(40u64 * SECOND)
+
+    assert body_of(call.take_outcome()) == "hi"
+}
+
+test "a call ends once and then takes nothing and gives nothing" {
+    let call = started("GET")
+    let first = fed(mut call, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na")
+
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb")
+    call.input_ended(.Cut)
+    call.connection_failed(.Unreachable)
+    call.time_passed(60u64 * SECOND)
+
+    assert body_of(first) == "a"
+    assert call.take_outcome() == .None
+    assert call.unsent().len == 0u64
+    assert call.due_ns() == .None
+}
+
+test "an outcome that was not taken is not replaced by a later event" {
+    let call = started("GET")
+    call.connection_failed(.Unreachable)
+
+    call.time_passed(60u64 * SECOND)
+    call.connection_failed(.NameNotFound)
+
+    assert failure_in(call.take_outcome()) == .Some(local_answer.Failure.CannotConnect)
+    assert call.take_outcome() == .None
+}
+
+test "each connection fault ends the call with its failure" {
+    let cases: [(ConnectionFault, local_answer.Failure); 3] = [
+        (.Unreachable, .CannotConnect),
+        (.NameNotFound, .NameNotFound),
+        (.CertificateRefused, .CertificateRefused),
+    ]
+    for (fault, expected) in cases {
+        let call = started("GET")
+
+        call.connection_failed(fault)
+
+        assert failure_in(call.take_outcome()) == .Some(expected)
+    }
+}
+
+test "a body that runs until the end is whole after a clean end only" {
+    let clean = started("GET")
+    let cut = started("GET")
+    clean.received("HTTP/1.1 200 OK\r\n\r\nall")
+    cut.received("HTTP/1.1 200 OK\r\n\r\nall")
+
+    clean.input_ended(.Clean)
+    cut.input_ended(.Cut)
+
+    assert body_of(clean.take_outcome()) == "all"
+    assert failure_in(cut.take_outcome()) == .Some(local_answer.Failure.BrokenAnswer)
+}
+
+test "a body over the limit ends the call while it is read" {
+    let wires = [
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n",
+        "HTTP/1.1 200 OK\r\n\r\n123456789",
+    ]
+    for wire in wires {
+        let call = small(1_024u64, 8u64)
+
+        let outcome = fed(mut call, wire)
+
+        assert failure_in(outcome) == .Some(local_answer.Failure.TooLarge)
+    }
+}
+
+test "a flood of interim answers ends the call" {
+    let call = small(1_024u64, 8u64)
+    let flood: str = ""
+    for _ in 0u64..100u64 {
+        flood.push("HTTP/1.1 100 Continue\r\n\r\n")
+    }
+
+    let outcome = fed(mut call, flood)
+
+    assert failure_in(outcome) == .Some(local_answer.Failure.TooLarge)
+}
+
+test "an answer to HEAD ends at its head" {
+    let call = started("HEAD")
+
+    let outcome = fed(mut call, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n")
+
+    assert outcome is .Some(.Received { response }) && response.content_length == .Some(9u64)
+}
+
+test "a switch of protocols that was not asked for is a broken answer" {
+    let call = started("GET")
+
+    let outcome = fed(mut call, "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+
+    assert failure_in(outcome) == .Some(local_answer.Failure.BrokenAnswer)
+}
+
+test "a request that cannot be written ends at once and sends nothing" {
+    let call = LocalCall.new(request_for("BAD METHOD", []), 0u64, Limits {})
+
+    let outcome = call.take_outcome()
+
+    assert failure_in(outcome) == .Some(local_answer.Failure.UnsendableRequest)
+    assert call.unsent().len == 0u64
+}
+
+test "an outcome that waits to be taken asks the loop to come back now" {
+    let call = LocalCall.new(request_for("BAD METHOD", []), 7u64 * SECOND, Limits {})
+    let waiting = call.due_ns()
+
+    let _ = call.take_outcome()
+
+    assert waiting == .Some(0u64)
+    assert call.due_ns() == .None
+}
+
+test "random bytes, ends and times give at most one outcome" (seed: u64, mut tape: std.Tape) {
+    let pieces = ["HTTP/1.1 ", "200", "101", "100", "\r\n", "\n", ": ", "Content-Length", "Transfer-Encoding", "chunked", " ", "0", "5", "ffffffffffffffff", "x"]
+    for _ in 0u64..40u64 {
+        let call = small(64u64, 32u64)
+        let outcomes: u64 = 0u64
+        for _ in 0u64..tape.pick(40u64) {
+            let kind = tape.pick(12u64)
+            if kind == 0u64 { call.input_ended(.Clean) }
+            if kind == 1u64 { call.input_ended(.Cut) }
+            if kind == 2u64 { call.time_passed(tape.pick(40u64) * SECOND) }
+            if kind == 3u64 { call.sent(std.num.min<u64>(tape.pick(8u64), call.unsent().len)) }
+            if kind > 3u64 { call.received(pieces[tape.pick(pieces.len)]) }
+            if call.take_outcome() is .Some(_) { outcomes += 1u64 }
+        }
+        call.time_passed(100u64 * SECOND)
+        if call.take_outcome() is .Some(_) { outcomes += 1u64 }
+
+        assert outcomes == 1u64
+    }
+}

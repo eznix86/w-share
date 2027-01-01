@@ -1,0 +1,34 @@
+namespace w
+
+priv const BAD_DOMAIN: str = "error: --domain must be a host name without '/', ':', spaces or control characters"
+
+test "a domain with a slash, a colon, a space or a control character is refused" {
+    let domains: Vec<str> = ["a.example/", "https://a.example", "a.example:8080", "a b", "a\tb", "a\nb", "a\u{a0}b", "a\u{0}b", "a\u{7f}b", "a\u{9b}b"]
+    let reasons: Vec<str> = []
+
+    for domain in domains {
+        let words: Vec<str> = ["serve", "--domain", domain.clone()]
+        reasons.push(refusal(words, .Some("secret")))
+    }
+
+    for reason in reasons {
+        assert reason == BAD_DOMAIN
+    }
+    assert reasons.len() == 10u64
+}
+
+test "a domain that is the token is refused without showing it" {
+    let words: Vec<str> = ["serve", "--domain", "s3cret"]
+
+    let reason = refusal(words, .Some("s3cret"))
+
+    assert reason == "error: --domain must not be the token"
+}
+
+test "a domain with letters outside ASCII is accepted" {
+    let words: Vec<str> = ["serve", "--domain", "partage.exämple"]
+
+    let settings = accepted(words)
+
+    assert settings.domain == "partage.exämple"
+}

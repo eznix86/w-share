@@ -1,0 +1,112 @@
+namespace qr
+
+priv fn read_back(modules: qr.matrix.Matrix) -> Vec<u8> {
+    let side = modules.side()
+    let version = (side - 17u64) / 4u64
+    let mask = mask_of(modules)
+    let bytes = codewords_of(modules, version, mask)
+    let data = data_of(bytes, version)
+    assert data[0u64] >> 4u8 == 4u8
+    let count = (((data[0u64] & 15u8) << 4u8) | (data[1u64] >> 4u8)).to_u64()
+    [((data[i + 1u64] & 15u8) << 4u8) | (data[i + 2u64] >> 4u8) for i in 0u64..count]
+}
+
+priv fn mask_of(modules: qr.matrix.Matrix) -> u64 {
+    let raw = 0u64
+    for index in 0u64..15u64 {
+        let (x, y) = if index < 8u64 { (modules.side() - 1u64 - index, 8u64) } else { (8u64, modules.side() - 15u64 + index) }
+        if modules.is_dark(x, y) { raw = raw | (1u64 << index) }
+    }
+    let format = (raw ^ 21522u64) >> 10u64
+    assert format >> 3u64 == 1u64
+    format & 7u64
+}
+
+priv fn is_function(x: u64, y: u64, version: u64) -> bool {
+    let side = version * 4u64 + 17u64
+    if x == 6u64 || y == 6u64 { return true }
+    if x < 9u64 && y < 9u64 { return true }
+    if x >= side - 8u64 && y < 9u64 { return true }
+    if x < 9u64 && y >= side - 8u64 { return true }
+    if version >= 7u64 && x >= side - 11u64 && y < 6u64 { return true }
+    if version >= 7u64 && y >= side - 11u64 && x < 6u64 { return true }
+    in_alignment(x, y, version)
+}
+
+priv fn in_alignment(x: u64, y: u64, version: u64) -> bool {
+    let last = version * 4u64 + 10u64
+    let centres: Vec<u64> = []
+    if version >= 2u64 {
+        centres.push(6u64)
+        if version >= 7u64 { centres.push((6u64 + last) / 2u64) }
+        centres.push(last)
+    }
+    for a in centres {
+        for b in centres {
+            let finder = (a == 6u64 && b == 6u64) || (a == 6u64 && b == last) || (a == last && b == 6u64)
+            if !finder && x + 2u64 >= a && x <= a + 2u64 && y + 2u64 >= b && y <= b + 2u64 { return true }
+        }
+    }
+    false
+}
+
+priv fn flipped(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0 => (y + x) % 2u64 == 0u64
+        1 => y % 2u64 == 0u64
+        2 => x % 3u64 == 0u64
+        3 => (y + x) % 3u64 == 0u64
+        4 => (y / 2u64 + x / 3u64) % 2u64 == 0u64
+        5 => (y * x) % 2u64 + (y * x) % 3u64 == 0u64
+        6 => ((y * x) % 2u64 + (y * x) % 3u64) % 2u64 == 0u64
+        _ => ((y + x) % 2u64 + (y * x) % 3u64) % 2u64 == 0u64
+    }
+}
+
+priv fn codewords_of(modules: qr.matrix.Matrix, version: u64, mask: u64) -> Vec<u8> {
+    let side = modules.side()
+    let columns: Vec<u64> = []
+    let column = side - 1u64
+    while column > 6u64 {
+        columns.push(column)
+        column = column - 2u64
+    }
+    for left in [5u64, 3u64, 1u64] {
+        columns.push(left)
+    }
+    let out: Vec<u8> = []
+    let current = 0u8
+    let held = 0u64
+    let upward = true
+    for right in columns {
+        for step in 0u64..side {
+            let y = if upward { side - 1u64 - step } else { step }
+            for x in [right, right - 1u64] {
+                if is_function(x, y, version) { continue }
+                let bit = modules.is_dark(x, y) != flipped(mask, x, y)
+                current = (current << 1u8) | (if bit { 1u8 } else { 0u8 })
+                held = held + 1u64
+                if held == 8u64 {
+                    out.push(current)
+                    current = 0u8
+                    held = 0u64
+                }
+            }
+        }
+        upward = !upward
+    }
+    out
+}
+
+priv fn data_of(codewords: Vec<u8>, version: u64) -> Vec<u8> {
+    let blocks = if version <= 5u64 { 1u64 } else { 2u64 }
+    let lengths: Vec<u64> = [19, 34, 55, 80, 108, 136, 156, 194, 232]
+    let each = lengths[version - 1u64] / blocks
+    let data: Vec<u8> = []
+    for block in 0u64..blocks {
+        for i in 0u64..each {
+            data.push(codewords[i * blocks + block])
+        }
+    }
+    data
+}

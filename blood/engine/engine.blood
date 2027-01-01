@@ -1,0 +1,87 @@
+namespace engine
+
+pub struct Settings {
+    pub token: str,
+    pub domain: str,
+    pub client_ip: access.ClientIpSource,
+    pub trusted_proxies: access.TrustedProxies,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ConnectionId {
+    pub serial: u64,
+}
+
+@derive(std.Eq)
+pub enum Output {
+    Send { to: ConnectionId, bytes: Vec<u8> },
+    Finish { connection: ConnectionId },
+    Log { entry: logline.Entry },
+    Proven { connection: ConnectionId },
+    Registered { connection: ConnectionId },
+    Idle { connection: ConnectionId },
+    Resume { connection: ConnectionId },
+    Upgraded { connection: ConnectionId },
+}
+
+pub struct Engine {
+    priv settings: Settings,
+    priv lifecycle: lifecycle.Lifecycle,
+    priv upgrades: access.RateLimiter,
+    priv failures: access.RateLimiter,
+    priv connections: std.SecureMap<u64, State>,
+    priv alarms: alarms.Alarms,
+    priv spare: Option<protocol.RequestedName>,
+    priv passwords: access.PasswordGuard,
+    priv unfinished: budget.Budget,
+}
+
+pub fn Engine.new(move settings: Settings) -> Engine needs { std.sys.Random, names.Names } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
+    Engine.with_unfinished_limit(move settings, MAX_UNFINISHED_BYTES)
+}
+
+pub fn Engine.with_unfinished_limit(move settings: Settings, max_unfinished_bytes: u64) -> Engine needs { std.sys.Random, names.Names } requires settings.token.len() > 0u64 && settings.domain.len() > 0u64 {
+    let key = secret_key()
+    let domain: str = settings.domain.clone()
+    Engine {
+        settings,
+        lifecycle: lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes(key), domain, lifecycle.Limits { pending_requests: protocol.MAX_PENDING_REQUESTS, pending_per_tunnel: protocol.MAX_PENDING_REQUESTS_PER_TUNNEL, sockets_per_tunnel: MAX_SOCKETS_PER_TUNNEL }),
+        upgrades: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_UPGRADE_RATE_LIMIT_MAX, protocol.WS_UPGRADE_RATE_LIMIT_WINDOW_NS),
+        failures: access.RateLimiter.new(std.crypto.SipKey.from_bytes(key), protocol.WS_AUTH_FAILURE_LIMIT_MAX, protocol.WS_AUTH_FAILURE_LIMIT_WINDOW_NS),
+        connections: std.SecureMap.with_key(std.crypto.SipKey.from_bytes(key)),
+        alarms: alarms.Alarms.new(),
+        spare: names.Names.fresh(),
+        passwords: access.PasswordGuard.new(std.crypto.SipKey.from_bytes(key), MAX_WRONG_PASSWORDS, WRONG_PASSWORD_WINDOW_NS, MAX_GUESSING_CLIENTS),
+        unfinished: budget.Budget.new(max_unfinished_bytes),
+    }
+}
+
+pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64) {
+    if engine.connections.contains(connection.serial) { return }
+    keep(mut engine, connection.serial, .Http { http: new_http(peer, now_ns) })
+}
+
+pub fn Engine.received(mut engine: Engine, connection: ConnectionId, bytes: [u8], now_ns: u64) -> Vec<Output> needs { names.Names } {
+    let turn = new_turn(now_ns)
+    accept_bytes(mut engine, mut turn, connection.serial, bytes)
+    settle_and_name_ahead(mut engine, move turn)
+}
+
+priv fn settle_and_name_ahead(mut engine: Engine, move turn: Turn) -> Vec<Output> needs { names.Names } {
+    let outputs = settle(mut engine, move turn)
+    if engine.spare is .None { engine.spare = names.Names.fresh() }
+    outputs
+}
+
+pub fn Engine.disconnected(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    retire(mut engine, mut turn, connection.serial)
+    settle(mut engine, move turn)
+}
+
+pub fn Engine.time_passed(mut engine: Engine, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    apply(mut engine, mut turn, .TimePassed { now_ns })
+    expire_connections(mut engine, mut turn)
+    settle(mut engine, move turn)
+}

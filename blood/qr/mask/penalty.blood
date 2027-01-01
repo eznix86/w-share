@@ -1,0 +1,97 @@
+namespace qr.mask
+
+priv const RUN_PENALTY: u64 = 3u64
+
+priv const BLOCK_PENALTY: u64 = 3u64
+
+priv const FINDER_PENALTY: u64 = 40u64
+
+priv const BALANCE_PENALTY: u64 = 10u64
+
+priv const SHORTEST_PENALISED_RUN: u64 = 5u64
+
+priv fn penalty(modules: qr.matrix.Matrix) -> u64 {
+    lines_penalty(modules) + blocks_penalty(modules) + balance_penalty(modules)
+}
+
+priv fn lines_penalty(modules: qr.matrix.Matrix) -> u64 {
+    let side = modules.side()
+    let total = 0u64
+    for at in 0u64..side {
+        let row = [modules.is_dark(x, at) for x in 0u64..side]
+        let column = [modules.is_dark(at, y) for y in 0u64..side]
+        total = total + line_penalty(row.view_of()) + line_penalty(column.view_of())
+    }
+    total
+}
+
+priv fn line_penalty(line: [bool]) -> u64 {
+    let runs = runs_from_light(line)
+    let total = 0u64
+    for length in runs {
+        if length >= SHORTEST_PENALISED_RUN { total = total + RUN_PENALTY + length - SHORTEST_PENALISED_RUN }
+    }
+    total + finder_likes(mut runs, line.len()) * FINDER_PENALTY
+}
+
+priv fn runs_from_light(line: [bool]) -> Vec<u64> {
+    let runs: Vec<u64> = []
+    let dark = false
+    let length = 0u64
+    for module in line {
+        if module == dark {
+            length = length + 1u64
+        } else {
+            runs.push(length)
+            dark = module
+            length = 1u64
+        }
+    }
+    runs.push(length)
+    runs
+}
+
+priv fn finder_likes(mut runs: Vec<u64>, quiet: u64) -> u64 {
+    if runs.len() % 2u64 == 0u64 { runs.push(0u64) }
+    runs[0u64] = runs[0u64] + quiet
+    let last = runs.len() - 1u64
+    runs[last] = runs[last] + quiet
+    let found = 0u64
+    let end = 6u64
+    while end <= last {
+        let unit = runs[end - 1u64]
+        let core = unit > 0u64 && runs[end - 2u64] == unit && runs[end - 3u64] == unit * 3u64 && runs[end - 4u64] == unit && runs[end - 5u64] == unit
+        if core && runs[end] >= unit * 4u64 && runs[end - 6u64] >= unit { found = found + 1u64 }
+        if core && runs[end - 6u64] >= unit * 4u64 && runs[end] >= unit { found = found + 1u64 }
+        end = end + 2u64
+    }
+    found
+}
+
+priv fn blocks_penalty(modules: qr.matrix.Matrix) -> u64 {
+    let total = 0u64
+    for y in 1u64..modules.side() {
+        for x in 1u64..modules.side() {
+            let colour = modules.is_dark(x, y)
+            if modules.is_dark(x - 1u64, y) == colour && modules.is_dark(x, y - 1u64) == colour && modules.is_dark(x - 1u64, y - 1u64) == colour {
+                total = total + BLOCK_PENALTY
+            }
+        }
+    }
+    total
+}
+
+priv fn balance_penalty(modules: qr.matrix.Matrix) -> u64 {
+    let dark = 0u64
+    for y in 0u64..modules.side() {
+        for x in 0u64..modules.side() {
+            if modules.is_dark(x, y) { dark = dark + 1u64 }
+        }
+    }
+    let total = modules.side() * modules.side()
+    let twentieths = dark * 20u64
+    let half = total * 10u64
+    let off = if twentieths > half { twentieths - half } else { half - twentieths }
+    let steps = if off == 0u64 { 0u64 } else { (off - 1u64) / total }
+    steps * BALANCE_PENALTY
+}

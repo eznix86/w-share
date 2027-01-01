@@ -1,0 +1,31 @@
+namespace versions
+
+test "a newer latest version is announced under its tag" {
+    let latest = parse_version("v1.5.9")
+
+    let announced = notice("1.5.8", move latest)
+
+    assert announced == parse_version("v1.5.9")
+}
+
+test "the installed version is not announced" {
+    let latest = parse_version("v1.5.8")
+
+    let announced = notice("1.5.8", move latest)
+
+    assert announced == .None
+}
+
+test "nothing is announced when the latest version could not be found" {
+    let announced = notice("1.5.8", .None)
+
+    assert announced == .None
+}
+
+test "nothing is announced to a program whose own version cannot be read" {
+    let latest = parse_version("v1.5.9")
+
+    let announced = notice("dev", move latest)
+
+    assert announced == .None
+}

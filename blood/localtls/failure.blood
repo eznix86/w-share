@@ -1,0 +1,32 @@
+namespace localtls
+
+priv const ALERT_PROTOCOL_VERSION: u8 = 70
+
+@derive(std.Eq, std.Show)
+pub enum Failure {
+    NoTls
+    VersionNotSupported
+    ConnectionClosed
+    TimedOut
+    Refused { error: tls.Error }
+    Network { fault: std.sys.IoError }
+}
+
+pub fn Failure.from_tls(move error: tls.Error) -> Failure {
+    match move error {
+        .Protocol { rule, at } => match rule {
+            .BadRecord | .RecordOverflow if at == .ClientHello || at == .ServerHello => .NoTls
+            .VersionDowngrade => .VersionNotSupported
+            _ => .Refused { error: tls.Error.Protocol { rule, at } }
+        }
+        .Alert { code, at } => if code == ALERT_PROTOCOL_VERSION {
+            .VersionNotSupported
+        } else {
+            .Refused { error: tls.Error.Alert { code, at } }
+        }
+        .Truncated { .. } => .ConnectionClosed
+        .Io { fault } => .Network { fault }
+        .Cert { fault, depth } => .Refused { error: tls.Error.Cert { fault, depth } }
+        .Disabled => .Refused { error: tls.Error.Disabled }
+    }
+}

@@ -1,0 +1,42 @@
+namespace peer_address
+
+priv fn seen_from(listener: std.os.Fd, address: std.sys.SocketAddr) -> str needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    let client = std.sys.Net.connect(address, .None)?
+    defer std.sys.Net.close_quiet(move client)
+    let accepted = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move accepted)
+    if of(accepted) is .Some(peer) { peer.text() } else { "unknown" }
+}
+
+test "a visitor over IPv4 on the socket for both families has a plain IPv4 address" {
+    provide { std.sys.Net.Live, std.os.Libc } {
+        let (listener, _) = listening.open(0u16)?.into_parts()
+        defer std.sys.Net.close_quiet(move listener)
+
+        let seen = seen_from(listener, std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?))?
+
+        assert seen == "127.0.0.1"
+    }
+}
+
+test "a visitor over IPv6 keeps the IPv6 address" {
+    provide { std.sys.Net.Live, std.os.Libc } {
+        let (listener, _) = listening.open(0u16)?.into_parts()
+        defer std.sys.Net.close_quiet(move listener)
+
+        let seen = seen_from(listener, std.sys.SocketAddr.localhost_v6(std.sys.Net.local_port(listener)?))?
+
+        assert seen == "::1"
+    }
+}
+
+test "a socket with no peer has no address" {
+    provide { std.sys.Net.Live, std.os.Libc } {
+        let (listener, _) = listening.open(0u16)?.into_parts()
+        defer std.sys.Net.close_quiet(move listener)
+
+        let seen = of(listener)
+
+        assert seen is .None
+    }
+}

@@ -1,0 +1,117 @@
+namespace server
+
+priv fn queue_send(mut server: Server, serial: u64, move bytes: Vec<u8>) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    if server.table.states[slot].phase != .Open { return }
+    let limit = match server.table.states[slot].role {
+        .Visitor => server.limits.waiting_per_visitor,
+        .Tunnel => server.limits.waiting_per_tunnel,
+    }
+    if server.table.states[slot].outbox.queued() + bytes.len() > limit {
+        overflow(mut server, slot)
+    } else {
+        enqueue(mut server, slot, move bytes)
+        shed(mut server)
+    }
+}
+
+priv fn enqueue(mut server: Server, slot: u64, move bytes: Vec<u8>) needs { Sessions, std.sys.Clock } {
+    if server.table.states[slot].outbox.is_empty() {
+        server.table.states[slot].still_since_ns = std.sys.Clock.now()
+        if has_answer_limit(server.table.states[slot]) { server.deadlines.begin(server.table.states[slot].serial, std.sys.Clock.now()) }
+    }
+    server.table.states[slot].outbox.push(bytes.view_of())
+    server.unsent.push(server.table.states[slot].serial)
+    weigh(mut server, slot)
+}
+
+priv fn overflow(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let serial = server.table.states[slot].serial
+    let answer: Vec<engine.Output> = if server.table.states[slot].role == .Visitor {
+        Sessions.overflowed(engine.ConnectionId { serial }, std.sys.Clock.now())
+    } else {
+        []
+    }
+    for output in move answer {
+        match move output {
+            .Send { to, bytes } => if to.serial == serial {
+                enqueue(mut server, slot, move bytes)
+            } else {
+                server.outputs.push_back(.Send { to, bytes })
+            },
+            other => server.outputs.push_back(move other),
+        }
+    }
+    if server.table.states[slot].role == .Visitor {
+        begin_finish(mut server, serial)
+    } else {
+        drop_connection(mut server, serial)
+    }
+}
+
+priv fn flush_unsent(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listed = std.mem.replace<Vec<u64>>(mut server.unsent, [])
+    listed.sort()
+    let previous: Option<u64> = .None
+    for serial in listed {
+        if previous == .Some(serial) { continue }
+        previous = .Some(serial)
+        flush(mut server, serial)
+        apply_outputs(mut server)
+    }
+}
+
+priv fn flush(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    let waiting = server.table.states[slot].outbox.queued()
+    let was_blocked = is_blocked(server.table.states[slot])
+    let sent: Option<u64> = if server.table.sockets[slot] is .Some(socket) {
+        send_queued(socket, mut server.table.states[slot].outbox)
+    } else {
+        .None
+    }
+    let .Some(count) = sent else {
+        drop_connection(mut server, serial)
+        return
+    }
+    note_progress(mut server, slot, waiting, count)
+    if was_blocked && !is_blocked(server.table.states[slot]) { server.resumes.push(serial) }
+    weigh(mut server, slot)
+    if server.table.states[slot].phase == .Flushing && server.table.states[slot].outbox.is_empty() {
+        linger(mut server, slot)
+    } else {
+        watch(mut server, slot)
+    }
+}
+
+priv fn note_progress(mut server: Server, slot: u64, waiting: u64, taken: u64) needs { Sessions, std.sys.Clock } {
+    let serial = server.table.states[slot].serial
+    let now = std.sys.Clock.now()
+    let was_full = server.table.states[slot].room == .Full
+    server.table.states[slot].room = if taken < waiting { .Full } else { .Free }
+    if taken > 0u64 {
+        server.table.states[slot].still_since_ns = now
+        server.deadlines.progressed(serial, now)
+        if was_full { Sessions.took_bytes(engine.ConnectionId { serial }, now) }
+    }
+    if server.table.states[slot].outbox.is_empty() {
+        if server.table.states[slot].phase == .Open {
+            server.deadlines.forget(serial)
+        } else {
+            server.deadlines.drained(serial)
+        }
+    } else {
+        server.deadlines.waits(serial, now)
+    }
+}
+
+priv fn send_queued(socket: std.os.Fd, mut queued: outbox.Outbox) -> Option<u64> needs { std.sys.Net } {
+    if queued.is_empty() { return .Some(0u64) }
+    try {
+        let count = std.sys.Net.send_from(socket, queued.buffer(), queued.sent_up_to())?
+        queued.advance(count)
+        .Some(count)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { .Some(0u64) } else { .None },
+    }
+}

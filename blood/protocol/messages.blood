@@ -1,0 +1,62 @@
+namespace protocol
+
+@derive(std.Eq)
+pub struct TunnelResponse {
+    pub id: RequestId,
+    pub status: HttpStatus,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+    pub content_length: Option<u64>,
+}
+
+@derive(std.Eq)
+pub enum ClientMessage {
+    Register { token: str, auth: Option<Credentials>, name: Option<str> },
+    AuthCheck { token: str },
+    Response { response: TunnelResponse },
+    ProxyData { id: RequestId, kind: PayloadKind, data: Vec<u8> },
+    ProxyClose { id: RequestId, code: Option<i64>, reason: Option<str> },
+    Ping,
+    Pong,
+}
+
+@derive(std.Eq)
+pub enum ServerMessage {
+    AuthOk,
+    Registered { subdomain: str, url: str },
+    Request { id: RequestId, method: str, path: str, headers: Vec<Header>, body: Vec<u8> },
+    ProxyOpen { id: RequestId, path: str, headers: Vec<Header> },
+    ProxyData { id: RequestId, kind: PayloadKind, data: Vec<u8> },
+    ProxyClose { id: RequestId, code: Option<i64>, reason: Option<str> },
+    Failure { code: Option<str>, message: str },
+    Ping,
+    Pong,
+}
+
+@derive(std.Eq)
+pub enum Decoded<M: std.Eq> {
+    Accepted { message: M },
+    Ignored,
+    Invalid,
+}
+
+@derive(std.Eq)
+pub enum TunnelError {
+    InvalidMessage,
+    RateLimited,
+    AuthFailed,
+    AlreadyRegistered,
+    RegisterFailed { reason: str },
+    NotRegistered,
+}
+
+pub fn ServerMessage.failure(error: TunnelError) -> ServerMessage {
+    match error {
+        .InvalidMessage => ServerMessage.Failure { code: .None, message: "Invalid message" }
+        .RateLimited => ServerMessage.Failure { code: .Some("RATE_LIMITED"), message: "Too many authentication failures" }
+        .AuthFailed => ServerMessage.Failure { code: .Some("AUTH_FAILED"), message: "Invalid token" }
+        .AlreadyRegistered => ServerMessage.Failure { code: .Some("ALREADY_REGISTERED"), message: "Client already registered" }
+        .RegisterFailed { reason } => ServerMessage.Failure { code: .Some("REGISTER_FAILED"), message: reason.clone() }
+        .NotRegistered => ServerMessage.Failure { code: .Some("NOT_REGISTERED"), message: "Client is not registered" }
+    }
+}

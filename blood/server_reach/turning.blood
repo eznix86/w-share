@@ -1,0 +1,142 @@
+namespace server_reach
+
+fn ServerReach.connect(mut probe: ServerReach, move found: Vec<std.sys.IpAddr>, now_ns: u64) needs { std.sys.Net, tls.Tls } {
+    let port: u16 = probe.server.port()
+    let addresses: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.from_ip(address, port) for address in found]
+    let moment = server_dial.Moment { now_ns, wall: probe.wall }
+    probe.take_up(server_dial.start(probe.server.clone(), addresses.view_of(), probe.roots, .Once, moment))
+}
+
+fn ServerReach.take_up(mut probe: ServerReach, move dialed: server_dial.Dialed) needs { std.sys.Net, tls.Tls } {
+    match move dialed {
+        .Started { line, dial, until_ns } => {
+            probe.socket.opened(line.raw_fd())
+            probe.become(.Opening { line: move line, dial: move dial, until_ns, shaking_since_ns: .None })
+        }
+        .GaveUp { failure } => probe.conclude(reach_of_failure(failure))
+    }
+}
+
+fn ServerReach.turn(mut probe: ServerReach, event: Option<std.sys.PollEvent>, now_ns: u64) needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    match move std.mem.replace(mut probe.state, .Done) {
+        .Opening { line, dial, until_ns, shaking_since_ns } => {
+            probe.open_on(advanced(move line, event), move dial, until_ns, shaking_since_ns, now_ns)
+        }
+        .Asking { line, unsent, page } => probe.ask_on(advanced(move line, event), move unsent, move page)
+        .Naming => probe.become(.Naming)
+        .Done => {}
+    }
+}
+
+priv fn advanced(
+    move line: checked_line.CheckedLine,
+    event: Option<std.sys.PollEvent>,
+) -> checked_line.CheckedLine needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    match event {
+        .Some(ready) => line.advance(ready)
+        .None => move line
+    }
+}
+
+fn ServerReach.open_on(
+    mut probe: ServerReach,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    until_ns: u64,
+    shaking_since_ns: Option<u64>,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    let shaking_ns = now_ns.saturating_sub(shaking_since_ns ?? now_ns)
+    match line.phase() {
+        .Connecting => {
+            if now_ns >= until_ns {
+                probe.try_next(move line, move dial, .TimedOut, 0u64, now_ns)
+            } else {
+                probe.become(.Opening { line: move line, dial: move dial, until_ns, shaking_since_ns })
+            }
+        }
+        .Handshake => {
+            let since_ns = shaking_since_ns ?? now_ns
+            probe.become(.Opening { line: move line, dial: move dial, until_ns, shaking_since_ns: .Some(since_ns) })
+        }
+        .Open => {
+            let request = root_page.request(probe.server)
+            probe.ask_on(move line, move request, root_page.RootPage.new())
+        }
+        .Failed { failure } => probe.try_next(move line, move dial, failure, shaking_ns, now_ns)
+        .Finishing | .Finished => probe.try_next(move line, move dial, .Reset, shaking_ns, now_ns)
+    }
+}
+
+fn ServerReach.try_next(
+    mut probe: ServerReach,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    failure: line_failure.Failure,
+    beyond_connect_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    probe.discard(move line)
+    probe.take_up(dial.after(failure, beyond_connect_ns, probe.roots, now_ns))
+}
+
+fn ServerReach.ask_on(
+    mut probe: ServerReach,
+    move line: checked_line.CheckedLine,
+    move unsent: Vec<u8>,
+    move page: root_page.RootPage,
+) needs { std.sys.Net, tls.Tls } {
+    let (written_line, refused) = write_waiting(move line, mut unsent)
+    let (read_line, found) = read_waiting(move written_line, mut page)
+    let ended: Option<server_check.Reach> = match (found, refused) {
+        (.Some(found), _) => .Some(found)
+        (.None, .Some(failure)) => .Some(reach_of_failure(failure))
+        (.None, .None) => .None
+    }
+    match ended {
+        .Some(reach) => {
+            probe.discard(move read_line)
+            probe.conclude(reach)
+        }
+        .None => probe.become(.Asking { line: move read_line, unsent: move unsent, page: move page })
+    }
+}
+
+priv fn write_waiting(
+    move line: checked_line.CheckedLine,
+    mut unsent: Vec<u8>,
+) -> (checked_line.CheckedLine, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls } {
+    if !(line.phase() is .Open) || unsent.len() == 0u64 { return (move line, .None) }
+    let (next, result) = line.write(unsent.view_of())
+    match move result {
+        .Accepted { n } => {
+            unsent = unsent.view_range(n, unsent.len()).to_vec()
+            (move next, .None)
+        }
+        .Failed { failure } => (move next, .Some(move failure))
+    }
+}
+
+priv fn read_waiting(
+    move line: checked_line.CheckedLine,
+    mut page: root_page.RootPage,
+) -> (checked_line.CheckedLine, Option<server_check.Reach>) needs { std.sys.Net, tls.Tls } {
+    let into = std.bytes.Bytes.new()
+    loop (current: checked_line.CheckedLine = line) {
+        into.clear()
+        let (next, result) = current.read(mut into, std.num.min(PIECE_BYTES, page.room()))
+        match move result {
+            .Data { .. } => {
+                if page.received(into.view_of()) is .Some(found) { break (move next, .Some(reach_of(found))) }
+                continue(move next)
+            }
+            .Waiting => break (move next, .None)
+            .Ended => break (move next, .Some(reach_of(page.ended())))
+            .Failed { failure } => {
+                let found = page.ended()
+                let reach: server_check.Reach = if found == .Nothing { reach_of_failure(failure) } else { reach_of(found) }
+                break (move next, .Some(reach))
+            }
+        }
+    }
+}

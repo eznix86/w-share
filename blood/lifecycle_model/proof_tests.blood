@@ -1,0 +1,50 @@
+namespace lifecycle_model
+
+const ROOMY: Limits = Limits { per_tunnel: 2u64, total: 4u64, sockets: 1u64 }
+const TIGHT: Limits = Limits { per_tunnel: 1u64, total: 1u64, sockets: 1u64 }
+
+priv fn check_world(limits: Limits) needs { std.test.Asserts } {
+    let spec = verify.spec<Small, State, Act>(Small { limits })
+    let found = spec.try_explore(.{ name: "lifecycle" })
+    let code = real_code(limits)
+
+    let conforms = spec.try_conform(found.space, mut code, .{ name: "lifecycle" })
+
+    if found.verdict is .Proved { stats: .Graph { states, edges, depth, .. } } { dbg((states, edges, depth)) }
+    if conforms is .Violated { witness: .Edge { steps, .. }, .. } {
+        for act in steps {
+            let _ = dbg(verify.Named.action_name(Small { limits }, act))
+        }
+    }
+    found.verdict.assert_proved()
+    conforms.assert_proved()
+}
+
+@timeout(ms: 120000)
+test "every state with room to spare keeps the rules and the real code does the same" {
+    check_world(ROOMY)
+}
+
+@timeout(ms: 120000)
+test "every state with the tightest limits keeps the rules and the real code does the same" {
+    check_world(TIGHT)
+}
+
+@timeout(ms: 120000)
+test "every accepted request ends at some time" {
+    let spec = verify.spec<Small, State, Act>(Small { limits: TIGHT })
+    let space = spec.explore(.{ name: "lifecycle" })
+
+    spec.liveness(space, .{ name: "lifecycle" })
+}
+
+@timeout(ms: 120000)
+test "without the passing of time a request can wait for ever" {
+    let spec = verify.spec<Small, State, Act>(Small { limits: TIGHT })
+    let space = spec.explore(.{ name: "lifecycle" })
+    let settles: Vec<verify.Property<Pred>> = [.LeadsTo { trigger: .Waiting { request: 0u64 }, response: .Settled { request: 0u64 } }]
+
+    let found = spec.try_liveness_of(space, settles, [], .{ name: "lifecycle" })
+
+    assert found is .Violated { .. }
+}

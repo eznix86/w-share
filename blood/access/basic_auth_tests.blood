@@ -1,0 +1,189 @@
+namespace access
+
+priv fn required(username: str, password: str) -> protocol.Credentials {
+    protocol.Credentials { username: username.clone(), password: password.clone() }
+}
+
+priv fn basic(text: str) -> str {
+    let encoded = protocol.encode_base64(std.bytes.of_str(text))
+    "Basic $encoded"
+}
+
+test "the right user and password are accepted" {
+    let credentials = required("ada", "secret")
+    let header = basic("ada:secret")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "a wrong user is refused" {
+    let credentials = required("ada", "secret")
+    let header = basic("eve:secret")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a wrong password of the same length is refused" {
+    let credentials = required("ada", "secret")
+    let header = basic("ada:secreT")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a shorter password is refused" {
+    let credentials = required("ada", "secret")
+    let header = basic("ada:secre")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a longer password is refused" {
+    let credentials = required("ada", "secret")
+    let header = basic("ada:secret1")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "an empty password is refused when one is required" {
+    let credentials = required("ada", "secret")
+    let header = basic("ada:")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a password may contain colons" {
+    let credentials = required("ada", "a:b:c")
+    let header = basic("ada:a:b:c")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "text with no colon is refused" {
+    let credentials = required("ada", "secret")
+    let header = basic("adasecret")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "base64 without padding is accepted" {
+    let credentials = required("ada", "pw1")
+    let header = "Basic YWRhOnB3MQ"
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "spaces around the token are ignored" {
+    let credentials = required("ada", "secret")
+    let header = "Basic   YWRhOnNlY3JldA==  "
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "a lowercase scheme is refused" {
+    let credentials = required("ada", "secret")
+    let header = "basic YWRhOnNlY3JldA=="
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "another scheme is refused" {
+    let credentials = required("ada", "secret")
+    let header = "Bearer YWRhOnNlY3JldA=="
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a scheme with no token is refused" {
+    let credentials = required("ada", "secret")
+    let header = "Basic"
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "text that is not base64 is refused" {
+    let credentials = required("ada", "secret")
+    let header = "Basic !!!!"
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "text that is not utf8 is refused" {
+    let credentials = required("ada", "secret")
+    let header = "Basic YWRhOv/+"
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "a request without authorization is refused" {
+    let credentials = required("ada", "secret")
+
+    let accepted = basic_auth_accepts(credentials, .None)
+
+    assert !accepted
+}
+
+test "non ascii credentials are accepted" {
+    let credentials = required("zoé", "pässwörd")
+    let header = basic("zoé:pässwörd")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "a non ascii password that differs by one letter is refused" {
+    let credentials = required("zoé", "pässwörd")
+    let header = basic("zoé:pässword")
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}
+
+test "standard base64 with plus and slash is accepted" {
+    let credentials = required("ada", ">>>???")
+    let header = "Basic YWRhOj4+Pj8/Pw=="
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert accepted
+}
+
+test "url safe base64 is refused" {
+    let credentials = required("ada", ">>>???")
+    let header = "Basic YWRhOj4-Pj8_Pw=="
+
+    let accepted = basic_auth_accepts(credentials, .Some(header))
+
+    assert !accepted
+}

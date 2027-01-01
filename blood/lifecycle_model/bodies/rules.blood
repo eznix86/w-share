@@ -1,0 +1,38 @@
+namespace lifecycle_model.bodies
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Rule {
+    AnswerCount,
+    DroppedTunnel,
+    ByteLimit,
+    WaitsAfterStop,
+    CodeDiffers,
+}
+
+pub fn broken_rule(budget: Budget, world: World) -> Option<Rule> {
+    for k in 0u64..world.minted {
+        let record = world.records[k]
+        if !answers_fit(record) { return .Some(.AnswerCount) }
+        if record.phase is .Waiting { owner } && !(world.tunnels[owner.slot].live && peer_of(world, owner.slot) == owner) { return .Some(.DroppedTunnel) }
+        if world.stopped && is_open(record.phase) { return .Some(.WaitsAfterStop) }
+    }
+    if held_bytes(budget, world) > budget.limit { return .Some(.ByteLimit) }
+    .None
+}
+
+pub fn retired(world: World) -> World {
+    let next = world.clone()
+    let blank = Record { phase: .Ended, visitor: 0u64, slot: 0u64, accepted: false, answers: 0u64 }
+    for k in 0u64..next.minted {
+        if !is_open(next.records[k].phase) { next.records[k] = blank }
+    }
+    next
+}
+
+priv fn answers_fit(record: Record) -> bool {
+    match record.phase {
+        .Answered => record.answers == 1u64
+        .Unused | .Receiving { sent: _, age: _ } | .Waiting { owner: _ } | .HungUp => record.answers == 0u64
+        .Ended => !record.accepted
+    }
+}

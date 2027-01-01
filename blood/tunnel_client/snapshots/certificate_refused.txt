@@ -1,0 +1,2 @@
+session
+say The server certificate was refused. Check the server address and its certificate.

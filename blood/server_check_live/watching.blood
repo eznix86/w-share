@@ -1,0 +1,24 @@
+namespace server_check_live
+
+@inline
+priv fn watched(
+    body: (mut std.sys.Poller, std.sys.SignalWatcher, std.sys.Waker) -> u8,
+) needs { std.sys.Poll, std.sys.Signals } {
+    try {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let interrupts: Vec<std.sys.Signal> = [.Int]
+        let signals = std.sys.Signals.open(interrupts)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let waker = poller.waker(std.sys.Token { raw: one_connection.WAKE_TOKEN })?
+        defer waker.release()
+        let _ = body(mut poller, signals, waker)
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+}
+
+priv fn leave_a_lookup_behind(cancelled: bool) needs { std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    hidden_typing.end()
+    std.sys.Stdio.eprintln(if cancelled { "Cancelled" } else { "Server is not reachable: the lookup of the server name did not answer" })
+}

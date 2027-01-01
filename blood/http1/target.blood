@@ -1,0 +1,8 @@
+namespace http1
+
+pub fn is_target(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if bytes[i] <= 32u8 || bytes[i] >= 127u8 { return false }
+    }
+    bytes.len > 0
+}

@@ -1,0 +1,67 @@
+namespace saved_settings
+
+priv const OWNER_FOLDER: u32 = 448u32
+priv const OWNER_FILE: u32 = 384u32
+
+@derive(std.Show)
+pub enum SaveError {
+    NoHome,
+    EmptyValue,
+    NotWritten { path: str, kind: std.sys.IoKind },
+}
+
+@derive(std.Json)
+priv struct OnDisk {
+    @std.Json(omit_empty)
+    server: Option<str>,
+    @std.Json(omit_empty)
+    token: Option<str>,
+}
+
+pub fn save(settings: Settings) needs { std.sys.Env, std.sys.Fs, FolderRights } fails { SaveError } {
+    let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { fail .NoHome }
+    let text = file_text(settings)?
+    try {
+        make_private_folder(home.settings_folder())?
+        replace_privately(final_target(home.settings_file())?, std.bytes.of_str(text).view_of())?
+    } catch {
+        std.sys.IoError { path, kind } => fail SaveError.NotWritten { path: path.clone(), kind },
+    }
+}
+
+priv fn file_text(settings: Settings) -> str fails { SaveError } {
+    let token: Option<str> = match settings.token {
+        .Some(secret) => .Some(secret.expose().to_owned()),
+        .None => .None,
+    }
+    if settings.server == .Some("") || token == .Some("") { fail SaveError.EmptyValue }
+    let document = OnDisk { server: settings.server.clone(), token }
+    "${std.json.encode_pretty(document)}\n"
+}
+
+priv fn make_private_folder(folder: str) needs { std.sys.Fs, FolderRights } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+        std.sys.Fs.create_dir_mode(folder, OWNER_FOLDER)?
+    }
+    FolderRights.set(folder, OWNER_FOLDER)?
+}
+
+priv fn final_target(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return file.clone() }
+    if std.sys.Fs.lstat(file)?.kind != .Symlink { return file.clone() }
+    std.sys.Fs.resolve(file)?
+}
+
+priv fn replace_privately(target: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = std.sys.AtomicFile.create(target, OWNER_FILE)?
+    try {
+        std.sys.AtomicFile.write_all(staged, bytes)?
+    } catch {
+        error => {
+            std.sys.AtomicFile.abort(move staged)
+            fail error
+        },
+    }
+    std.sys.AtomicFile.commit_durable(move staged, .Stable)?
+}

@@ -1,0 +1,60 @@
+namespace reconnect
+
+test "each error the server can send is read as its outcome" {
+    let errors: Vec<protocol.TunnelError> = [
+        .InvalidMessage,
+        .RateLimited,
+        .AuthFailed,
+        .AlreadyRegistered,
+        .RegisterFailed { reason: "Unable to register tunnel" },
+        .NotRegistered,
+    ]
+    let expected: Vec<Outcome> = [.OtherProtocol, .AuthRateLimited, .TokenRefused, .OtherProtocol, .RegistrationFailed, .ConnectionLost]
+
+    let found: Vec<Outcome> = []
+    for error in errors {
+        found.push(read(protocol.ServerMessage.failure(error)))
+    }
+
+    assert found == expected
+}
+
+test "the refusal of a taken name by the server is read as a name in use" {
+    let server = server_with_no_tunnel()
+    let _ = server.register(lifecycle.TunnelId { serial: 1u64 }, asking_for("docs"))
+
+    let answer = server.register(lifecycle.TunnelId { serial: 2u64 }, asking_for("docs"))
+
+    assert outcome_of_enrollment(move answer) == .Some(.NameInUse)
+}
+
+test "the refusal of a bad name by the server is read as an invalid name" {
+    let server = server_with_no_tunnel()
+
+    let answer = server.register(lifecycle.TunnelId { serial: 1u64 }, asking_for("-docs"))
+
+    assert outcome_of_enrollment(move answer) == .Some(.InvalidName { refusal: .EdgeHyphen })
+}
+
+priv fn read(message: protocol.ServerMessage) -> Outcome {
+    match message {
+        .Failure { code, message: text } => outcome_of_failure(code, text)
+        _ => .OtherProtocol
+    }
+}
+
+priv fn server_with_no_tunnel() -> lifecycle.Lifecycle {
+    let key = std.crypto.SipKey.from_bytes([0u8; 16])
+    lifecycle.Lifecycle.new(key, "share.example.com", lifecycle.Limits { pending_requests: 1u64, pending_per_tunnel: 1u64, sockets_per_tunnel: 1u64 })
+}
+
+priv fn asking_for(name: str) -> lifecycle.Registration {
+    lifecycle.Registration { requested: .Some(name.clone()), auth: .None, generated: .Some(protocol.RequestedName("spare")) }
+}
+
+priv fn outcome_of_enrollment(move answer: lifecycle.Enrollment) -> Option<Outcome> {
+    match move answer {
+        .Refused { error } => .Some(read(protocol.ServerMessage.failure(error)))
+        .Accepted { .. } => .None
+    }
+}

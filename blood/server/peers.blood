@@ -1,0 +1,11 @@
+namespace server
+
+pub service Peers default Peers.Live {
+    fn address(socket: std.os.Fd) -> Option<std.sys.IpAddr>;
+}
+
+pub layer Peers.Live: Peers needs { std.os.Libc } {
+    fn address(socket: std.os.Fd) -> Option<std.sys.IpAddr> {
+        peer_address.of(socket)
+    }
+}

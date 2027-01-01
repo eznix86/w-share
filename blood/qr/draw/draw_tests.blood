@@ -1,0 +1,10 @@
+namespace qr.draw
+
+test "one dark module in the corner is drawn inside a light border with a dark last half row" {
+    let modules = qr.matrix.Matrix.new(1u64)
+    modules.set(0u64, 0u64, true)
+
+    let drawing = half_blocks(modules)
+
+    assert drawing == "█▀█\n▀▀▀"
+}

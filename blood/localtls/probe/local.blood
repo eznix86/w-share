@@ -1,0 +1,32 @@
+namespace probe
+
+priv fn open_local(local: localtls.LocalName, port: u16) -> tls.io.Stream needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { localtls.Failure } {
+    let fd = dial(port) catch {
+        fault => fail localtls.Failure.Network { fault }
+    }
+    localtls.connect(local, move fd, ["http/1.1"], TIMEOUT_MS)?
+}
+
+priv fn get(local: localtls.LocalName, port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    match try { open_local(local, port)? } {
+        .Ok(stream) => {
+            let (done, outcome) = exchange(move stream, get_request(local.host()).view_of(), CHUNK)?
+            done.close()
+            report("local", outcome)?
+        }
+        .Err(failure) => say("local refused $failure")?
+    }
+}
+
+priv fn other_host(local: localtls.LocalName, host: str, port: u16) needs { std.sys.Net, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    let name = tls.ServerName.parse(host) catch { tls.BadServerName {} => return }
+    let config = tls.ClientConfig { server_name: name, roots: tls.TrustStore.new() }
+    let fd = dial(port)?
+    match try { tls.io.Handshake.client_manual(move config, move fd, [0; 32], std.sys.Clock.wall())? } {
+        .Ok(hs) => {
+            hs.close()
+            say("guard for ${local.host()} let $host through")?
+        }
+        .Err(failure) => say("guard for ${local.host()} refused $host $failure")?
+    }
+}

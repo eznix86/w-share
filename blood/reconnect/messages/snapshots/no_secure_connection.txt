@@ -1,0 +1,1 @@
+The server did not open a secure connection. Check the address, and that the server supports TLS 1.3.

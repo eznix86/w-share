@@ -1,0 +1,29 @@
+namespace one_connection
+
+pub enum Input {
+    Started
+    Resolved { outcome: lookup.Outcome }
+    Ready { attempt: u64, event: std.sys.PollEvent }
+    TimePassed
+}
+
+pub struct Wanted<R> {
+    pub question: Option<str>,
+    pub step: socket_watch.Step,
+    pub due_ns: Option<u64>,
+    pub end: Option<R>,
+}
+
+@derive(Copy)
+pub enum Ending<R> {
+    Ended { result: R }
+    OutOfTime
+    Interrupted
+    Broken
+}
+
+@derive(Copy)
+pub struct Driven<R> {
+    pub ending: Ending<R>,
+    pub lookup_pending: bool,
+}

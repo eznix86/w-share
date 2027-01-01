@@ -1,0 +1,33 @@
+namespace tls_choice
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ServerRule {
+    Plain
+    Checked
+}
+
+@derive(Copy)
+pub enum Site<N> {
+    Plain
+    Checked { local: Option<N> }
+    Local { name: N }
+}
+
+pub fn server(secure: bool) -> ServerRule {
+    if secure { .Checked } else { .Plain }
+}
+
+pub fn site<N>(secure: bool, move local: Option<N>) -> Site<N> {
+    if secure { .Checked { local: move local } } else { .Plain }
+}
+
+pub fn Site.after<N>(move attempt: Site<N>, failure: line_failure.Failure) -> Option<Site<N>> {
+    match move attempt {
+        .Checked { local } => match move local {
+            .Some(name) => if failure is .Certificate { .. } | .Version { .. } { .Some(.Local { name: move name }) } else { .None }
+            .None => .None
+        }
+        .Plain => .None
+        .Local { .. } => .None
+    }
+}

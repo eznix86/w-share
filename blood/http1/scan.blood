@@ -1,0 +1,18 @@
+namespace http1
+
+@derive(Copy)
+priv enum Line { Partial, Ready { content: u64, end: u64 }, Broken, TooLong }
+
+priv fn scan_line(bytes: [u8], start: u64, mut seen: u64, max: u64, ending: LineEnd) -> Line requires start <= seen && seen <= bytes.len {
+    while seen < bytes.len {
+        if seen - start >= max { return .TooLong }
+        let after_return = seen > start && bytes[seen - 1] == 13u8
+        if bytes[seen] == 10u8 {
+            if after_return { return .Ready { content: seen - 1, end: seen + 1 } }
+            return if ending is .CrlfOrLf { .Ready { content: seen, end: seen + 1 } } else { .Broken }
+        }
+        if after_return { return .Broken }
+        seen += 1
+    }
+    .Partial
+}

@@ -1,0 +1,86 @@
+namespace server
+
+priv const BEHIND: u64 = 17_825_792u64
+
+priv const PER_STEP: u64 = 512_000u64
+
+priv fn trickle(mut server: Server, steps: u64) needs { Sessions, Faults, std.sim.ClockCtrl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    for _ in 0u64..steps {
+        std.sim.ClockCtrl.advance(5u64 * SECOND)
+        drain_by(mut server, PER_STEP)?
+    }
+}
+
+priv fn put_behind(mut server: Server, size: u64) needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    Faults.stall_sends(true)
+    queue_send(mut server, 1u64, Vec.filled(size, 'x'))
+    turns(mut server, 1u64)?
+}
+
+test "a tunnel that takes 100 KiB a second with a long queue lives and its answers arrive meanwhile" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            let (first, first_id) = asked(mut server, tunnel, "/first")?
+            defer std.sys.Net.close_quiet(move first)
+            let (second, second_id) = asked(mut server, tunnel, "/second")?
+            defer std.sys.Net.close_quiet(move second)
+            put_behind(mut server, BEHIND)?
+            answer(tunnel, first_id, "early")?
+            trickle(mut server, 1u64)?
+            let early = heard_text(hear(first))
+            trickle(mut server, 3u64)?
+            answer(tunnel, second_id, "later")?
+            trickle(mut server, 1u64)?
+            let later = heard_text(hear(second))
+
+            trickle(mut server, 22u64)?
+
+            assert early.ends_with("early")
+            assert later.ends_with("later")
+            assert server.table.slot_of(1u64).is_some()
+        }
+    }
+}
+
+test "a tunnel that takes nothing for thirty seconds with waiting output is closed" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            put_behind(mut server, 1_000u64)?
+            std.sim.ClockCtrl.advance(deadlines.STALL_NS - SECOND)
+            turns(mut server, 1u64)?
+            let early = server.table.slot_of(1u64).is_some()
+
+            std.sim.ClockCtrl.advance(SECOND)
+            turns(mut server, 1u64)?
+
+            assert early
+            assert server.table.slot_of(1u64).is_none()
+        }
+    }
+}
+
+test "a dead tunnel with nothing waiting is closed by the heartbeat" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let tunnel = tunnel_up(mut server)?
+            defer std.sys.Net.close_quiet(move tunnel)
+            std.sim.ClockCtrl.advance(30u64 * SECOND)
+            turns(mut server, 2u64)?
+
+            std.sim.ClockCtrl.advance(91u64 * SECOND)
+            turns(mut server, 3u64)?
+
+            assert hear(tunnel).closed
+        }
+    }
+}

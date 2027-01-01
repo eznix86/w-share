@@ -1,0 +1,107 @@
+namespace request_line
+
+test "sizes are written as the old client wrote them" {
+    let recorded: Vec<(u64, str)> = [
+        (0, "0b"),
+        (1023, "1023b"),
+        (1024, "1.0kb"),
+        (1280, "1.3kb"),
+        (1792, "1.8kb"),
+        (1048575, "1024.0kb"),
+        (1048576, "1.0mb"),
+        (1310720, "1.3mb"),
+        (1835008, "1.8mb"),
+        (10485760, "10.0mb"),
+        (530981, "518.5kb"),
+        (6663734, "6.4mb"),
+        (441864, "431.5kb"),
+        (7574184, "7.2mb"),
+        (122981, "120.1kb"),
+        (9945219, "9.5mb"),
+        (805536, "786.7kb"),
+        (8946967, "8.5mb"),
+        (386307, "377.3kb"),
+        (9619965, "9.2mb"),
+        (26081, "25.5kb"),
+        (808395, "789.4kb"),
+        (814335, "795.2kb"),
+        (7973463, "7.6mb"),
+        (893161, "872.2kb"),
+        (8419494, "8.0mb"),
+        (273836, "267.4kb"),
+        (7369264, "7.0mb"),
+        (520524, "508.3kb"),
+        (5766575, "5.5mb"),
+        (495151, "483.5kb"),
+        (374447, "365.7kb"),
+        (269557, "263.2kb"),
+        (7959428, "7.6mb"),
+        (1078684, "1.0mb"),
+        (6806438, "6.5mb"),
+        (1017983, "994.1kb"),
+        (5298757, "5.1mb"),
+        (19802, "19.3kb"),
+        (8128876, "7.8mb"),
+        (109473, "106.9kb"),
+        (5932384, "5.7mb"),
+        (312716, "305.4kb"),
+        (6546799, "6.2mb"),
+        (833708, "814.2kb"),
+        (2673861, "2.5mb"),
+        (433107, "423.0kb"),
+        (7568116, "7.2mb"),
+        (333415, "325.6kb"),
+        (9272108, "8.8mb"),
+        (39000, "38.1kb"),
+        (4038294, "3.9mb"),
+        (743935, "726.5kb"),
+        (4793604, "4.6mb"),
+        (587637, "573.9kb"),
+        (9557397, "9.1mb"),
+        (1020481, "996.6kb"),
+        (6186354, "5.9mb"),
+        (471777, "460.7kb"),
+        (204284, "199.5kb"),
+        (200387, "195.7kb"),
+        (2263029, "2.2mb"),
+        (1011213, "987.5kb"),
+        (3764007, "3.6mb"),
+        (588008, "574.2kb"),
+        (10062544, "9.6mb"),
+        (65776, "64.2kb"),
+        (9097645, "8.7mb"),
+        (1019658, "995.8kb"),
+        (7720857, "7.4mb"),
+    ]
+    let different: Vec<u64> = []
+
+    for (bytes, expected) in recorded {
+        if size_text(bytes) != expected { different.push(bytes) }
+    }
+
+    assert different == Vec.new<u64>()
+}
+
+test "the largest size is written without overflow" {
+    let bytes = std.u64.MAX
+
+    let text = size_text(bytes)
+
+    assert text == "17592186044416.0mb"
+}
+
+test "a path column is always 48 columns wide and holds no control character" (seed: u64) {
+    let units: Vec<str> = ["a", "é", "\u{1f600}", "\u{1b}", "\u{202e}", "\n", "/"]
+    let path = ""
+    for i in 0u64..(seed * 17u64 + seed % 3u64) {
+        path.push(units[(i * 5u64 + i / 3u64 + seed) % units.len()])
+    }
+
+    let shown = cut_to(path, 48u64)
+
+    assert columns_of(shown) == 48u64
+    for c in shown.chars() {
+        let scalar: u32 = c
+        assert scalar >= 32u32 && scalar != 8238u32
+    }
+}

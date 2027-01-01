@@ -1,0 +1,48 @@
+namespace session
+
+pub struct Answer {
+    priv response: protocol.TunnelResponse,
+    priv method: str,
+    priv path: str,
+    priv at: request_line.SecondOfDay,
+    priv duration_ms: u64,
+}
+
+pub enum Outgoing {
+    Answer { answer: Answer },
+    Stream { id: protocol.RequestId, messages: Vec<protocol.ClientMessage> },
+}
+
+pub fn Session.deliver(mut session: Session, mut link: server_link.ServerLink, move outgoing: Outgoing) -> Vec<Step> needs { masks.Masks } {
+    match move outgoing {
+        .Answer { answer } => session.deliver_answer(mut link, move answer)
+        .Stream { id, messages } => session.deliver_stream(mut link, id, move messages)
+    }
+}
+
+priv fn Session.deliver_answer(session: Session, mut link: server_link.ServerLink, move answer: Answer) -> Vec<Step> needs { masks.Masks } {
+    let Answer { response, method, path, at, duration_ms } = move answer
+    let id = response.id.clone()
+    let status = response.status
+    let body_bytes = response.body.len()
+    let finished = request_line.Finished { at, method: move method, path: move path, status, duration_ms, body_bytes }
+    if link.send(.Response { response: move response }) == .NoRoom {
+        let busy = busy_answer(id)
+        finished.status = busy.status
+        finished.body_bytes = busy.body.len()
+        if link.send_reserved(.Response { response: move busy }) == .NoRoom { return [] }
+    }
+    let line = request_line.write(finished, session.settings.palette)
+    [.Show { text: "$line\n" }]
+}
+
+priv fn Session.deliver_stream(mut session: Session, mut link: server_link.ServerLink, id: protocol.RequestId, move messages: Vec<protocol.ClientMessage>) -> Vec<Step> needs { masks.Masks } {
+    for message in move messages {
+        let sent = if message is .ProxyClose { .. } { link.send_reserved(message) } else { link.send(message) }
+        if sent == .NoRoom {
+            let _ = link.send_reserved(busy_close(id))
+            return if session.forget_stream(id) { [.EndStream { id: id.clone() }] } else { [] }
+        }
+    }
+    []
+}

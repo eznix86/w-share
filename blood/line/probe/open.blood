@@ -1,0 +1,91 @@
+namespace line_probe
+
+priv fn checked(host: str, roots: std.sync.Shared<tls.TrustStore>) -> line.Security fails { tls.BadServerName } {
+    .Checked { name: tls.ServerName.parse(host)?, roots: roots.share() }
+}
+
+pub enum Attempt {
+    Server { rule: tls_choice.ServerRule }
+    Direct { name: localtls.LocalName }
+    Site { attempts: site_attempts.Attempts<localtls.LocalName>, step: site_attempts.Step<localtls.LocalName> }
+}
+
+pub enum Next {
+    Again { attempt: Attempt }
+    End { failure: line_failure.Failure }
+}
+
+priv fn loopback(port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001u32), port)
+}
+
+priv fn first_attempt(spec: Spec) -> Attempt needs { std.sys.Clock } {
+    match spec.rule {
+        "site" => {
+            let found: Vec<std.sys.SocketAddr> = [loopback(spec.port)]
+            let now = std.sys.Clock.now()
+            let attempts = site_attempts.Attempts.new<localtls.LocalName>(found.view_of(), true, localtls.parse_local_name(spec.host), now)
+            let step = attempts.first(now)
+            .Site { attempts: move attempts, step: move step }
+        }
+        "local" => match localtls.parse_local_name(spec.host) {
+            .Some(name) => .Direct { name: move name }
+            .None => .Server { rule: tls_choice.server(true) }
+        }
+        "checked" => .Server { rule: tls_choice.server(true) }
+        _ => .Server { rule: tls_choice.server(false) }
+    }
+}
+
+priv fn next_attempt(move attempt: Attempt, failure: line_failure.Failure) -> Next needs { std.sys.Clock } {
+    match move attempt {
+        .Server { .. } => .End { failure: failure.clone() }
+        .Direct { .. } => .End { failure: failure.clone() }
+        .Site { attempts, step: _ } => {
+            let step = attempts.after(failure.clone(), std.sys.Clock.now())
+            if step is .GiveUp { failure: last } { return .End { failure: last.clone() } }
+            .Again { attempt: .Site { attempts: move attempts, step: move step } }
+        }
+    }
+}
+
+priv fn rule_name(attempt: Attempt) -> str {
+    match attempt {
+        .Server { rule } => match rule {
+            .Plain => "plain"
+            .Checked => "checked"
+        }
+        .Direct { .. } => "local"
+        .Site { step, .. } => match step {
+            .Plain { .. } => "plain"
+            .Checked { .. } => "checked"
+            .Local { .. } => "local"
+            .GiveUp { .. } => "none"
+        }
+    }
+}
+
+priv fn open_line(
+    attempt: Attempt,
+    spec: Spec,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> line.Line needs { std.sys.Net, std.sys.Clock } fails { tls.BadServerName, line_failure.Failure } {
+    let wall = std.sys.Clock.wall()
+    match attempt {
+        .Server { rule } => match rule {
+            .Plain => line.start(loopback(spec.port), .Plain, wall)?
+            .Checked => line.start(loopback(spec.port), checked(spec.host, roots)?, wall)?
+        }
+        .Direct { name } => {
+            let near = local_address.near(loopback(spec.port))
+            let target = near ?? fail .Unreachable { reason: "not near" }
+            line.start_local(target, name.clone(), wall)?
+        }
+        .Site { step, .. } => match step {
+            .Plain { address, .. } => line.start(address, .Plain, wall)?
+            .Checked { address, .. } => line.start(address, checked(spec.host, roots)?, wall)?
+            .Local { target, name, .. } => line.start_local(target, name.clone(), wall)?
+            .GiveUp { failure } => fail failure.clone()
+        }
+    }
+}

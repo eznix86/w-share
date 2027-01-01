@@ -1,0 +1,99 @@
+namespace engine
+
+priv const ROUNDS: u64 = 60u64
+
+priv fn joined(text: str, frames: [Vec<u8>]) -> Vec<u8> {
+    let out = std.bytes.of_str(text)
+    for frame in frames {
+        for index in 0u64..frame.len() {
+            out.push(frame[index])
+        }
+    }
+    out
+}
+
+priv fn sample(mut t: std.Tape) -> Vec<u8> {
+    let which = t.pick(5u64)
+    if which == 0u64 { return std.bytes.of_str("POST /a?b=1 HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc${visit("/next")}") }
+    if which == 1u64 { return std.bytes.of_str("POST / HTTP/1.1\r\nHost: alpha.share.test\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n3\r\nabc\r\n0\r\n\r\n") }
+    if which == 2u64 { return joined(upgrade("alpha.share.test", "/live"), [text_frame("hello"), close_frame_from_peer(1000u16)]) }
+    if which == 3u64 {
+        let register = text_frame(protocol.encode_client_message(.Register { token: SECRET.clone(), auth: .None, name: .Some("fuzzed") }))
+        return joined(upgrade("share.test", "/ws"), [register, text_frame("{\"type\":\"ping\"}")])
+    }
+    let out: Vec<u8> = []
+    for _index in 0u64..t.pick(120u64) {
+        out.push(t.pick(256u64).to_u8())
+    }
+    out
+}
+
+priv fn mutate(move bytes: Vec<u8>, mut t: std.Tape) -> Vec<u8> {
+    for _index in 0u64..t.pick(5u64) {
+        if bytes.len() == 0u64 { break }
+        let at = t.pick(bytes.len())
+        let kind = t.pick(4u64)
+        if kind == 0u64 {
+            bytes[at] = t.pick(256u64).to_u8()
+        } else if kind == 1u64 {
+            let marks = std.bytes.of_str("\r\n :\"{}[]0f-9")
+            let extra = marks[t.pick(marks.len())]
+            let displaced = bytes[at]
+            bytes[at] = extra
+            bytes.push(displaced)
+        } else if kind == 2u64 {
+            bytes.truncate(at)
+        } else {
+            for index in at..std.num.min<u64>(bytes.len(), at + 16u64) {
+                bytes.push(bytes[index])
+            }
+        }
+    }
+    bytes
+}
+
+priv fn feed_in_pieces(mut d: Driver, serial: u64, bytes: [u8], mut t: std.Tape) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min<u64>(bytes.len(), at + 1u64 + t.pick(64u64))
+        let _ = feed_bytes(mut d, serial, bytes[at..end])
+        at = end
+    }
+}
+
+priv fn mutated_messages(mut d: Driver, serial: u64, mut t: std.Tape) {
+    open_tunnel(mut d, serial)
+    let _ = register_as(mut d, serial, "evil${serial}")
+    let id = visiting(mut d, serial + 1u64, get("evil${serial}.share.test", "/", ""))
+    let samples = [
+        "{\"type\":\"response\",\"id\":\"${id}\",\"status\":200,\"headers\":{\"content-type\":\"a\"},\"bodyBase64\":\"aGk=\",\"contentLength\":2}",
+        "{\"type\":\"ws-proxy-data\",\"id\":\"${id}\",\"dataBase64\":\"aGk=\",\"isBinary\":false}",
+        "{\"type\":\"ws-proxy-close\",\"id\":\"${id}\",\"code\":4000,\"reason\":\"bye\"}",
+    ]
+    let json = mutate(std.bytes.of_str(samples[t.pick(3u64)]), mut t)
+    let frame = client_frame(0x1u8, json.view_of())
+    let _ = feed_bytes(mut d, serial, frame.view_of())
+}
+
+test "random and damaged traffic never stops the server for others" (seed: u64, mut t: std.Tape) {
+    let d = with_tunnel("alpha")
+    let waiting = visiting(mut d, 2u64, visit("/mine"))
+
+    for round in 0u64..ROUNDS {
+        let serial = 100u64 + round * 2u64
+        if t.pick(3u64) == 0u64 {
+            mutated_messages(mut d, serial, mut t)
+        } else {
+            connect(mut d, serial)
+            let bytes = mutate(sample(mut t), mut t)
+            feed_in_pieces(mut d, serial, bytes.view_of(), mut t)
+            if t.pick(2u64) == 0u64 { let _ = leaves(mut d, serial) }
+        }
+        if t.pick(10u64) == 0u64 {
+            let _ = pass(mut d, t.pick(3u64))
+        }
+    }
+    let outputs = reply(mut d, waiting, "mine")
+
+    assert sent_to(outputs, 2u64).ends_with("\r\n\r\nmine")
+}

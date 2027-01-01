@@ -1,0 +1,32 @@
+namespace lifecycle_model
+
+priv struct Real {
+    limits: Limits,
+    history: Vec<Act>,
+}
+
+priv fn real_code(limits: Limits) -> Real {
+    Real { limits, history: [] }
+}
+
+priv fn replayed(real: Real) -> State {
+    let run = new_run(real.limits)
+    for act in real.history {
+        let _ = play(mut run, act)
+    }
+    let found = queries(mut run)
+    let differs = run.differs || found != queries_of(run.limits, run.world)
+    State { world: run.world.clone(), broken: if differs { .Some(.CodeDiffers) } else { .None } }
+}
+
+impl verify.Sut<State, Act> for Real {
+    fn reset(mut sut: Self) {
+        sut.history = []
+    }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        sut.history.push(a)
+    }
+    fn observe(sut: Self) -> State {
+        replayed(sut)
+    }
+}

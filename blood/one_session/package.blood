@@ -1,0 +1,30 @@
+Package {
+    name: "one_session"
+    caps: [.Fs, .Net, .Random, .Clock, .Process, .Stdio]
+    deps: [
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "heartbeat", caps: [] }
+        Dep { name: "local_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "local_wires", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "request_line", caps: [] }
+        Dep { name: "screen", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "server_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "session", caps: [] }
+        Dep { name: "session_end", caps: [] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "stop_signals", caps: [.Net, .Process] }
+        Dep { name: "terminal_writer", caps: [.Clock, .Net, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "watermark", caps: [] }
+        Dep { name: "wire_slots", caps: [] }
+    ]
+}

@@ -1,0 +1,52 @@
+namespace engine
+
+priv fn switch_to(mut engine: Engine, serial: u64, move next: State) {
+    if engine.connections.remove(serial).is_none() { return }
+    keep(mut engine, serial, move next)
+}
+
+priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8]) {
+    if bytes.len() == 0u64 { return }
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let events: Vec<websocket.Event> = []
+    let reading = false
+    let within = true
+    let unfinished: u64 = 0
+    let fed: State = match move state {
+        .Http { http } => {
+            http.reader.push(bytes, turn.now_ns)
+            reading = true
+            .Http { http }
+        }
+        .Tunnel { socket, meter, tunnel } => {
+            events = socket.read(bytes, turn.now_ns)
+            within = meter.measure(bytes)
+            if tunnel.subdomain is .None { unfinished = meter.unfinished() }
+            .Tunnel { socket, meter, tunnel }
+        }
+        .Browser { socket, meter } => {
+            events = socket.read(bytes, turn.now_ns)
+            within = meter.measure(bytes)
+            unfinished = meter.unfinished()
+            .Browser { socket, meter }
+        }
+        .Closing { socket, meter } => {
+            events = socket.read(bytes, turn.now_ns)
+            within = meter.measure(bytes)
+            unfinished = meter.unfinished()
+            .Closing { socket, meter }
+        }
+    }
+    keep(mut engine, serial, move fed)
+    if reading {
+        advance(mut engine, mut turn, serial)
+    } else if !within {
+        drop_socket(mut engine, mut turn, serial, websocket.CLOSE_TOO_BIG)
+    } else if !engine.unfinished.hold(serial, unfinished) {
+        drop_socket(mut engine, mut turn, serial, CLOSE_TRY_AGAIN)
+    } else {
+        for event in move events {
+            on_frame(mut engine, mut turn, serial, move event)
+        }
+    }
+}

@@ -1,0 +1,96 @@
+namespace websocket
+
+priv fn client() -> Connection {
+    Connection.new_client(Limits { max_frame_bytes: 1_048_576, max_message_bytes: 4_194_304 })
+}
+
+test "a client reads the unmasked Hello frame from RFC 6455" {
+    let c = client()
+
+    let events = c.receive(b"\x81\x05Hello")
+
+    assert events == [Event.Text("Hello")]
+}
+
+test "a client joins the fragmented Hello from RFC 6455" {
+    let c = client()
+
+    let events = c.receive(b"\x01\x03Hel\x80\x02lo")
+
+    assert events == [Event.Text("Hello")]
+}
+
+test "a client reads the unmasked ping from RFC 6455" {
+    let c = client()
+
+    let events = c.receive(b"\x89\x05Hello")
+
+    assert events == [Event.Ping(std.bytes.of_str("Hello"))]
+}
+
+test "a server reads the masked pong from RFC 6455" {
+    let c = connection()
+    let frame: [u8; 11] = [0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Pong(std.bytes.of_str("Hello"))]
+}
+
+test "a client reads the 256 byte binary frame header from RFC 6455" {
+    let c = client()
+    let header: Vec<u8> = [0x82, 0x7e, 0x01, 0x00]
+
+    let events = c.receive(stream([header, filled(256)]))
+
+    assert events == [Event.Binary(filled(256))]
+}
+
+test "a client reads the 64 KiB binary frame header from RFC 6455" {
+    let c = client()
+    let header: Vec<u8> = [0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0, 0]
+
+    let events = c.receive(stream([header, filled(65_536)]))
+
+    assert events == [Event.Binary(filled(65_536))]
+}
+
+test "a client treats a masked frame as a protocol error" {
+    let c = client()
+
+    let events = c.receive(client_frame(0x81, b"hi"))
+
+    assert events == failure(1002)
+}
+
+test "a client refuses a masked frame from its first two bytes" {
+    let c = client()
+
+    let events = c.receive(b"\x81\x80")
+
+    assert events == failure(1002)
+}
+
+test "a client refuses a masked control frame" {
+    let c = client()
+
+    let events = c.receive(client_frame(0x89, b""))
+
+    assert events == failure(1002)
+}
+
+test "a client refuses a frame over its limit from the header" {
+    let c = Connection.new_client(Limits { max_frame_bytes: 200, max_message_bytes: 1000 })
+
+    let events = c.receive(b"\x82\x7e\x00\xc9")
+
+    assert events == failure(1009)
+}
+
+test "a server may not close with code 1010" {
+    let c = client()
+
+    let events = c.receive(b"\x88\x02\x03\xf2")
+
+    assert events == failure(1002)
+}

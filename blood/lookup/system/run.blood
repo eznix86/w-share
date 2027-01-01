@@ -1,0 +1,40 @@
+namespace lookup.system
+
+@inline
+pub fn run(
+    move desk: std.sync.Shared<Desk>,
+    waker: std.sys.Waker,
+    opened_before_any_thread: std.sys.SignalWatcher,
+    body: () -> u8,
+) -> u8 needs { std.sys.Dns, std.sys.Process, std.tasks.Tasks } {
+    defer drop_share(move desk)
+    assert runs_forks_apart()
+    scope {
+        let first = fork { desk.with { held => work(held, waker) } }
+        let second = fork { desk.with { held => work(held, waker) } }
+        let code = body()
+        desk.with { held => leave(held, code) }
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        code
+    }
+}
+
+priv fn runs_forks_apart() -> bool needs { std.tasks.Tasks } {
+    let release = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move release)
+    scope {
+        let canary = fork { release.wait_timeout(1_000_000_000u64) }
+        let apart = !std.tasks.Task.is_finished(canary)
+        release.notify_all()
+        let _ = std.tasks.Task.join_ok(move canary)
+        apart
+    }
+}
+
+priv fn leave(desk: Desk, code: u8) needs { std.sys.Process } {
+    desk.jobs.close()
+    if desk.busy.load(std.sync.Ordering.SeqCst) > 0u64 {
+        std.sys.Process.exit(code)
+    }
+}

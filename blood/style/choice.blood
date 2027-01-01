@@ -1,0 +1,9 @@
+namespace style
+
+pub fn palette_for(no_color: Option<str>, is_terminal: bool) -> Palette {
+    let refused = match no_color {
+        .Some(value) => !value.is_empty()
+        .None => false
+    }
+    if refused || !is_terminal { .Plain } else { .Ansi }
+}

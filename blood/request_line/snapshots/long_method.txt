@@ -1,0 +1,2 @@
+00:00:01 PROPFI… /                                                405    5ms 0b
+\e[2m00:00:01\e[22m \e[36mPROPFI…\e[39m /                                                \e[91m405\e[39m \e[90m   5ms\e[39m \e[90m0b\e[39m

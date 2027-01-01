@@ -1,0 +1,71 @@
+namespace localtls
+
+priv const NANOS_PER_MS: u64 = 1_000_000
+priv const HANDSHAKE_TOKEN: u64 = 1
+priv const MAX_TIMEOUT_MS: u64 = 86_400_000
+
+pub fn connect(
+    local: LocalName,
+    move fd: std.os.Fd,
+    move alpn: Vec<str>,
+    timeout_ms: u64,
+) -> tls.io.Stream needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Failure }
+    requires timeout_ms <= MAX_TIMEOUT_MS
+{
+    let config = tls.ClientConfig { server_name: local.server_name(), roots: tls.TrustStore.new(), alpn }
+    let deadline = std.sys.Clock.now() + timeout_ms * NANOS_PER_MS
+    let poller = try { std.sys.Poll.open()? } catch {
+        fault => {
+            std.sys.Net.close(move fd) ?? ()
+            fail .Network { fault }
+        }
+    }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch {
+        fault => {
+            std.sys.Net.close(move fd) ?? ()
+            fail .Network { fault }
+        }
+    }
+    let started = try {
+        tls.io.Handshake.client_manual(move config, move fd, [0; 32], std.sys.Clock.wall())?
+    } catch {
+        error => fail Failure.from_tls(move error)
+    }
+    drive(move started, mut poller, deadline)?
+}
+
+priv fn drive(
+    move started: tls.io.Handshake,
+    mut poller: std.sys.Poller,
+    deadline: u64,
+) -> tls.io.Stream needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Failure } {
+    let events: Vec<std.sys.PollEvent> = []
+    loop (current: tls.io.Handshake = started) {
+        let step = try { current.advance()? } catch {
+            error => fail Failure.from_tls(move error)
+        }
+        match move step {
+            .Open { stream } => break stream
+            .Waiting { hs } => {
+                let now = std.sys.Clock.now()
+                if now >= deadline {
+                    hs.close()
+                    fail .TimedOut
+                }
+                let interest = std.sys.Interest.of(if hs.wants_write() { .Writable } else { .Readable })
+                try {
+                    std.sys.Poll.register_fd(mut poller, hs.borrow_fd(), std.sys.Token { raw: HANDSHAKE_TOKEN }, interest)?
+                    std.sys.Poll.wait(mut poller, mut events, .Some(deadline - now))?
+                    std.sys.Poll.deregister_fd(mut poller, hs.borrow_fd())?
+                } catch {
+                    fault => {
+                        hs.close()
+                        fail .Network { fault }
+                    }
+                }
+                continue(hs)
+            }
+        }
+    }
+}

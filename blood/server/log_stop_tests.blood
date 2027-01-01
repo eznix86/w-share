@@ -1,0 +1,62 @@
+namespace server
+
+priv fn stopped_with_log(move server: Server, words: str) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } {
+    log_entry(mut server.log, saying(words))
+    close_server(move server)
+}
+
+test "a write that fails in the middle of a line leaves the next line whole" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Logged.tear(5u64)
+        log_entry(mut server.log, saying("torn"))
+        turns(mut server, 2u64)?
+        log_entry(mut server.log, saying("after"))
+
+        turns(mut server, 1u64)?
+
+        let lines = std.text.split(Logged.text(), "\n")
+        assert lines[lines.len() - 4u64] == "{\"lev"
+        assert lines[lines.len() - 3u64].starts_with("{\"level\":")
+        assert lines[lines.len() - 3u64].contains("\"count\":1,")
+        assert lines[lines.len() - 2u64].ends_with("\"msg\":\"after\"}")
+    }
+}
+
+test "a stop gives a log that takes nothing exactly one second and says how many lines are left" {
+    provide { Simulated } {
+        let server = started()?
+        Logged.block(true)
+        let before = std.sys.Clock.now()
+
+        stopped_with_log(move server, "kept")
+
+        assert std.sys.Clock.now() - before == STOP_LOG_NS
+        assert Logged.warnings() == ["w-share: log lines not written before the stop: 1"]
+    }
+}
+
+test "a stop with a log that takes everything waits for nothing and warns of nothing" {
+    provide { Simulated } {
+        let server = started()?
+        let before = std.sys.Clock.now()
+
+        stopped_with_log(move server, "written")
+
+        assert std.sys.Clock.now() == before
+        assert Logged.warnings().is_empty()
+        assert Logged.text().contains("\"msg\":\"written\"}\n")
+    }
+}
+
+test "a stop with a log that refuses everything says how many lines are lost" {
+    provide { Simulated } {
+        let server = started()?
+        Logged.cut(true)
+
+        stopped_with_log(move server, "lost")
+
+        assert Logged.warnings() == ["w-share: log lines not written before the stop: 1"]
+    }
+}

@@ -1,0 +1,63 @@
+namespace server
+
+priv fn asked_to_resume(mut server: Server) -> std.os.Fd needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    say(client, "resume:")?
+    turns(mut server, 1u64)?
+    client
+}
+
+test "a connection with more to do is taken up in the next turn though it stays quiet" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = asked_to_resume(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        let early = count_of(Script.events(), "resumed 1")
+
+        turns(mut server, 1u64)?
+
+        assert early == 0u64
+        assert count_of(Script.events(), "resumed 1") == 1u64
+        assert heard_text(hear(client)) == "rest"
+    }
+}
+
+test "a connection with more to do is not read before that is done" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = asked_to_resume(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        say(client, "after")?
+
+        turns(mut server, 1u64)?
+
+        let events = Script.events()
+        assert events[events.len() - 2u64] == "resumed 1"
+        assert events[events.len() - 1u64] == "received 1 after"
+    }
+}
+
+test "events that take long to handle make the turn catch up" {
+    provide { Simulated } {
+        Faults.set_batch(1u64)
+        let server = started()?
+        defer close_server(move server)
+        let first = dial(server)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = dial(server)?
+        defer std.sys.Net.close_quiet(move second)
+        turns(mut server, 3u64)?
+        say(first, "one")?
+        say(second, "two")?
+        Faults.set_read_cost(2u64 * SECOND)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "received 1 one") == 1u64
+        assert count_of(Script.events(), "received 2 two") == 1u64
+    }
+}

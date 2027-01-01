@@ -1,0 +1,23 @@
+namespace logbuffer
+
+@derive(Copy)
+struct Report {
+    ends_in: u64,
+    count: u64,
+}
+
+fn Report.after(report: Report, count: u64) -> Report {
+    Report { ends_in: report.ends_in - count, count: report.count }
+}
+
+fn LogBuffer.unreported(log: LogBuffer) -> u64 {
+    if log.report is .Some(report) { return log.dropped - report.count }
+    log.dropped
+}
+
+fn LogBuffer.report_dropped(mut log: LogBuffer, at_ms: u64) {
+    if log.report is .Some(_) || log.dropped == 0u64 { return }
+    if log.append(logline.line(activity.entry(.LogLinesDropped { count: log.dropped }), at_ms)) {
+        log.report = .Some(Report { ends_in: log.queued.queued(), count: log.dropped })
+    }
+}

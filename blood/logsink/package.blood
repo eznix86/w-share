@@ -1,0 +1,4 @@
+Package {
+    name: "logsink"
+    caps: [.Net, .Stdio]
+}

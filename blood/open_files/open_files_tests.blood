@@ -1,0 +1,154 @@
+namespace open_files
+
+priv const UNLIMITED: u64 = 9_223_372_036_854_775_807u64
+
+@derive(Copy)
+priv struct Kernel {
+    soft: u64 = 0u64,
+    hard: u64 = 0u64,
+    ceiling: u64 = UNLIMITED,
+    unreadable: bool = false,
+    changes: u64 = 0u64,
+}
+
+priv service Host {
+    fn starts(soft: u64, hard: u64);
+    fn refuses_above(ceiling: u64);
+    fn hides_limits();
+    fn soft() -> u64;
+    fn hard() -> u64;
+    fn changes() -> u64;
+    fn apply(soft: u64, hard: u64) -> bool;
+    fn readable() -> bool;
+}
+
+priv layer HostStore: Host {
+    let state: std.sync.Shared<std.sync.Mutex<Kernel>> = std.sync.Shared.new_mutex<Kernel>(Kernel {})
+    fn starts(soft: u64, hard: u64) {
+        std.sync.Shared.with_mutex<Kernel, ()>(state, |mut kernel: Kernel| {
+            kernel.soft = soft
+            kernel.hard = hard
+        })
+    }
+    fn refuses_above(ceiling: u64) {
+        std.sync.Shared.with_mutex<Kernel, ()>(state, |mut kernel: Kernel| { kernel.ceiling = ceiling })
+    }
+    fn hides_limits() {
+        std.sync.Shared.with_mutex<Kernel, ()>(state, |mut kernel: Kernel| { kernel.unreadable = true })
+    }
+    fn soft() -> u64 {
+        std.sync.Shared.with_mutex<Kernel, u64>(state, |mut kernel: Kernel| -> u64 { kernel.soft })
+    }
+    fn hard() -> u64 {
+        std.sync.Shared.with_mutex<Kernel, u64>(state, |mut kernel: Kernel| -> u64 { kernel.hard })
+    }
+    fn changes() -> u64 {
+        std.sync.Shared.with_mutex<Kernel, u64>(state, |mut kernel: Kernel| -> u64 { kernel.changes })
+    }
+    fn apply(soft: u64, hard: u64) -> bool {
+        std.sync.Shared.with_mutex<Kernel, bool>(state, |mut kernel: Kernel| -> bool {
+            if soft > kernel.ceiling || soft > hard || hard > kernel.hard { return false }
+            kernel.soft = soft
+            kernel.hard = hard
+            kernel.changes += 1u64
+            true
+        })
+    }
+    fn readable() -> bool {
+        std.sync.Shared.with_mutex<Kernel, bool>(state, |mut kernel: Kernel| -> bool { !kernel.unreadable })
+    }
+}
+
+priv layer FakeDescriptors: Descriptors needs { Host } {
+    fn current() -> Option<Limit> {
+        if !Host.readable() { return .None }
+        .Some(Limit { soft: Host.soft(), hard: Host.hard() })
+    }
+    fn change(limit: Limit) -> bool {
+        Host.apply(limit.soft, limit.hard)
+    }
+}
+
+priv layer Faked = {
+    HostStore,
+    FakeDescriptors,
+}
+
+test "a low soft limit is raised to the wanted number and the hard limit is left alone" {
+    provide { Faked } {
+        Host.starts(256u64, UNLIMITED)
+
+        let allowed = raise(10_064u64)
+
+        assert allowed == 10_064u64
+        assert Host.soft() == 10_064u64
+        assert Host.hard() == UNLIMITED
+    }
+}
+
+test "a soft limit of exactly the wanted number is not changed" {
+    provide { Faked } {
+        Host.starts(10_064u64, UNLIMITED)
+
+        let allowed = raise(10_064u64)
+
+        assert allowed == 10_064u64
+        assert Host.changes() == 0u64
+    }
+}
+
+test "a soft limit one below the wanted number is raised" {
+    provide { Faked } {
+        Host.starts(10_063u64, UNLIMITED)
+
+        let allowed = raise(10_064u64)
+
+        assert allowed == 10_064u64
+        assert Host.changes() == 1u64
+    }
+}
+
+test "a low hard limit caps the raise" {
+    provide { Faked } {
+        Host.starts(256u64, 1_000u64)
+
+        let allowed = raise(10_064u64)
+
+        assert allowed == 1_000u64
+        assert Host.soft() == 1_000u64
+    }
+}
+
+test "a refused raise is tried again at what macOS allows" {
+    provide { Faked } {
+        Host.starts(256u64, UNLIMITED)
+        Host.refuses_above(10_240u64)
+
+        let allowed = raise(20_000u64)
+
+        assert allowed == 10_240u64
+        assert Host.soft() == 10_240u64
+    }
+}
+
+test "a kernel that refuses every raise leaves the limit as it was" {
+    provide { Faked } {
+        Host.starts(256u64, UNLIMITED)
+        Host.refuses_above(256u64)
+
+        let allowed = raise(20_000u64)
+
+        assert allowed == 256u64
+    }
+}
+
+test "a limit that cannot be read leaves the wanted number" {
+    provide { Faked } {
+        Host.hides_limits()
+
+        let allowed = raise(10_064u64)
+
+        assert allowed == 10_064u64
+        assert Host.changes() == 0u64
+    }
+}

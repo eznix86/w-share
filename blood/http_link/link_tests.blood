@@ -1,0 +1,112 @@
+namespace http_link
+
+priv const SECOND_NS: u64 = 1_000_000_000u64
+priv const HEAD: str = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n"
+
+priv fn push(mut link: Link, text: str, second: u64) -> Option<http1.server.Event> {
+    let bytes = std.bytes.of_str(text)
+    link.push(bytes.view_of(), second * SECOND_NS)
+    link.next(second * SECOND_NS)
+}
+
+test "a silent connection is due 60 seconds after its start" {
+    let link = Link.open(64u64, SECOND_NS)
+
+    let due = link.due_ns()
+
+    assert due == 61u64 * SECOND_NS
+}
+
+test "a head is due 60 seconds after its first byte" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, "GET / HT", 10u64)
+
+    let _ = push(mut link, "TP/1.1\r\n", 50u64)
+
+    assert link.due_ns() == 70u64 * SECOND_NS
+    assert !link.is_reading_body()
+}
+
+test "a body is due 60 seconds after its last byte" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, HEAD, 1u64)
+
+    let _ = push(mut link, "a", 40u64)
+
+    assert link.is_reading_body()
+    assert link.due_ns() == 100u64 * SECOND_NS
+}
+
+test "a body is due 600 seconds after its head at the latest" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, HEAD, 1u64)
+
+    let _ = push(mut link, "a", 590u64)
+
+    assert link.due_ns() == 601u64 * SECOND_NS
+}
+
+test "the bytes of an unfinished body are counted until the request is complete" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, HEAD, 1u64)
+    let _ = push(mut link, "ab", 2u64)
+    let during = link.body_bytes()
+
+    let _ = push(mut link, "c", 3u64)
+
+    assert during == HEAD.len() + 2u64
+    assert link.body_bytes() == 0u64
+    assert !link.is_reading_body()
+}
+
+test "a body behind a complete request in one read is timed and counted" {
+    let link = Link.open(64u64, 0u64)
+    let both = "GET / HTTP/1.1\r\nHost: a\r\n\r\n${HEAD}a"
+    let _ = push(mut link, both, 1u64)
+    link.restart(5u64 * SECOND_NS)
+
+    let _ = link.next(5u64 * SECOND_NS)
+
+    assert link.is_reading_body()
+    assert link.body_bytes() == HEAD.len() + 1u64
+}
+
+test "65536 bytes behind a request are not a flood and one more is" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, "GET / HTTP/1.1\r\nHost: a\r\n\r\n", 1u64)
+    let flood = Vec.filled(65_536u64, 'a')
+    link.push(flood.view_of(), 2u64)
+    let at_limit = link.is_flooded()
+    let one = Vec.filled(1u64, 'a')
+
+    link.push(one.view_of(), 3u64)
+
+    assert !at_limit
+    assert link.is_flooded()
+}
+
+test "a clock that goes back does not move a due time past the idle limit" {
+    let link = Link.open(64u64, 100u64 * SECOND_NS)
+
+    let _ = push(mut link, "GET", 10u64)
+
+    assert link.due_ns() == 70u64 * SECOND_NS
+}
+
+test "progress of the output moves the idle time and the time for a head" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, "GET / HT", 10u64)
+
+    link.output_progressed(50u64 * SECOND_NS)
+
+    assert link.due_ns() == 110u64 * SECOND_NS
+}
+
+test "progress of the output does not move the time for a whole body" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, HEAD, 1u64)
+
+    link.output_progressed(590u64 * SECOND_NS)
+
+    assert link.due_ns() == 601u64 * SECOND_NS
+}

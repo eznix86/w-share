@@ -1,0 +1,41 @@
+namespace local_dial
+
+priv fn moment() -> Moment {
+    Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
+}
+
+priv fn local(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn plain(move addresses: Vec<std.sys.SocketAddr>) -> Site {
+    Site { addresses, security: .Plain }
+}
+
+priv fn shown(move dialed: Dialed) -> str needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    match move dialed {
+        .Started { line, dial, until_ns } => {
+            let _ = line.close()
+            dial.release()
+            "started until $until_ns"
+        }
+        .GaveUp { failure } => "gave up $failure"
+    }
+}
+
+test "an address that refuses at once is passed over" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, localtls.UncheckedTls.Refusing } {
+        let server = std.sys.Net.listen(local(8001u16), std.sys.ListenOptions { backlog: 4i32 })?
+        defer std.sys.Net.close_quiet(move server)
+
+        let dialed = start(plain([local(8000u16), local(8001u16)]), moment())
+
+        assert shown(move dialed) == "started until ${address_order.TOTAL_LIMIT_NS}"
+    }
+}
+
+test "addresses that all refuse give up with that failure" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, localtls.UncheckedTls.Refusing } {
+        let dialed = start(plain([local(8000u16), local(8001u16)]), moment())
+
+        assert shown(move dialed) == "gave up Failure.Refused"
+    }
+}

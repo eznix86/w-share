@@ -1,0 +1,170 @@
+namespace heartbeat
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+priv fn started(at_seconds: u64) -> Heartbeat {
+    let limits = Limits { ping_after_ns: 30 * SECOND_NS, silence_limit_ns: 120 * SECOND_NS }
+    Heartbeat.new(limits, at_seconds * SECOND_NS)
+}
+
+test "a silent peer is due for a ping after the ping time" {
+    let h = started(0)
+
+    let early = h.beat(30 * SECOND_NS - 1)
+    let late = h.beat(30 * SECOND_NS)
+
+    assert early == .Quiet
+    assert late == .PingDue
+}
+
+test "one silence asks for one ping" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+
+    let again = h.beat(90 * SECOND_NS)
+
+    assert again == .Quiet
+}
+
+test "a silent peer is gone at the silence limit" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+
+    let early = h.beat(120 * SECOND_NS - 1)
+    let late = h.beat(120 * SECOND_NS)
+
+    assert early == .Quiet
+    assert late == .Gone
+}
+
+test "a peer is pinged before it counts as gone, also when the first look comes late" {
+    let h = started(0)
+
+    let first = h.beat(500 * SECOND_NS)
+    let waiting = h.beat(590 * SECOND_NS - 1)
+    let last = h.beat(590 * SECOND_NS)
+
+    assert first == .PingDue
+    assert waiting == .Quiet
+    assert last == .Gone
+}
+
+test "hearing the peer starts the silence again" {
+    let h = started(0)
+    let _ = h.beat(30 * SECOND_NS)
+    h.heard(40 * SECOND_NS)
+
+    let early = h.beat(69 * SECOND_NS)
+    let due = h.beat(70 * SECOND_NS)
+    let late = h.beat(159 * SECOND_NS)
+
+    assert early == .Quiet
+    assert due == .PingDue
+    assert late == .Quiet
+}
+
+test "a peer that answers each ping is pinged each interval and never gone" {
+    let h = started(0)
+    let pings: u64 = 0
+
+    for turn in 1u64..=10u64 {
+        if h.beat(turn * 30 * SECOND_NS) == .PingDue { pings += 1 }
+        h.heard(turn * 30 * SECOND_NS)
+    }
+
+    assert pings == 10
+}
+
+test "the next look is at the ping time and then at the silence limit" {
+    let h = started(5)
+    let before = h.due_ns()
+    let _ = h.beat(35 * SECOND_NS)
+
+    let after = h.due_ns()
+
+    assert before == 35 * SECOND_NS
+    assert after == 125 * SECOND_NS
+}
+
+test "a clock that goes back does not end a healthy connection" {
+    let h = started(1000)
+
+    let back = h.beat(1 * SECOND_NS)
+    let again = h.beat(1001 * SECOND_NS)
+
+    assert back == .Quiet
+    assert again == .PingDue
+}
+
+test "a dead peer is still found after the clock goes back" {
+    let h = started(1000)
+    let _ = h.beat(1030 * SECOND_NS)
+
+    let back = h.beat(1 * SECOND_NS)
+    let gone = h.beat(91 * SECOND_NS)
+
+    assert back == .Quiet
+    assert gone == .Gone
+}
+
+test "times at the end of the clock do not trap" {
+    let h = started(0)
+    h.heard(std.u64.MAX - 1)
+
+    let due = h.due_ns()
+    let beat = h.beat(std.u64.MAX)
+
+    assert due == std.u64.MAX
+    assert beat == .Quiet
+}
+
+test "random times ping once in a silence and end it only after the answer time" (seed: u64, mut t: std.Tape) {
+    let h = started(0)
+    let pings: u64 = 0
+    let pinged_at: u64 = 0
+    let now: u64 = 0
+    for _ in 0..150 {
+        now = if t.pick(8) == 0 { now.saturating_sub(t.pick(200) * SECOND_NS) } else { now + t.pick(60) * SECOND_NS }
+        if t.pick(4) == 0 {
+            h.heard(now)
+            pings = 0
+        }
+        pinged_at = std.num.min(pinged_at, now)
+
+        let beat = h.beat(now)
+
+        if beat == .PingDue {
+            pings += 1
+            pinged_at = now
+        }
+        assert pings <= 1
+        assert (beat == .Gone) == (pings == 1 && now >= pinged_at + 90 * SECOND_NS)
+    }
+}
+
+priv const WAKE_LIMIT_NS: u64 = 5_000_000_000u64
+
+test "a wall clock that ran on while the other stood still is seen once as a sleep" {
+    let watch = WakeWatch.new(1_000_000_000u64, 50_000_000_000i64)
+
+    let woke = watch.slept(2_000_000_000u64, 3_651_000_000_000i64, WAKE_LIMIT_NS)
+    let later = watch.slept(3_000_000_000u64, 3_652_000_000_000i64, WAKE_LIMIT_NS)
+
+    assert woke && !later
+}
+
+test "both clocks running together, however far, is no sleep" {
+    let watch = WakeWatch.new(0u64, 0i64)
+
+    let slow_round = watch.slept(60_000_000_000u64, 65_000_000_000i64, WAKE_LIMIT_NS)
+
+    assert !slow_round
+}
+
+test "a wall clock that is set back is no sleep" {
+    let watch = WakeWatch.new(0u64, 3_600_000_000_000i64)
+
+    let woke = watch.slept(1_000_000_000u64, 0i64, WAKE_LIMIT_NS)
+
+    assert !woke
+}

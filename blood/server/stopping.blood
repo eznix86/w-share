@@ -1,0 +1,33 @@
+namespace server
+
+priv const STOP_GRACE_NS: u64 = 5_000_000_000u64
+
+priv fn begin_stopping(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    server.stage = .Stopping { until_ns: now + STOP_GRACE_NS }
+    let listener = std.mem.replace<Option<std.os.Fd>>(mut server.listener, .None)
+    if move listener is .Some(open) {
+        if server.accept_resume_ns.is_none() {
+            try { std.sys.Poll.deregister_fd(mut server.poller, open.borrow())? } catch {
+                std.sys.IoError { kind, .. } => report(mut server.log, "cannot stop accepting", kind),
+            }
+        }
+        std.sys.Net.close_quiet(move open)
+    }
+    server.accept_resume_ns = .None
+    queue_outputs(mut server, Sessions.stopping(now))
+    apply_outputs(mut server)
+}
+
+priv fn has_stopped(server: Server, now: u64) -> bool {
+    let .Stopping { until_ns } = server.stage else { return false }
+    now >= until_ns || !has_waiting(server)
+}
+
+priv fn has_waiting(server: Server) -> bool {
+    for serial in server.table.serials() {
+        let .Some(slot) = server.table.slot_of(serial) else { continue }
+        if server.table.states[slot].phase != .Open || !server.table.states[slot].outbox.is_empty() { return true }
+    }
+    false
+}

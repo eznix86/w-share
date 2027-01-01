@@ -1,0 +1,68 @@
+namespace local_work
+
+priv fn call() -> Work {
+    let request = http1.client.ClientRequest {
+        method: "GET",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Ordinary { body: [] },
+    }
+    .Call { call: local_call.LocalCall.new(request, 0u64, local_call.Limits {}) }
+}
+
+priv fn outcome_of(mut work: Work) -> str {
+    let results = Results.new()
+    let progress = work.collect(mut results)
+    match move results.outcome {
+        .Some(outcome) => match outcome {
+            .Received { response } => "$progress ${response.status}"
+            .Failed { failure } => "$progress $failure"
+        }
+        .None => "$progress"
+    }
+}
+
+test "each failed connection gives the visitor the text of its kind" {
+    let cases: Vec<(line_failure.Failure, str)> = [
+        (.Refused, "Progress.EndedBadly Failure.CannotConnect"),
+        (.Unreachable { reason: "no route" }, "Progress.EndedBadly Failure.CannotConnect"),
+        (.TimedOut, "Progress.EndedBadly Failure.CannotConnect"),
+        (.Reset, "Progress.EndedBadly Failure.CannotConnect"),
+        (.Tls { reason: "bad" }, "Progress.EndedBadly Failure.CannotConnect"),
+        (.Version { reason: "1.2" }, "Progress.EndedBadly Failure.CannotConnect"),
+        (.Certificate { reason: "expired" }, "Progress.EndedBadly Failure.CertificateRefused"),
+    ]
+    for case in cases {
+        let (failure, expected) = case.clone()
+        let work = call()
+
+        work.connection_failed(failure)
+
+        assert outcome_of(mut work) == expected
+    }
+}
+
+test "a call with an answer ended well and one cut off did not" {
+    provide { masks.Masks.Counting } {
+        let answered = call()
+        let cut = call()
+
+        answered.received(b"HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n", 1u64)
+        cut.input_ended(.Cut)
+
+        assert outcome_of(mut answered) == "Progress.EndedWell 500"
+        assert outcome_of(mut cut) == "Progress.EndedBadly Failure.BrokenAnswer"
+    }
+}
+
+test "the next bytes are at most as many as asked and go on after what was sent" {
+    let work = call()
+    let whole = work.unsent_len()
+
+    let first = work.next_bytes(3u64)
+    work.sent(3u64)
+    let second = work.next_bytes(1_000u64)
+
+    assert first.view_of().eq(b"GET")
+    assert second.len() == whole - 3u64 && second.view_of()[0u64..2u64].eq(b" /")
+}

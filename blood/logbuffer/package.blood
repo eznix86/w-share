@@ -1,0 +1,9 @@
+Package {
+    name: "logbuffer"
+    caps: []
+    deps: [
+        Dep { name: "outbox", caps: [] }
+        Dep { name: "activity", caps: [] }
+        Dep { name: "logline", caps: [] }
+    ]
+}

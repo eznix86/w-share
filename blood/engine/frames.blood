@@ -1,0 +1,65 @@
+namespace engine
+
+priv fn step_of(engine: Engine, serial: u64, move event: websocket.Event) -> Option<link.Step> {
+    let .Some(state) = engine.connections.get_view(serial) else { return .None }
+    match state {
+        .Tunnel { socket, .. } | .Browser { socket, .. } | .Closing { socket, .. } => .Some(socket.take(move event))
+        .Http { .. } => .None
+    }
+}
+
+priv fn on_frame(mut engine: Engine, mut turn: Turn, serial: u64, move event: websocket.Event) {
+    let .Some(step) = step_of(engine, serial, move event) else { return }
+    match move step {
+        .Text { data } => on_message(mut engine, mut turn, serial, .Text, move data)
+        .Binary { data } => on_message(mut engine, mut turn, serial, .Binary, move data)
+        .Reply { bytes } => send(mut turn, serial, move bytes)
+        .Answered { bytes } => {
+            send(mut turn, serial, move bytes)
+            finish(mut engine, mut turn, serial)
+        }
+        .Failed { status } => {
+            stop_counting(mut engine, serial)
+            begin_close(mut engine, mut turn, serial, status)
+        }
+        .Over => finish(mut engine, mut turn, serial)
+        .Idle => {}
+    }
+}
+
+priv fn on_message(mut engine: Engine, mut turn: Turn, serial: u64, kind: protocol.PayloadKind, move payload: Vec<u8>) {
+    if is_tunnel(engine, serial) {
+        on_tunnel_message(mut engine, mut turn, serial, payload.view_of())
+    } else if sends_into_congestion(engine, serial) {
+        begin_close(mut engine, mut turn, serial, status_of(CLOSE_TRY_AGAIN))
+    } else {
+        apply(mut engine, mut turn, .BrowserSocketData { browser: lifecycle.BrowserId { serial }, kind, data: move payload })
+    }
+}
+
+priv fn is_tunnel(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    state is .Tunnel { .. }
+}
+
+priv fn sends_into_congestion(engine: Engine, serial: u64) -> bool {
+    let .Some(tunnel) = engine.lifecycle.tunnel_of(lifecycle.BrowserId { serial }) else { return false }
+    is_congested(engine, tunnel.serial)
+}
+
+priv fn stop_counting(mut engine: Engine, serial: u64) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let stopped: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            meter.stop()
+            .Tunnel { socket, meter, tunnel }
+        }
+        .Browser { socket, meter } => {
+            meter.stop()
+            .Browser { socket, meter }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move stopped)
+    engine.unfinished.release(serial)
+}

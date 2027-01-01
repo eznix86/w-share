@@ -1,0 +1,65 @@
+namespace websocket
+
+test "the accept key matches the RFC 6455 example" {
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+
+    let accept = accept_key(key)?
+
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "space and tab around the client key are ignored" {
+    let key = " \tdGhlIHNhbXBsZSBub25jZQ== \t"
+
+    let accept = accept_key(key)?
+
+    assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "a client key of the wrong length is refused" {
+    let keys: [str; 4] = ["", "   ", "dGhlIHNhbXBsZSBub25jZQ=", "dGhlIHNhbXBsZSBub25jZQ==="]
+    let refused: u64 = 0
+
+    for key in keys {
+        if (try accept_key(key)) is .Err(_) { refused += 1 }
+    }
+
+    assert refused == 4
+}
+
+test "a client key that is not the base64 of 16 bytes is refused" {
+    let keys: [str; 5] = [
+        "dGhlIHNhbXBsZSBub25jZQ!=",
+        "AAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAA=",
+        "dGhlIHNhbXBsZSBub25jZR==",
+        "éééééééééééé",
+    ]
+    let refused: u64 = 0
+
+    for key in keys {
+        if (try accept_key(key)) is .Err(_) { refused += 1 }
+    }
+
+    assert refused == 5
+}
+
+test "the client key of the RFC 6455 nonce is the RFC 6455 key" {
+    let nonce: [u8; 16] = [
+        0x74, 0x68, 0x65, 0x20, 0x73, 0x61, 0x6d, 0x70,
+        0x6c, 0x65, 0x20, 0x6e, 0x6f, 0x6e, 0x63, 0x65,
+    ]
+
+    let key = client_key(nonce)
+
+    assert key == "dGhlIHNhbXBsZSBub25jZQ=="
+}
+
+test "any client key is accepted by the server side" (seed: u64, mut t: std.Tape) {
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0..16 { nonce[i] = t.pick(256).to_u8() }
+
+    let answer = try accept_key(client_key(nonce))
+
+    assert answer is .Ok(_)
+}

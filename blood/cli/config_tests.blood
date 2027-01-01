@@ -1,0 +1,20 @@
+namespace w
+
+test "config greets, asks for the server and ends with exit code 1 when cancelled" {
+    let words: Vec<str> = ["config"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 1u8
+    assert result.out.contains("v$VERSION\n")
+    assert result.err == "Cancelled\n"
+}
+
+test "a wrong word of http is refused before the intro" {
+    let words: Vec<str> = ["http", "--name", "a b", ":8000"]
+
+    let result = ran(words, .None)?
+
+    assert result.out == ""
+    assert result.err == "--name must contain only lowercase letters, numbers, and hyphens\n"
+}

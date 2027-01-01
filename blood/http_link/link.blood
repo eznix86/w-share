@@ -1,0 +1,101 @@
+namespace http_link
+
+priv const MAX_HEAD_BYTES: u64 = 16_384u64
+priv const MAX_BYTES_BEHIND_A_REQUEST: u64 = 65_536u64
+priv const HEAD_TIMEOUT_NS: u64 = 60_000_000_000u64
+priv const IDLE_TIMEOUT_NS: u64 = 60_000_000_000u64
+priv const BODY_TIMEOUT_NS: u64 = 600_000_000_000u64
+
+pub struct Link {
+    priv reader: http1.server.Conn,
+    priv progress_ns: u64,
+    priv head_since: Option<u64>,
+    priv body_since: Option<u64>,
+    priv unfinished: u64,
+    priv input_ended: bool,
+}
+
+pub fn Link.open(max_body_bytes: u64, now_ns: u64) -> Link {
+    let limits = http1.Limits { max_head: MAX_HEAD_BYTES, max_body: max_body_bytes }
+    Link { reader: http1.server.Conn.new(limits), progress_ns: now_ns, head_since: .None, body_since: .None, unfinished: 0u64, input_ended: false }
+}
+
+pub fn Link.push(mut link: Link, bytes: [u8], now_ns: u64) {
+    link.progress_ns = now_ns
+    link.unfinished = link.unfinished.saturating_add(bytes.len())
+    link.reader.push(bytes)
+}
+
+pub fn Link.next(mut link: Link, now_ns: u64) -> Option<http1.server.Event> {
+    let event = link.reader.next()
+    let over = false
+    if event is .Some(found) {
+        over = !(found is .Continue)
+    }
+    if over { link.unfinished = link.reader.buffered() }
+    link.time_head(event.is_some(), now_ns)
+    link.time_body(over, now_ns)
+    event
+}
+
+pub fn Link.pending_head(link: Link) -> Option<http1.server.Request> {
+    link.reader.pending_head()
+}
+
+pub fn Link.restart(mut link: Link, now_ns: u64) {
+    link.progress_ns = now_ns
+    link.head_since = .None
+    link.body_since = .None
+}
+
+pub fn Link.output_progressed(mut link: Link, now_ns: u64) {
+    link.progress_ns = now_ns
+    if link.head_since is .Some(_) { link.head_since = .Some(now_ns) }
+}
+
+pub fn Link.due_ns(link: Link) -> u64 {
+    let due = link.progress_ns.saturating_add(IDLE_TIMEOUT_NS)
+    if link.head_since is .Some(since) { due = std.num.min<u64>(due, since.saturating_add(HEAD_TIMEOUT_NS)) }
+    if link.body_since is .Some(since) { due = std.num.min<u64>(due, since.saturating_add(BODY_TIMEOUT_NS)) }
+    due
+}
+
+pub fn Link.is_reading_body(link: Link) -> bool {
+    link.body_since.is_some()
+}
+
+pub fn Link.body_bytes(link: Link) -> u64 {
+    if link.is_reading_body() { link.unfinished } else { 0u64 }
+}
+
+pub fn Link.has_unread(link: Link) -> bool {
+    link.reader.buffered() > 0u64
+}
+
+pub fn Link.is_flooded(link: Link) -> bool {
+    link.reader.buffered() > MAX_BYTES_BEHIND_A_REQUEST
+}
+
+pub fn Link.end_input(mut link: Link) {
+    link.input_ended = true
+}
+
+pub fn Link.input_has_ended(link: Link) -> bool {
+    link.input_ended
+}
+
+priv fn Link.time_head(mut link: Link, progressed: bool, now_ns: u64) {
+    if !link.reader.is_reading_head() {
+        link.head_since = .None
+    } else if progressed || link.head_since is .None {
+        link.head_since = .Some(now_ns)
+    }
+}
+
+priv fn Link.time_body(mut link: Link, over: bool, now_ns: u64) {
+    if over || link.reader.is_reading_head() || link.unfinished == 0u64 {
+        link.body_since = .None
+    } else if link.body_since is .None {
+        link.body_since = .Some(now_ns)
+    }
+}

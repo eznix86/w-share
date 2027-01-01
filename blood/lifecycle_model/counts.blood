@@ -1,0 +1,54 @@
+namespace lifecycle_model
+
+pub fn name_text(name: Name) -> str {
+    match name {
+        .Alpha => "alpha"
+        .Betas => "betas"
+    }
+}
+
+pub fn peer_of(world: World, slot: u64) -> Peer {
+    Peer { slot, life: world.tunnels[slot].life }
+}
+
+pub fn is_live(world: World, peer: Peer) -> bool {
+    world.tunnels[peer.slot].life == peer.life && world.tunnels[peer.slot].name.is_some()
+}
+
+pub fn holder_of(world: World, visitor: u64) -> Option<u64> {
+    for k in 0u64..world.minted {
+        if world.records[k].visitor == visitor && is_open(world.records[k].phase) { return .Some(k) }
+    }
+    .None
+}
+
+pub fn is_open(phase: Phase) -> bool {
+    match phase {
+        .Waiting { age: _ } | .Socket => true
+        .Unused | .Answered | .TimedOut | .Disconnected | .HungUp | .Closed | .Ended => false
+    }
+}
+
+pub fn waiting_of(world: World, peer: Peer) -> u64 {
+    let count: u64 = 0u64
+    for k in 0u64..world.minted {
+        if world.records[k].owner == peer && world.records[k].phase is .Waiting { age: _ } { count += 1u64 }
+    }
+    count
+}
+
+pub fn waiting_total(world: World) -> u64 {
+    let count: u64 = 0u64
+    for k in 0u64..world.minted {
+        if world.records[k].phase is .Waiting { age: _ } { count += 1u64 }
+    }
+    count
+}
+
+pub fn sockets_of(world: World, peer: Peer) -> u64 {
+    let count: u64 = 0u64
+    for k in 0u64..world.minted {
+        if world.records[k].owner == peer && world.records[k].phase is .Socket { count += 1u64 }
+    }
+    count
+}

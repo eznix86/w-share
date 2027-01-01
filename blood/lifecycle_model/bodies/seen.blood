@@ -1,0 +1,33 @@
+namespace lifecycle_model.bodies
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Reply {
+    pub status: u64,
+    pub echo: u64,
+    pub closed: bool,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Heard {
+    Nothing,
+    Registered,
+    Request { request: u64 },
+    Closed,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct Seen {
+    pub visitors: [Reply; 2],
+    pub tunnels: [Heard; 2],
+}
+
+pub const NO_ECHO: u64 = 9u64
+
+pub fn silence() -> Seen {
+    let nothing = Reply { status: 0u64, echo: NO_ECHO, closed: false }
+    Seen { visitors: [nothing, nothing], tunnels: [.Nothing, .Nothing] }
+}
+
+pub fn refusal(status: u64) -> Reply {
+    Reply { status, echo: NO_ECHO, closed: true }
+}

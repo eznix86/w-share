@@ -1,0 +1,5 @@
+Package {
+    name: "local_close"
+    caps: []
+    deps: [Dep { name: "protocol", caps: [] }]
+}

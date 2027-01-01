@@ -1,0 +1,6 @@
+Package {
+    name: "brand"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "style", caps: [] }]
+}

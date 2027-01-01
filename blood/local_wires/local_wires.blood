@@ -1,0 +1,149 @@
+namespace local_wires
+
+pub const RETIRE_NS: u64 = 5_000_000_000u64
+pub const WAITING_BYTES: u64 = 134_217_728u64
+pub const RECEIVED_BYTES: u64 = 536_870_912u64
+pub const ROUND_BYTES: u64 = 8_388_608u64
+pub const PLACES: u64 = 4_096u64
+pub const CALL_PLACES: u64 = 64u64
+pub const FINISHING: u64 = 256u64
+pub const SPARE_FILES: u64 = 32u64
+
+pub struct Limits {
+    pub wire: local_wire.Limits = local_wire.Limits {},
+    pub call: local_call.Limits = local_call.Limits {},
+    pub stream: local_stream.Limits = local_stream.Limits {},
+    pub waiting_bytes: u64 = WAITING_BYTES,
+    pub received_bytes: u64 = RECEIVED_BYTES,
+    pub round_bytes: u64 = ROUND_BYTES,
+    pub wires: u64 = PLACES,
+    pub call_places: u64 = CALL_PLACES,
+    pub finishing: u64 = FINISHING,
+}
+
+pub fn Limits.wanted_open_files() -> u64 {
+    PLACES + SPARE_FILES
+}
+
+pub fn Limits.fitting(open_files: u64) -> Limits {
+    Limits { wires: std.num.min(PLACES, std.num.max(open_files, SPARE_FILES) - SPARE_FILES) }
+}
+
+@derive(std.Eq)
+pub enum Said {
+    CallEnded { session: u64, id: protocol.RequestId, outcome: local_call.Outcome }
+    StreamSaid { session: u64, id: protocol.RequestId, messages: Vec<protocol.ClientMessage> }
+    StreamEnded { session: u64, id: protocol.RequestId, last_messages: Vec<protocol.ClientMessage> }
+    NeedAddresses { session: u64, host: str }
+    IdInUse { session: u64, id: protocol.RequestId }
+}
+
+pub fn Said.session(said: Said) -> u64 {
+    match said {
+        .CallEnded { session, .. }
+        | .StreamSaid { session, .. }
+        | .StreamEnded { session, .. }
+        | .NeedAddresses { session, .. }
+        | .IdInUse { session, .. } => session
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum Kind {
+    Call
+    Stream
+}
+
+priv enum Owner {
+    Live { id: str }
+    Retired { until_ns: u64 }
+}
+
+priv enum Body {
+    Waiting { work: local_work.Work }
+    Wire { wire: local_wire.LocalWire }
+}
+
+priv struct Entry {
+    kind: Kind,
+    owner: Owner,
+    body: Body,
+}
+
+pub linear struct LocalWires {
+    priv site: local_site.LocalSite,
+    priv security: local_dial.Security,
+    priv limits: Limits,
+    priv book: site_addresses.Book,
+    priv slots: wire_slots.Slots,
+    priv entries: Vec<Option<Entry>>,
+    priv ids: Map<str, u64>,
+    priv streams: Set<u64>,
+    priv finishing: std.BTreeSet<(u64, u64)>,
+    priv alarms: alarms.Alarms,
+    priv waiting: wire_bytes.Totals,
+    priv received: wire_bytes.Totals,
+    priv turns: wire_turns.Turns,
+    priv reading: local_wire.Reading,
+    priv session: u64,
+    priv said: Vec<Said>,
+}
+
+pub fn LocalWires.new(move site: local_site.LocalSite, move security: local_dial.Security, move limits: Limits) -> LocalWires {
+    assert limits.received_bytes >= limits.call.max_head.saturating_add(limits.call.max_body)
+    let book = site_addresses.Book.new(site.target.host)
+    let slots = wire_slots.Slots.new(limits.wires)
+    LocalWires {
+        site: move site,
+        security: move security,
+        limits: move limits,
+        book: move book,
+        slots: move slots,
+        entries: Vec.new_linear<Option<Entry>>(),
+        ids: Map.new(),
+        streams: Set.new(),
+        finishing: std.BTreeSet.new(),
+        alarms: alarms.Alarms.new(),
+        waiting: wire_bytes.Totals.new(),
+        received: wire_bytes.Totals.new(),
+        turns: wire_turns.Turns.new(),
+        reading: .Flowing,
+        session: 0u64,
+        said: [],
+    }
+}
+
+pub fn LocalWires.session(wires: LocalWires) -> u64 {
+    wires.session
+}
+
+pub fn LocalWires.open_count(wires: LocalWires) -> u64 {
+    wires.slots.len()
+}
+
+pub fn LocalWires.waiting_bytes(wires: LocalWires) -> u64 {
+    wires.waiting.total()
+}
+
+pub fn LocalWires.received_bytes(wires: LocalWires) -> u64 {
+    wires.received.total()
+}
+
+pub fn LocalWires.due_ns(wires: LocalWires) -> Option<u64> {
+    if !wires.turns.is_empty() { return .Some(0u64) }
+    match wires.book.due_ns() {
+        .Some(at_ns) => .Some(std.num.min(at_ns, wires.alarms.next_due() ?? at_ns))
+        .None => wires.alarms.next_due()
+    }
+}
+
+pub fn LocalWires.close(move wires: LocalWires) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    for key in wires.slots.keys() {
+        wires.remove(key)
+    }
+    let LocalWires { security, entries, .. } = move wires
+    std.Vec.drain_with(move entries) { move entry => discard_all(move entry) }
+    if move security is .Tls { roots, .. } {
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+    }
+}

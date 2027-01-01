@@ -1,0 +1,23 @@
+namespace lookup.system
+
+test "a task layer with its own threads passes the check" {
+    provide { std.tasks.PoolTasks, std.sys.Poll.Live } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+
+        let apart = runs_forks_apart()
+
+        assert apart
+    }
+}
+
+test "a task layer that runs a fork on the caller fails the check" {
+    provide { std.tasks.Tasks.Deterministic, std.sys.Poll.Live } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+
+        let apart = runs_forks_apart()
+
+        assert !apart
+    }
+}

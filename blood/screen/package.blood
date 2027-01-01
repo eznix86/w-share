@@ -1,0 +1,6 @@
+Package {
+    name: "screen"
+    caps: []
+    deps: [Dep { name: "outbox", caps: [] }]
+    test_caps: [.Fs]
+}

@@ -1,0 +1,92 @@
+namespace zsh_setup
+
+priv const BLOCK: str = "# w-share completions\nfpath=($$HOME/.zsh/completions $$fpath)\nautoload -Uz compinit\ncompinit\n# end w-share completions"
+
+priv fn outcome(text: str) -> str {
+    match without_block(text) {
+        .Unchanged => "unchanged",
+        .Changed { text: after } => "changed:$after",
+        .Unterminated => "unterminated",
+        .Altered => "altered",
+    }
+}
+
+test "the block that install.sh appends is cut and the lines around it stay" {
+    let text: str = "export A=1\n\n$BLOCK\nalias g=git\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:export A=1\n\nalias g=git\n"
+}
+
+test "a block at the very end with no last line break leaves the line before it whole" {
+    let text: str = "a\n$BLOCK"
+
+    let found = outcome(text)
+
+    assert found == "changed:a\n"
+}
+
+test "a file that is only the block becomes empty" {
+    let text: str = "$BLOCK"
+
+    let found = outcome(text)
+
+    assert found == "changed:"
+}
+
+test "two complete blocks are cut and the lines between them stay" {
+    let text: str = "$BLOCK\nmine\n$BLOCK\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:mine\n"
+}
+
+test "a block that holds a line the user added leaves the file as it is" {
+    let text = "a\n# w-share completions\nfpath=($$HOME/.zsh/completions $$fpath)\nautoload -Uz compinit\ncompinit\nalias g=git\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "altered"
+}
+
+test "a block with a line taken out leaves the file as it is" {
+    let text = "# w-share completions\ncompinit\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "altered"
+}
+
+test "a block with no end marker leaves the file as it is" {
+    let text = "a\n# w-share completions\ncompinit\nalias g=git\n"
+
+    let found = outcome(text)
+
+    assert found == "unterminated"
+}
+
+test "a broken block before a complete one does not take the lines between them" {
+    let text: str = "# w-share completions\nmine\n$BLOCK\n"
+
+    let found = outcome(text)
+
+    assert found == "unterminated"
+}
+
+test "a marker inside a longer line is not a marker" {
+    let text = "echo '# w-share completions'\n# end w-share completions\n"
+
+    let found = outcome(text)
+
+    assert found == "unchanged"
+}
+
+test "a block with Windows line ends is still found" {
+    let text = "a\r\n# w-share completions\r\nfpath=($$HOME/.zsh/completions $$fpath)\r\nautoload -Uz compinit\r\ncompinit\r\n# end w-share completions\r\nb\r\n"
+
+    let found = outcome(text)
+
+    assert found == "changed:a\r\nb\r\n"
+}

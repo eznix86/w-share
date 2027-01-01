@@ -1,0 +1,94 @@
+namespace websocket
+
+test "a close frame reports its code and reason" {
+    let c = connection()
+    let frame = client_frame(0x88, close_payload(1000, b"bye"))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Close(.Status { code: 1000, reason: "bye" })]
+}
+
+test "an empty close frame reports no status" {
+    let c = connection()
+    let frame = client_frame(0x88, b"")
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Close(.NoStatus)]
+}
+
+test "a close frame of one byte is a protocol error" {
+    let c = connection()
+    let frame = client_frame(0x88, b"\x03")
+
+    let events = c.receive(frame)
+
+    assert events == failure(1002)
+}
+
+test "codes at the edges of the valid ranges are reported" {
+    let codes: [u16; 6] = [1000, 1003, 1007, 1014, 3000, 4999]
+    let seen: Vec<Event> = []
+
+    for code in codes {
+        let c = connection()
+        let frame = client_frame(0x88, close_payload(code, b""))
+        for event in move c.receive(frame) { seen.push(move event) }
+    }
+
+    assert seen == [Event.Close(.Status { code, reason: "" }) for code in codes]
+}
+
+test "codes just outside the valid ranges are protocol errors" {
+    let codes: [u16; 10] = [0, 999, 1004, 1005, 1006, 1015, 2999, 5000, 32768, 65535]
+    let seen: Vec<Event> = []
+
+    for code in codes {
+        let c = connection()
+        let frame = client_frame(0x88, close_payload(code, b""))
+        for event in move c.receive(frame) { seen.push(move event) }
+    }
+
+    assert seen == [Event.Failure { code: 1002 } for _ in codes]
+}
+
+test "invalid UTF-8 in a close reason is refused with 1007" {
+    let c = connection()
+    let frame = client_frame(0x88, close_payload(1000, b"\xff"))
+
+    let events = c.receive(frame)
+
+    assert events == failure(1007)
+}
+
+test "input after a close produces no events" {
+    let c = connection()
+    let _ = c.receive(client_frame(0x88, b""))
+
+    let events = c.receive(client_frame(0x81, b"late"))
+
+    assert events.len() == 0
+}
+
+test "a close between fragments ends the connection" {
+    let c = connection()
+    let input = stream([
+        client_frame(0x01, b"a"),
+        client_frame(0x88, b""),
+        client_frame(0x80, b"b"),
+    ])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Close(.NoStatus)]
+}
+
+test "a close with code 1010 from the client is reported" {
+    let c = connection()
+    let frame = client_frame(0x88, close_payload(1010, b""))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Close(.Status { code: 1010, reason: "" })]
+}

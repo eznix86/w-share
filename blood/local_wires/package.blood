@@ -1,0 +1,34 @@
+Package {
+    name: "local_wires"
+    caps: [.Fs, .Net, .Random, .Clock]
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "alarms", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_answer", caps: [] }
+        Dep { name: "local_call", caps: [] }
+        Dep { name: "local_close", caps: [] }
+        Dep { name: "local_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "local_frames", caps: [] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "local_stream", caps: [] }
+        Dep { name: "local_upgrade", caps: [] }
+        Dep { name: "local_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "local_work", caps: [] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "site_addresses", caps: [] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "wire_bytes", caps: [] }
+        Dep { name: "wire_slots", caps: [] }
+        Dep { name: "wire_turns", caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}

@@ -1,0 +1,64 @@
+namespace prompts
+
+priv const INPUT: i32 = 0
+priv const LONGEST_ANSWER: u64 = 32_768
+
+pub layer Prompts.Terminal: Prompts needs { std.sys.Stdio, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.sys.Process, std.os.Libc } {
+    let held: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn text(question: str, placeholder: str, current: Option<str>) -> Answer {
+        ask_text(question, placeholder, current)
+    }
+    fn secret(question: str) -> SecretAnswer {
+        ask_hidden_secret(held, question)
+    }
+    fn tell(line: str) {
+        std.sys.Stdio.eprintln(line)
+    }
+    fn hide_typing() -> bool {
+        hide(held)
+    }
+    fn show_typing() {
+        show(held)
+    }
+}
+
+priv fn shown_question(question: str, placeholder: str, current: Option<str>) -> str {
+    match current {
+        .Some(value) => "$question [${visible.text(value)}]: "
+        .None => "$question ($placeholder): "
+    }
+}
+
+priv fn ask_text(question: str, placeholder: str, current: Option<str>) -> Answer needs { std.sys.Stdio, std.sys.Signals, std.sys.Poll } {
+    if !std.sys.Stdio.is_tty(INPUT) { return .NoTerminal }
+    try {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(shown_question(question, placeholder, current)).view_of())?
+        let .Some(typed) = line_input.read_line(LONGEST_ANSWER)? else {
+            std.sys.Stdio.eprintln("")
+            return .Cancelled
+        }
+        .Given { text: or_current(typed, current) }
+    } catch {
+        std.sys.IoError { .. } => .Unreadable,
+    }
+}
+
+priv fn ask_secret(question: str) -> SecretAnswer needs { std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(INPUT) { return .NoTerminal }
+    try {
+        let typed = std.sys.Tty.prompt_no_echo("$question: ", LONGEST_ANSWER)?
+        defer typed.zeroize()
+        .Given { secret: std.Redacted.new(typed.to_str()?) }
+    } catch {
+        std.sys.IoError { kind, .. } => secret_failure(kind),
+        std.Malformed { .. } => .Unreadable,
+    }
+}
+
+priv fn secret_failure(kind: std.sys.IoKind) -> SecretAnswer {
+    match kind {
+        .UnexpectedEof => .Cancelled
+        .Other { code } => if code == std.os.EINTR { .Cancelled } else { .Unreadable }
+        _ => .Unreadable
+    }
+}

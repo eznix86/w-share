@@ -1,0 +1,107 @@
+namespace listening
+
+priv layer SwitchedOff(code: i32): std.sys.Net needs { std.sys.Net } {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if addr.is_v6() { fail std.sys.io_of(code, "") }
+        std.sys.Net.listen(addr, options)?
+    }
+    ..
+}
+
+priv fn reaches(listener: std.os.Fd, address: std.sys.SocketAddr) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.close_quiet(std.sys.Net.connect(address, .None)?)
+        std.sys.Net.close_quiet(std.sys.Net.accept(listener)?)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn refusal_of(port: u16) -> Option<str> needs { std.sys.Net } {
+    try {
+        let (socket, _) = open(port)?.into_parts()
+        std.sys.Net.close_quiet(move socket)
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind.message()),
+    }
+}
+
+priv fn in_use() -> str {
+    std.sys.io_of(std.os.EADDRINUSE, "").kind.message()
+}
+
+test "one socket takes connections over IPv4 and over IPv6" {
+    provide { std.sys.Net.Live } {
+        let (socket, reach) = open(0u16)?.into_parts()
+        defer std.sys.Net.close_quiet(move socket)
+        let port = std.sys.Net.local_port(socket)?
+
+        let over_ipv4 = reaches(socket, std.sys.SocketAddr.localhost(port))
+        let over_ipv6 = reaches(socket, std.sys.SocketAddr.localhost_v6(port))
+
+        assert reach == .BothFamilies
+        assert over_ipv4
+        assert over_ipv6
+    }
+}
+
+test "a port held for IPv4 only by another program is refused" {
+    provide { std.sys.Net.Live } {
+        let held = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), 0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move held)
+        let port = std.sys.Net.local_port(held)?
+
+        let refusal = refusal_of(port)
+
+        assert refusal == .Some(in_use())
+    }
+}
+
+test "a port held for IPv6 only by another program is refused" {
+    provide { std.sys.Net.Live } {
+        let held = std.sys.Net.listen(std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, 0u16), std.sys.ListenOptions { v6_only: .Some(true) })?
+        defer std.sys.Net.close_quiet(move held)
+        let port = std.sys.Net.local_port(held)?
+
+        let refusal = refusal_of(port)
+
+        assert refusal == .Some(in_use())
+    }
+}
+
+test "a machine without the IPv6 family listens on IPv4" {
+    provide { std.sys.Net.Live } {
+        provide { SwitchedOff(std.os.EAFNOSUPPORT) } {
+            let (socket, reach) = open(0u16)?.into_parts()
+            defer std.sys.Net.close_quiet(move socket)
+
+            let over_ipv4 = reaches(socket, std.sys.SocketAddr.localhost(std.sys.Net.local_port(socket)?))
+
+            assert reach == .Ipv4Only
+            assert over_ipv4
+        }
+    }
+}
+
+test "a machine without an IPv6 address listens on IPv4" {
+    provide { std.sys.Net.Live } {
+        provide { SwitchedOff(std.os.EADDRNOTAVAIL) } {
+            let (socket, reach) = open(0u16)?.into_parts()
+            defer std.sys.Net.close_quiet(move socket)
+
+            assert reach == .Ipv4Only
+        }
+    }
+}
+
+test "any other failure of the IPv6 socket is an error and not a fallback" {
+    provide { std.sys.Net.Live } {
+        provide { SwitchedOff(std.os.EACCES) } {
+            let refusal = refusal_of(0u16)
+
+            assert refusal == .Some(std.sys.io_of(std.os.EACCES, "").kind.message())
+        }
+    }
+}

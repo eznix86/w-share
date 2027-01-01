@@ -1,0 +1,1 @@
+--name must contain only lowercase letters, numbers, and hyphens.

@@ -1,0 +1,70 @@
+namespace client_live
+
+priv struct CannotStart {
+    message: str,
+}
+
+priv fn roots_for(settings: client.Settings, roots: trust_roots.Roots) -> tls.TrustStore needs { std.sys.TlsRoots } fails { CannotStart } {
+    if !uses_tls(settings) { return tls.TrustStore.new() }
+    let .Some(store) = trust_roots.load(roots) else { fail CannotStart { message: "error: ${trust_roots.NOT_LOADED}" } }
+    move store
+}
+
+priv fn uses_tls(settings: client.Settings) -> bool {
+    settings.server.secure() || settings.target.scheme is .Https
+}
+
+priv fn certificate_name(target: addresses.Target) -> Option<tls.ServerName> fails { CannotStart } {
+    if !(target.scheme is .Https) { return .None }
+    try { .Some(tls.ServerName.parse(target.host)?) } catch {
+        tls.BadServerName {} => fail CannotStart { message: "error: cannot check a certificate for ${target.host}" }
+    }
+}
+
+priv fn credentials(login: Option<client.Login>) -> Option<protocol.Credentials> {
+    match login {
+        .Some(found) => .Some(protocol.Credentials { username: found.username.clone(), password: found.password.expose().to_owned() })
+        .None => .None
+    }
+}
+
+priv fn name_source(name: Option<protocol.RequestedName>) -> reconnect.NameSource {
+    match name {
+        .Some(_) => .Chosen
+        .None => .Given
+    }
+}
+
+priv fn asked_name(name: Option<protocol.RequestedName>) -> Option<str> {
+    match name {
+        .Some(chosen) => .Some(chosen.clone())
+        .None => .None
+    }
+}
+
+priv fn local_site_of(settings: client.Settings) -> local_site.LocalSite {
+    let tunnel_auth: local_site.TunnelAuth = if settings.login is .Some(_) { .Protected } else { .Open }
+    local_site.LocalSite { target: settings.target.clone(), host_mode: settings.host_mode.clone(), tunnel_auth }
+}
+
+priv fn session_for(settings: client.Settings) -> session.Session {
+    session.Session.new(session.Settings {
+        site: local_site_of(settings),
+        qr: settings.qr,
+        palette: settings.palette,
+        name: asked_name(settings.name),
+        limits: session.Limits {},
+    })
+}
+
+priv fn config_for(settings: client.Settings, move roots: tls.TrustStore, open_files: u64) -> one_session.Config fails { CannotStart } {
+    one_session.Config {
+        server: settings.server.clone(),
+        token: std.Redacted.new(settings.token.expose().to_owned()),
+        auth: credentials(settings.login),
+        site: local_site_of(settings),
+        site_certificate: certificate_name(settings.target)?,
+        roots: std.sync.Shared.new<tls.TrustStore>(move roots),
+        open_files,
+    }
+}

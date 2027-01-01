@@ -1,0 +1,35 @@
+namespace wire_slots
+
+@derive(Copy)
+pub struct Ready {
+    pub key: u64,
+    pub attempt: u64,
+    pub event: std.sys.PollEvent,
+}
+
+pub fn Slots.batch(slots: Slots, events: [std.sys.PollEvent]) -> Vec<Ready> {
+    let ready: Vec<Ready> = []
+    let at: Map<u64, u64> = Map.new()
+    for event in events {
+        let token = event.token.raw
+        let key = token - (token & FIELD)
+        if token < FIRST_TOKEN || !slots.holds(key) { continue }
+        if at.lookup(token) is .Some(index) {
+            ready[index].event = merged(ready[index].event, event)
+        } else {
+            at.insert(token, ready.len())
+            ready.push(Ready { key, attempt: token & FIELD, event })
+        }
+    }
+    ready
+}
+
+pub fn merged(a: std.sys.PollEvent, b: std.sys.PollEvent) -> std.sys.PollEvent {
+    std.sys.PollEvent {
+        token: a.token,
+        readable: a.readable || b.readable,
+        writable: a.writable || b.writable,
+        hangup: a.hangup || b.hangup,
+        error: a.error || b.error,
+    }
+}

@@ -1,0 +1,132 @@
+namespace server_reach
+
+priv const PIECE_BYTES: u64 = 16_384u64
+
+priv enum State {
+    Naming
+    Opening { line: checked_line.CheckedLine, dial: server_dial.Dial, until_ns: u64, shaking_since_ns: Option<u64> }
+    Asking { line: checked_line.CheckedLine, unsent: Vec<u8>, page: root_page.RootPage }
+    Done
+}
+
+pub struct ServerReach {
+    priv server: addresses.Server,
+    priv roots: std.sync.Shared<tls.TrustStore>,
+    priv wall: std.time.Timestamp,
+    priv state: State,
+    priv socket: socket_watch.SocketWatch,
+    priv question: Option<str>,
+    priv found: Option<server_check.Reach>,
+}
+
+pub fn ServerReach.start(
+    move server: addresses.Server,
+    move roots: std.sync.Shared<tls.TrustStore>,
+    moment: server_dial.Moment,
+) -> ServerReach needs { std.sys.Net, tls.Tls } {
+    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(server.host())?) } catch { std.Malformed { .. } => .None }
+    let host = server.host()
+    let probe = ServerReach {
+        server: move server,
+        roots: move roots,
+        wall: moment.wall,
+        state: .Naming,
+        socket: socket_watch.SocketWatch.new(),
+        question: .None,
+        found: .None,
+    }
+    match typed {
+        .Some(address) => probe.connect([address], moment.now_ns)
+        .None => probe.question = .Some(host)
+    }
+    probe
+}
+
+pub fn ServerReach.take_question(mut probe: ServerReach) -> Option<str> {
+    std.mem.replace(mut probe.question, .None)
+}
+
+pub fn ServerReach.answered(mut probe: ServerReach, move outcome: lookup.Outcome, now_ns: u64) needs { std.sys.Net, tls.Tls } {
+    if !(probe.state is .Naming) { return }
+    match move outcome {
+        .Found { addresses } => probe.connect(move addresses, now_ns)
+        .NotFound => probe.conclude(.NameNotFound)
+        .NoAnswer => probe.conclude(.TimedOut)
+        .Other => probe.conclude(.Unreachable)
+    }
+}
+
+pub fn ServerReach.take_found(mut probe: ServerReach) -> Option<server_check.Reach> {
+    std.mem.replace(mut probe.found, .None)
+}
+
+pub fn ServerReach.watch(mut probe: ServerReach) -> socket_watch.Step {
+    let wanted: socket_watch.Wanted = match probe.wait() {
+        .Now => .AsBefore
+        .Ready { interest } => .Only { interest }
+        .Nothing => .Nothing
+    }
+    probe.socket.next(wanted)
+}
+
+pub fn ServerReach.due_ns(probe: ServerReach) -> Option<u64> {
+    if probe.wait() is .Now { return .Some(0u64) }
+    match probe.state {
+        .Opening { until_ns, shaking_since_ns: .None, .. } => .Some(until_ns)
+        .Opening | .Naming | .Asking | .Done => .None
+    }
+}
+
+pub fn ServerReach.ready(
+    mut probe: ServerReach,
+    attempt: u64,
+    event: std.sys.PollEvent,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    if probe.socket.is_current(attempt) { probe.turn(.Some(event), now_ns) }
+}
+
+pub fn ServerReach.time_passed(mut probe: ServerReach, now_ns: u64) needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    probe.turn(.None, now_ns)
+}
+
+pub fn ServerReach.close(move probe: ServerReach) needs { std.sys.Net, tls.Tls } {
+    let ServerReach { state, roots, .. } = move probe
+    release(move state)
+    std.sync.Shared.release<tls.TrustStore>(move roots)
+}
+
+fn ServerReach.wait(probe: ServerReach) -> checked_line.Wait {
+    match probe.state {
+        .Opening { line, .. } => wait_on(line, false, false)
+        .Asking { line, unsent, .. } => wait_on(line, true, unsent.len() > 0u64)
+        .Naming | .Done => .Nothing
+    }
+}
+
+priv fn wait_on(line: checked_line.CheckedLine, read: bool, write: bool) -> checked_line.Wait {
+    if line.phase() is .Failed { .. } { return .Now }
+    line.interest(checked_line.Want { read, write })
+}
+
+fn ServerReach.become(mut probe: ServerReach, move next: State) needs { std.sys.Net, tls.Tls } {
+    release(std.mem.replace(mut probe.state, move next))
+}
+
+priv fn release(move state: State) needs { std.sys.Net, tls.Tls } {
+    match move state {
+        .Opening { line, .. } => line.close()
+        .Asking { line, .. } => line.close()
+        .Naming | .Done => {}
+    }
+}
+
+fn ServerReach.conclude(mut probe: ServerReach, found: server_check.Reach) needs { std.sys.Net, tls.Tls } {
+    probe.become(.Done)
+    probe.found = .Some(found)
+}
+
+fn ServerReach.discard(mut probe: ServerReach, move line: checked_line.CheckedLine) needs { std.sys.Net, tls.Tls } {
+    line.close()
+    probe.socket.closed()
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "activity"
+    caps: []
+    deps: [
+        Dep { name: "loglevel", caps: [] }
+        Dep { name: "logline", caps: [] }
+    ]
+}

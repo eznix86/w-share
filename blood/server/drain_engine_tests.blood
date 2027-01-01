@@ -1,0 +1,82 @@
+namespace server
+
+priv const PIPELINED: u64 = 64u64
+
+priv struct Reading {
+    heard: std.bytes.Bytes,
+    most_queued: u64 = 0u64,
+    closed: bool = false,
+}
+
+priv fn missing_pages(count: u64) -> str {
+    let requests: str = ""
+    for index in 0u64..count {
+        requests.push("GET /$index HTTP/1.1\r\nHost: nobody.share.test\r\n\r\n")
+    }
+    requests
+}
+
+priv fn pages_in(reading: Reading) -> u64 {
+    std.text.split_views(std.text.from_utf8_lossy(reading.heard.view_of()), "HTTP/1.1 404 ").len() - 1u64
+}
+
+priv fn read_slowly(mut server: Server, visitor: std.os.Fd, turn_count: u64, mut reading: Reading) needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    Faults.limit_sends(100_000u64)
+    for _ in 0u64..turn_count {
+        turns(mut server, 1u64)?
+        if server.table.slot_of(1u64) is .Some(slot) {
+            reading.most_queued = std.num.max<u64>(reading.most_queued, server.table.states[slot].outbox.queued())
+        }
+        let heard = hear(visitor)
+        reading.heard.push_bytes(heard.bytes.view_of())
+        if heard.closed { reading.closed = true }
+    }
+}
+
+test "pipelined pages are all sent to a slow visitor that has sent its end, one page above the mark at most" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            let visitor = visitor_with(mut server, missing_pages(PIPELINED))?
+            defer std.sys.Net.close_quiet(move visitor)
+            std.sys.Net.shutdown_write(visitor)?
+            let reading = Reading { heard: std.bytes.Bytes.new() }
+
+            read_slowly(mut server, visitor, 400u64, mut reading)?
+
+            let page = reading.heard.len() / PIPELINED
+            assert pages_in(reading) == PIPELINED
+            assert reading.most_queued < READ_MARKS.above + page
+            assert reading.closed
+        }
+    }
+}
+
+test "a partial head behind large answers outlives the head time while the server does not read" {
+    provide { Real } {
+        provide { Sessions.Engine(settings()) } {
+            let server = started()?
+            defer close_server(move server)
+            Faults.stall_sends(true)
+            let visitor = visitor_with(mut server, "${missing_pages(7u64)}GET /last HT")?
+            defer std.sys.Net.close_quiet(move visitor)
+            turns(mut server, 10u64)?
+            drain_by(mut server, 300_000u64)?
+            turns(mut server, 3u64)?
+            for _ in 0u64..5u64 {
+                std.sim.ClockCtrl.advance(29u64 * SECOND)
+                drain_by(mut server, 1u64)?
+            }
+            let reading = Reading { heard: std.bytes.Bytes.new() }
+            Faults.stall_sends(false)
+            read_slowly(mut server, visitor, 40u64, mut reading)?
+
+            say(visitor, "TP/1.1\r\nHost: nobody.share.test\r\n\r\n")?
+            read_slowly(mut server, visitor, 40u64, mut reading)?
+
+            assert pages_in(reading) == 8u64
+            assert !reading.closed
+        }
+    }
+}

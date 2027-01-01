@@ -1,0 +1,25 @@
+namespace line_input
+
+priv enum Taken {
+    More,
+    Line { text: str },
+    TooLong,
+    NotText,
+}
+
+priv fn take_piece(mut kept: std.bytes.Bytes, piece: [u8], max_bytes: u64) -> Taken {
+    for byte in piece {
+        if byte == 10 { return finished(kept) }
+        if kept.len() == max_bytes { return .TooLong }
+        kept.push_byte(byte)
+    }
+    .More
+}
+
+priv fn finished(kept: std.bytes.Bytes) -> Taken {
+    try {
+        .Line { text: kept.to_str()? }
+    } catch {
+        std.Malformed { .. } => .NotText,
+    }
+}

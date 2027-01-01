@@ -1,0 +1,13 @@
+Package {
+    name: "local_answer"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "header_join", caps: [] }
+        Dep { name: "headers", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "protocol", caps: [] }
+    ]
+}

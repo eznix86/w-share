@@ -1,0 +1,64 @@
+namespace tls_choice
+
+priv fn every_failure() -> Vec<line_failure.Failure> {
+    [
+        .Refused,
+        .Unreachable { reason: "no route" },
+        .TimedOut,
+        .Certificate { reason: "expired" },
+        .Version { reason: "protocol version" },
+        .Tls { reason: "handshake failure" },
+        .Reset,
+    ]
+}
+
+priv fn next_of(move attempt: Site<str>, failure: line_failure.Failure) -> str {
+    match attempt.after(failure) {
+        .Some(next) => match next {
+            .Local { name } => "local $name"
+            .Checked { .. } => "checked"
+            .Plain => "plain"
+        }
+        .None => "end"
+    }
+}
+
+test "a local name falls to the local rule after a certificate or a version failure and after nothing else" {
+    let found: Vec<str> = []
+    for failure in every_failure() {
+        found.push(next_of(site<str>(true, .Some("app.test")), failure))
+    }
+
+    let expected: Vec<str> = ["end", "end", "end", "local app.test", "local app.test", "end", "end"]
+    assert found == expected
+}
+
+test "a name that is not local ends after every failure" {
+    for failure in every_failure() {
+        assert next_of(site<str>(true, .None), failure) == "end"
+    }
+}
+
+test "the local rule and a plain site are never followed by another attempt" {
+    for failure in every_failure() {
+        assert next_of(.Local { name: "app.test" }, failure) == "end"
+        assert next_of(.Plain, failure) == "end"
+    }
+}
+
+test "a secure site starts with the checked rule, also for a local name" {
+    let started = site<str>(true, .Some("app.test"))
+
+    assert started is .Checked { local: .Some(_) }
+}
+
+test "a site that is not secure starts plain, also for a local name" {
+    let started = site<str>(false, .Some("app.test"))
+
+    assert started is .Plain
+}
+
+test "the server is checked when secure and plain when the user asked for plain" {
+    assert server(true) == ServerRule.Checked
+    assert server(false) == ServerRule.Plain
+}

@@ -1,0 +1,139 @@
+namespace server_link
+
+priv fn checking() -> ServerLink needs { masks.Masks } {
+    let link = ServerLink.new(server(), Login.CheckOnly { token: std.Redacted.new(TOKEN.clone()) }, nonce(), 0u64, Limits {})
+    let _ = drained(mut link)
+    let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+    link
+}
+
+test "a check asks about the token and for no tunnel" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+
+        let sent = sent_events(mut link)
+
+        let expected: Vec<websocket.Event> = [.Text(r#"{"type":"auth-check","token":"fixture-token"}"#)]
+        assert sent == expected
+    }
+}
+
+test "the yes to a check ends it as checked once the close has gone out" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+        let _ = drained(mut link)
+
+        let events = link.received(from_server(.AuthOk).view_of(), SECOND)
+        let before = link.take_end()
+        let sent = sent_events(mut link)
+
+        assert events.len() == 0u64
+        assert before == .None
+        assert sent == [close_of(1000u16)]
+        assert link.take_end() == .Some(.Checked)
+    }
+}
+
+test "a server that cuts right after its yes still ends the check as checked" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+        let _ = drained(mut link)
+        let _ = link.received(from_server(.AuthOk).view_of(), SECOND)
+
+        link.connection_lost()
+
+        assert link.take_end() == .Some(.Checked)
+    }
+}
+
+test "a refused token ends a check with its outcome" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+        let _ = drained(mut link)
+
+        let _ = link.received(from_server(protocol.ServerMessage.failure(.AuthFailed)).view_of(), SECOND)
+        let _ = drained(mut link)
+
+        assert link.take_end() == failed(.TokenRefused)
+    }
+}
+
+test "a registration in answer to a check is never a session" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+
+        let events = link.received(from_server(registered()).view_of(), SECOND)
+        let sent = link.send(.Ping)
+
+        assert events.len() == 0u64
+        assert sent == .NoRoom
+    }
+}
+
+test "a check that is never answered ends after the login limit" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+
+        link.time_passed(10u64 * SECOND - 1u64)
+        let early = link.take_end()
+        link.time_passed(10u64 * SECOND)
+
+        assert early == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "in a tunnel login the yes to a check changes nothing" {
+    provide { masks.Masks.Counting } {
+        let link = switched(Limits {})
+
+        let _ = link.received(from_server(.AuthOk).view_of(), SECOND)
+        let events = link.received(from_server(registered()).view_of(), SECOND)
+
+        assert link.queued() == 0u64
+        assert link.take_end() == .None
+        assert events.len() == 1u64
+    }
+}
+
+test "a yes before the check was taken whole proves nothing" {
+    let left_of_the_check: Vec<u64> = [1u64, 20u64]
+    provide { masks.Masks.Counting } {
+        for left in left_of_the_check {
+            let link = checking()
+            link.sent(link.queued() - left, .AtOnce, 0u64)
+
+            let events = link.received(from_server(.AuthOk).view_of(), SECOND)
+
+            assert events.len() == 0u64 && link.queued() == 0u64
+            assert link.take_end() == failed(.OtherProtocol)
+        }
+    }
+}
+
+test "an answer to a check that cannot be read ends it at once" {
+    let answers: Vec<str> = ["not json", r#"{"type":"something-new"}"#, r#"{"type":"error"}"#]
+    provide { masks.Masks.Counting } {
+        for answer in answers {
+            let link = checking()
+            let _ = drained(mut link)
+
+            let _ = link.received(websocket.encode_server_text(answer).view_of(), SECOND)
+            let _ = drained(mut link)
+
+            assert link.take_end() == failed(.OtherProtocol)
+        }
+    }
+}
+
+test "a message of the client side in answer to a check is skipped" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+        let _ = drained(mut link)
+
+        let _ = link.received(websocket.encode_server_text(r#"{"type":"register","token":"x"}"#).view_of(), SECOND)
+
+        assert link.queued() == 0u64
+        assert link.take_end() == .None
+    }
+}

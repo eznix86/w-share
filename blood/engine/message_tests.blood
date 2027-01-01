@@ -1,0 +1,94 @@
+namespace engine
+
+test "an invalid message is answered and the tunnel stays" {
+    let d = with_tunnel("alpha")
+    let frame = text_frame("{\"type\":\"nonsense\"}")
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"error\",\"message\":\"Invalid message\"}\n"
+    assert logs(outputs).contains("ws_invalid_message")
+    assert d.engine.lifecycle.route("alpha").is_some()
+}
+
+test "a ping message is answered with a pong message" {
+    let d = with_tunnel("alpha")
+
+    let outputs = say(mut d, 1u64, .Ping)
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"pong\"}\n"
+}
+
+test "a response from a tunnel that never registered closes it" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = reply(mut d, "r1", "x")
+
+    assert messages_to(outputs, 1u64).contains("\"code\":\"NOT_REGISTERED\"")
+    assert close_code_to(outputs, 1u64) == .Some(1000u16)
+    assert logs(outputs).contains("ws_response_from_unregistered_client")
+}
+
+test "a response of another tunnel is ignored" {
+    let d = with_tunnel("alpha")
+    open_tunnel(mut d, 3u64)
+    let _ = register_as(mut d, 3u64, "beta")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    let outputs = say(mut d, 3u64, response_to(id, 200u16, [], "intruder"))
+
+    assert sent_to(outputs, 2u64) == ""
+}
+
+test "a tunnel message of 16 MiB is read" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    let message = response_to(id, 200u16, [], "ok")
+    let json = protocol.encode_client_message(message)
+    let space: u8 = ' '
+    let padding: Vec<u8> = Vec.filled(protocol.MAX_WS_MESSAGE_BYTES - json.len(), space)
+    let all = std.bytes.of_str(json)
+    for index in 0u64..padding.len() {
+        all.push(padding[index])
+    }
+    let frame = client_frame(0x1u8, all.view_of())
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert sent_to(outputs, 2u64).ends_with("\r\n\r\nok")
+}
+
+test "a tunnel message over 16 MiB closes the tunnel with 1009" {
+    let d = with_tunnel("alpha")
+    let space: u8 = ' '
+    let huge: Vec<u8> = Vec.filled(protocol.MAX_WS_MESSAGE_BYTES + 1u64, space)
+    let frame = client_frame(0x1u8, huge.view_of())
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert close_code_to(outputs, 1u64) == .Some(1009u16)
+    assert d.engine.lifecycle.route("alpha").is_none()
+}
+
+test "nothing is taken from a connection after disconnected" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = leaves(mut d, 1u64)
+
+    let outputs = register_as(mut d, 1u64, "alpha")
+
+    assert outputs.len() == 0u64
+    assert held(d, 5u64) == 0u64
+}
+
+test "a tunnel that disconnects frees its name and is logged once" {
+    let d = with_tunnel("alpha")
+
+    let first = leaves(mut d, 1u64)
+    let second = leaves(mut d, 1u64)
+
+    assert logs(first) == "{\"level\":30,\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"msg\":\"Tunnel disconnected\"}\n"
+    assert second.len() == 0u64
+    assert held(d, 5u64) == 0u64
+}

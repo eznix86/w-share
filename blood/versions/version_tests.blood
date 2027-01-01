@@ -1,0 +1,101 @@
+namespace versions
+
+priv fn updates(offered: str, installed: str) -> bool {
+    let .Some(newer) = parse_version(offered) else { return false }
+    let .Some(older) = parse_version(installed) else { return false }
+    newer.is_update_for(older)
+}
+
+test "the pre-releases of the semver specification are each an update for the one before" {
+    let ascending = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+    ]
+
+    for i in 1..ascending.len() {
+        assert updates(ascending[i], ascending[i - 1])
+        assert !updates(ascending[i - 1], ascending[i])
+    }
+}
+
+test "numeric parts of a pre-release compare as numbers" {
+    let ten_after_nine = updates("2.0.0-alpha.10", "2.0.0-alpha.9")
+
+    assert ten_after_nine
+}
+
+test "major, minor and patch compare as numbers in that order" {
+    assert updates("2.0.0", "1.99.99")
+    assert updates("2.10.0", "2.9.9")
+    assert updates("2.1.10", "2.1.9")
+}
+
+test "build data does not make an update" {
+    assert !updates("1.0.0+build.2", "1.0.0+build.1")
+    assert !updates("1.0.0+build.1", "1.0.0")
+}
+
+test "a normal version is never offered a pre-release" {
+    let offered = updates("2.0.0-alpha.1", "1.5.8")
+
+    assert !offered
+}
+
+test "a pre-release is offered the normal version it leads to" {
+    let offered = updates("2.0.0", "2.0.0-alpha.1")
+
+    assert offered
+}
+
+test "a leading v does not change which version is newer" {
+    assert updates("v1.5.9", "1.5.8")
+    assert updates("1.5.9", "v1.5.8")
+    assert !updates("v1.5.8", "1.5.8")
+}
+
+test "a version keeps the text it was read from" {
+    let version = parse_version("v1.5.8")
+
+    assert version is .Some(read) && read.text() == "v1.5.8"
+}
+
+test "text that is not a version is refused" {
+    let strange = [
+        "",
+        "v",
+        "vv1.0.0",
+        "V1.0.0",
+        "1.0",
+        "01.0.0",
+        "1.0.0-",
+        "1.0.0 ",
+        " 1.0.0",
+        "v1;rm",
+        "1.0.0;rm",
+        "1.0.0-a$$(id)",
+        "1.0.0-a b",
+        "1.0.0\n",
+        "1.0.0\u{1b}[31m",
+        "1.0.0-é",
+        "latest",
+        "releases",
+    ]
+
+    for text in strange {
+        assert parse_version(text) == .None
+    }
+}
+
+test "a version of at most 64 bytes is read, a longer one is refused" {
+    let longest = "1.0.0-${"a".repeat(58)}"
+    let longer = "1.0.0-${"a".repeat(59)}"
+
+    assert parse_version(longest) is .Some
+    assert parse_version(longer) == .None
+}

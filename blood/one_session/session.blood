@@ -1,0 +1,57 @@
+namespace one_session
+
+priv const STOP_LIMIT_NS: u64 = 5_000_000_000u64
+
+priv const PAUSE_ABOVE: u64 = 33_554_432u64
+
+priv const GO_ON_BELOW: u64 = 16_777_216u64
+
+@derive(Copy)
+priv struct Stop {
+    by: session_end.StopSignal,
+    until_ns: u64,
+}
+
+priv enum Asker {
+    Server { question: server_wire.Question },
+    Local,
+}
+
+priv struct Asked {
+    ticket: lookup.Ticket,
+    asker: Asker,
+}
+
+priv struct Running {
+    wire: server_wire.ServerWire,
+    wires: local_wires.LocalWires,
+    asked: Vec<Asked>,
+    level: watermark.Level,
+    registered: bool,
+    stop: Option<Stop>,
+    ended: Option<reconnect.Outcome>,
+    wire_ended: bool,
+    awake: heartbeat.WakeWatch,
+}
+
+pub fn run(mut kit: Kit, config: Config, signals: std.sys.SignalWatcher) -> session_end.Report
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, lookup.Resolver, tls.Tls, localtls.UncheckedTls, masks.Masks, logsink.LogSink }
+{
+    let running = Running {
+        wire: start_wire(config, kit.session.name_to_ask(), kit.last_attempt, std.sys.Clock.now()),
+        wires: local_wires.LocalWires.new(site_of(config), security_of(config), local_wires.Limits.fitting(config.open_files)),
+        asked: [],
+        level: .Low,
+        registered: false,
+        stop: .None,
+        ended: .None,
+        wire_ended: false,
+        awake: heartbeat.WakeWatch.new(std.sys.Clock.now(), std.time.wall_ns()),
+    }
+    let ended = rounds(mut kit, mut running, signals)
+    let report = session_end.Report { registered: running.registered, ended, ended_ns: std.sys.Clock.now() }
+    let Running { wire, wires, .. } = move running
+    wires.close()
+    kit.last_attempt = wire.close()
+    report
+}

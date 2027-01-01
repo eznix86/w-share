@@ -1,0 +1,80 @@
+namespace server_link
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+priv const TOKEN: str = "fixture-token"
+
+priv fn server() -> addresses.Server {
+    try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        server()
+    } }
+}
+
+priv fn nonce() -> [u8; 16] {
+    let bytes = std.bytes.of_str("the sample nonce")
+    let nonce: [u8; 16] = [0u8; 16]
+    for index in 0u64..16u64 { nonce[index] = bytes[index] }
+    nonce
+}
+
+priv fn plain_login() -> Login {
+    Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+}
+
+priv fn connecting(move limits: Limits) -> ServerLink {
+    ServerLink.new(server(), plain_login(), nonce(), 0u64, move limits)
+}
+
+priv fn drained(mut link: ServerLink) -> Vec<u8> {
+    let bytes = link.unsent().to_vec()
+    link.sent(bytes.len(), .AtOnce, 0u64)
+    bytes
+}
+
+priv fn switched(move limits: Limits) -> ServerLink needs { masks.Masks } {
+    let link = connecting(move limits)
+    let _ = drained(mut link)
+    let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+    let _ = drained(mut link)
+    link
+}
+
+priv fn from_server(message: protocol.ServerMessage) -> Vec<u8> {
+    websocket.encode_server_text(protocol.encode_server_message(message))
+}
+
+priv fn registered() -> protocol.ServerMessage {
+    .Registered { subdomain: "amber", url: "https://amber.share.example.com" }
+}
+
+priv fn opened(move limits: Limits) -> ServerLink needs { masks.Masks } {
+    let link = switched(move limits)
+    let _ = link.received(from_server(registered()).view_of(), 0u64)
+    link
+}
+
+priv fn seen_by_server(wire: [u8]) -> Vec<websocket.Event> {
+    let reader = websocket.Connection.new(websocket.Limits { max_frame_bytes: 20_000_000u64, max_message_bytes: 20_000_000u64 })
+    reader.receive(wire)
+}
+
+priv fn sent_events(mut link: ServerLink) -> Vec<websocket.Event> {
+    seen_by_server(drained(mut link).view_of())
+}
+
+priv fn close_of(code: u16) -> websocket.Event {
+    .Close(.Status { code, reason: "" })
+}
+
+priv fn failed(outcome: reconnect.Outcome) -> Option<End> {
+    .Some(.Failed { outcome })
+}
+
+priv fn ping_text() -> websocket.Event {
+    .Text(r#"{"type":"ping"}"#)
+}
+
+priv fn request_message() -> protocol.ServerMessage {
+    .Request { id: protocol.RequestId("7"), method: "GET", path: "/a", headers: [], body: [] }
+}

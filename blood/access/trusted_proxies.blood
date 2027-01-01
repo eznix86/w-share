@@ -1,0 +1,57 @@
+namespace access
+
+@derive(std.Eq, std.Show)
+pub enum TrustedProxies {
+    PrivateNetworks,
+    Listed { members: Vec<networks.Network> },
+    Nobody,
+}
+
+@derive(std.Eq, std.Show)
+pub enum ProxyListMistake {
+    EmptyPart { position: u64 },
+    NotANetwork { part: str },
+    BitsAfterPrefix { part: str },
+    NoneWithOthers,
+}
+
+pub fn TrustedProxies.parse(list: str) -> Result<TrustedProxies, ProxyListMistake> {
+    let parts = std.text.split(list, ",")
+    let members: Vec<networks.Network> = []
+    let nobody = false
+    for index in 0u64..parts.len() {
+        let part: str = parts[index].clone()
+        if part.is_empty() { return .Err(.EmptyPart { position: index + 1u64 }) }
+        if part == "none" {
+            nobody = true
+            continue
+        }
+        match networks.Network.parse(part) {
+            .Ok(network) => members.push(move network),
+            .Err(mistake) => return .Err(mistake_in(part, mistake)),
+        }
+    }
+    if !nobody { return .Ok(.Listed { members: move members }) }
+    if parts.len() > 1u64 { return .Err(.NoneWithOthers) }
+    .Ok(.Nobody)
+}
+
+priv fn mistake_in(part: str, mistake: networks.NetworkMistake) -> ProxyListMistake {
+    match mistake {
+        .NotANetwork => .NotANetwork { part: part.clone() }
+        .BitsAfterPrefix => .BitsAfterPrefix { part: part.clone() }
+    }
+}
+
+fn TrustedProxies.trusts(rule: TrustedProxies, address: std.sys.IpAddr) -> bool {
+    match rule {
+        .PrivateNetworks => is_trusted_address(address)
+        .Listed { members } => {
+            for network in members {
+                if network.contains(address) { return true }
+            }
+            false
+        }
+        .Nobody => false
+    }
+}

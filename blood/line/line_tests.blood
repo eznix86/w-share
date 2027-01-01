@@ -1,0 +1,332 @@
+namespace line
+
+const SECOND: u64 = 1_000_000_000u64
+
+priv fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0i64 } }
+
+priv fn listener() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    let port = std.sys.Net.local_port(server)?
+    (move server, port)
+}
+
+priv fn wake(fd: i32, interest: std.sys.Interest) -> std.sys.PollEvent needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1u64 }, interest)?
+    std.sys.Poll.wait(mut poller, mut events, .Some(SECOND))?
+    std.sys.Poll.deregister(mut poller, fd)?
+    if events.is_empty() { quiet() } else { events[0u64] }
+}
+
+priv fn turn(move line: Line) -> Line needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
+    let .Ready { interest } = line.interest(Want { read: true, write: false }) else { return move line }
+    let event = wake(line.raw_fd(), interest) ?? quiet()
+    line.advance(event)
+}
+
+priv fn quiet() -> std.sys.PollEvent {
+    std.sys.PollEvent { token: std.sys.Token { raw: 1u64 }, readable: false, writable: false, hangup: false, error: false }
+}
+
+priv fn open_pair() -> (Line, std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls } fails { std.sys.IoError, line_failure.Failure } {
+    let (server, port) = listener()?
+    defer std.sys.Net.close_quiet(move server)
+    let line = turn(start(std.sys.SocketAddr.localhost(port), .Plain, wall())?)
+    let accepted = try std.sys.Net.accept(server)
+    match move accepted {
+        .Ok(peer) => (move line, move peer)
+        .Err(error) => {
+            let _ = line.close()
+            fail error
+        }
+    }
+}
+
+priv fn phase_name(line: Line) -> str {
+    match line.phase() {
+        .Connecting => "connecting"
+        .Handshake => "handshake"
+        .Open => "open"
+        .Finishing => "finishing"
+        .Finished => "finished"
+        .Closed { failure } => "closed $failure"
+    }
+}
+
+priv fn read_text(move line: Line, max: u64) -> (Line, str) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let into = std.bytes.Bytes.new()
+    let (next, result) = line.read(mut into, max)
+    let text = match result {
+        .Data { .. } => std.text.from_utf8_lossy(into.view_of())
+        .Waiting => "waiting"
+        .Ended => "ended"
+        .Failed { failure } => "failed $failure"
+    }
+    (move next, text)
+}
+
+priv fn accepted_count(result: Write) -> str {
+    match result {
+        .Accepted { n } => "accepted $n"
+        .Failed { failure } => "failed $failure"
+    }
+}
+
+test "a plain line connects, sends and receives" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        defer std.sys.Net.close_quiet(move peer)
+
+        let (sent, written) = line.write(b"hello")
+        let got = std.bytes.Bytes.new()
+        let arrived = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 0u64
+        std.sys.Net.send(peer, b"world") ?? ()
+        let (done, answer) = read_text(move sent, 64u64)
+
+        assert phase_name(done) == "open"
+        assert arrived == 5u64 && accepted_count(written) == "accepted 5" && got.view_of().eq(b"hello")
+        assert answer == "world"
+        let _ = done.close()
+    }
+}
+
+test "a line starts as connecting" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+
+        let line = start(std.sys.SocketAddr.localhost(port), .Plain, wall())?
+
+        assert phase_name(line) == "connecting"
+        let _ = line.close()
+    }
+}
+
+test "a read gives at most what was asked and the rest stays for the next read" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, b"abcdefg") ?? ()
+
+        let (first, head) = read_text(move line, 3u64)
+        let (second, tail) = read_text(move first, 64u64)
+        let (third, empty) = read_text(move second, 64u64)
+
+        assert head == "abc" && tail == "defg" && empty == "waiting"
+        let _ = third.close()
+    }
+}
+
+test "the end of the peer is a clean end, also when read again" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        std.sys.Net.close_quiet(move peer)
+
+        let (first, once) = read_text(move line, 64u64)
+        let (second, again) = read_text(move first, 64u64)
+
+        assert once == "ended" && again == "ended"
+        assert second.interest(Want { read: true, write: false }) is .Nothing
+        let _ = second.close()
+    }
+}
+
+test "finish sends what was accepted before the end and the peer sees both" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        defer std.sys.Net.close_quiet(move peer)
+        let (sent, written) = line.write(b"the last words")
+
+        let finished = sent.finish()
+        let got = std.bytes.Bytes.new()
+        let first = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 0u64
+        let second = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 99u64
+
+        assert accepted_count(written) == "accepted 14"
+        assert first == 14u64 && second == 0u64 && got.view_of().eq(b"the last words")
+        assert phase_name(finished) == "finished"
+        assert finished.interest(Want { read: true, write: true }) is .Nothing
+        assert finished.close() == 0u64
+    }
+}
+
+test "what arrives around finish is never data and never a clean end" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        std.sys.Net.send(peer, b"too late") ?? ()
+
+        let finished = line.finish()
+        std.sys.Net.close_quiet(move peer)
+        let (done, answer) = read_text(move finished, 64u64)
+        let (after, written) = done.write(b"more")
+
+        assert answer == "waiting"
+        assert accepted_count(written) == "failed Failure.Reset"
+        let _ = after.close()
+    }
+}
+
+test "finish while connecting just ends" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let started = start(std.sys.SocketAddr.localhost(port), .Plain, wall())?
+
+        let finished = started.finish()
+
+        assert phase_name(finished) == "finished"
+        assert finished.close() == 0u64
+    }
+}
+
+test "a failed write keeps the answer, stops the wish to write and ends the reading as failed" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        std.sys.Net.send(peer, b"413 too large") ?? ()
+        std.sys.Net.close_quiet(move peer)
+
+        let (sent, first) = line.write(b"a body")
+        let (again, second) = sent.write(b"more body")
+        let wish = again.interest(Want { read: false, write: true })
+        let (answered, answer) = read_text(move again, 64u64)
+        let (ended, last) = read_text(move answered, 64u64)
+
+        assert accepted_count(first).starts_with("failed ") && accepted_count(second) == accepted_count(first)
+        assert wish is .Nothing
+        assert answer == "413 too large"
+        assert last.starts_with("failed ") && phase_name(ended).starts_with("closed ")
+        let _ = ended.close()
+    }
+}
+
+test "a connection nobody listens for is refused" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let refused = try start(std.sys.SocketAddr.localhost(9u16), .Plain, wall())
+
+        match move refused {
+            .Ok(line) => {
+                provide { tls.Disabled, localtls.UncheckedTls.Refusing } { let _ = line.close() }
+                assert false
+            }
+            .Err(failure) => assert failure == line_failure.Failure.Refused
+        }
+    }
+}
+
+test "a connection refused later closes the line as refused" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 1_000_000u64 })
+
+        let line = turn(start(std.sys.SocketAddr.localhost(9u16), .Plain, wall())?)
+
+        assert phase_name(line) == "closed Failure.Refused"
+        assert line.interest(Want { read: true, write: true }) is .Nothing
+        let _ = line.close()
+    }
+}
+
+test "a connection that is not ready yet stays connecting and waits to write" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 1_000_000u64 })
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let started = start(std.sys.SocketAddr.localhost(port), .Plain, wall())?
+
+        let line = started.advance(quiet())
+
+        assert phase_name(line) == "connecting"
+        assert line.interest(Want { read: true, write: false }) is .Ready { interest } && interest == std.sys.Interest.of(.Writable)
+        let _ = line.close()
+    }
+}
+
+test "an open line waits only for what is wanted" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+
+        let line = turn(start(std.sys.SocketAddr.localhost(port), .Plain, wall())?)
+
+        assert line.interest(Want { read: false, write: false }) is .Nothing
+        assert line.interest(Want { read: true, write: false }) is .Ready { interest } && interest == std.sys.Interest.of(.Readable)
+        assert line.interest(Want { read: false, write: true }) is .Ready { interest: out } && out == std.sys.Interest.of(.Writable)
+        assert line.interest(Want { read: true, write: true }) is .Ready { interest: both } && both == std.sys.Interest.of(.Readable).with(.Writable)
+        let _ = line.close()
+    }
+}
+
+test "a socket that takes nothing gives zero accepted bytes" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let line = turn(start(std.sys.SocketAddr.localhost(port), .Plain, wall())?)
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { eagain_one_in: 1u64 })
+
+        let (done, written) = line.write(b"hello")
+
+        assert accepted_count(written) == "accepted 0" && phase_name(done) == "open"
+        let _ = done.close()
+    }
+}
+
+test "a reset connection fails the read as reset and closes the line" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let line = turn(start(std.sys.SocketAddr.localhost(port), .Plain, wall())?)
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { reset_one_in: 1u64 })
+
+        let (done, read) = read_text(move line, 64u64)
+
+        assert read == "failed Failure.Reset" && phase_name(done) == "closed Failure.Reset"
+        let _ = done.close()
+    }
+}
+
+test "a local line whose target is not local is closed by the refusing layer before anything is sent" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let name = localtls.parse_local_name("localhost")
+        assert name is .Some(_)
+        if move name is .Some(local) {
+            let near = local_address.near(std.sys.SocketAddr.localhost(port))
+            assert near is .Some(_)
+            let target = near ?? return
+            let line = turn(start_local(target, move local, wall())?)
+
+            assert line.phase() is .Closed { failure } && failure is .Tls { .. }
+            assert line.unsent() == 0u64
+            let _ = line.close()
+        }
+    }
+}
+
+priv layer CutAfterThree(whole: u64): std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        if a.len < whole { fail std.sys.io_of(std.os.ECONNRESET, "cut") }
+        std.sys.Net.send_vectored2(fd, a[0u64..3u64], b)?
+    }
+    ..
+}
+
+test "an error after some bytes were taken gives their number first and the failure with the next call" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { CutAfterThree(11u64) } {
+            let (sent, first) = line.write(b"hello world")
+            let (again, second) = sent.write(b"lo world")
+            let got = std.bytes.Bytes.new()
+            let arrived = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 0u64
+
+            assert accepted_count(first) == "accepted 3"
+            assert accepted_count(second) == "failed Failure.Reset"
+            assert arrived == 3u64 && got.view_of().eq(b"hel")
+            let _ = again.close()
+        }
+    }
+}

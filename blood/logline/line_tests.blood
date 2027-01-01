@@ -1,0 +1,79 @@
+namespace logline
+
+priv fn entry_with(text: str) -> Entry {
+    Entry { level: .Warn, fields: [text_field("event", "probe"), text_field("path", text)], msg: "Probe" }
+}
+
+priv fn written_path(text: str) -> str {
+    let written = line(entry_with(text), 0u64)
+    let head = "{\"level\":40,\"time\":\"1970-01-01T00:00:00.000Z\",\"event\":\"probe\",\"path\":\""
+    let tail = "\",\"msg\":\"Probe\"}"
+    assert written.starts_with(head) && written.ends_with(tail)
+    written[head.len()..written.len() - tail.len()].clone()
+}
+
+test "a line has its level, time, fields and message in this order" {
+    let entry = Entry { level: .Info, fields: [text_field("event", "server_started"), number_field("port", 8080u64)], msg: "Server started" }
+
+    let written = line(entry, 1_798_785_248_007u64)
+
+    assert written == "{\"level\":30,\"time\":\"2027-01-01T06:34:08.007Z\",\"event\":\"server_started\",\"port\":8080,\"msg\":\"Server started\"}"
+}
+
+test "the time is UTC with milliseconds across a leap day" {
+    let written = line(entry_with(""), 1_709_251_199_999u64)
+
+    assert written.contains("\"time\":\"2024-02-29T23:59:59.999Z\"")
+}
+
+test "a newline in a value does not make a second line" {
+    let written = written_path("/a\r\n{\"level\":50}")
+
+    assert written == "/a\\r\\n{\\\"level\\\":50}"
+}
+
+test "control characters, DEL and C1 controls are escaped" {
+    let text = std.text.from_utf8([0u8, 8, 9, 12, 27, 31, 127, 0xc2, 0x9b]) ?? "not text"
+
+    let written = written_path(text)
+
+    assert written == "\\u0000\\b\\t\\f\\u001b\\u001f\\u007f\\u009b"
+}
+
+test "line separators and marks that reorder text are escaped" {
+    let written = written_path("a\u{2028}b\u{2029}c\u{202e}")
+
+    assert written == "a\\u2028b\\u2029c\\u202e"
+}
+
+test "a quote and a backslash are escaped and other letters stay" {
+    let written = written_path("\"\\é€")
+
+    assert written == "\\\"\\\\é€"
+}
+
+test "a value of exactly 2048 bytes is whole" {
+    let text = std.text.from_utf8(Vec.filled(2_048u64, 'x')) ?? ""
+
+    let written = written_path(text)
+
+    assert written == text
+}
+
+test "a value of 2049 bytes is cut with a mark" {
+    let text = std.text.from_utf8(Vec.filled(2_049u64, 'x')) ?? ""
+
+    let written = written_path(text)
+
+    assert written.len() == 2_048u64 + CUT_MARK.len()
+    assert written.ends_with("x[cut]")
+}
+
+test "a cut never splits a character" {
+    let text = "${std.text.from_utf8(Vec.filled(2_047u64, 'x')) ?? ""}é"
+
+    let written = written_path(text)
+
+    assert written.ends_with("x[cut]")
+    assert written.len() == 2_047u64 + CUT_MARK.len()
+}

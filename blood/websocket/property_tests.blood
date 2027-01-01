@@ -1,0 +1,105 @@
+namespace websocket
+
+priv fn random_payload(mut t: std.Tape) -> Vec<u8> {
+    match t.pick(7) {
+        0 => [],
+        1 => [0x61u8],
+        2 => std.bytes.of_str("héllo"),
+        3 => std.bytes.of_str("€€"),
+        4 => close_payload(1000, b"bye"),
+        5 => std.bytes.of_str("0123456789"),
+        _ => filled(120 + t.pick(20)),
+    }
+}
+
+priv fn server_frame(first: u8, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = if payload.len < 126 { [first, payload.len.to_u8()] } else { [first, 126, 0, payload.len.to_u8()] }
+    for byte in payload { out.push(byte) }
+    out
+}
+
+priv fn reading_as(role: Role, max_frame_bytes: u64, max_message_bytes: u64) -> Connection {
+    let limits = Limits { max_frame_bytes, max_message_bytes }
+    if role == .Server { Connection.new(limits) } else { Connection.new_client(limits) }
+}
+
+priv fn random_role(mut t: std.Tape) -> Role { if t.pick(2) == 0 { .Server } else { .Client } }
+
+priv fn random_frame(mut t: std.Tape, reader: Role) -> Vec<u8> {
+    let firsts: [u8; 9] = [0x81, 0x82, 0x01, 0x02, 0x00, 0x80, 0x89, 0x8a, 0x88]
+    let first = firsts[t.pick(9)]
+    let payload = random_payload(mut t)
+    if reader == .Server { client_frame(first, payload) } else { server_frame(first, payload) }
+}
+
+priv fn random_stream(mut t: std.Tape, reader: Role) -> Vec<u8> {
+    let frames = [random_frame(mut t, reader) for _ in 0..1 + t.pick(8)]
+    stream(frames)
+}
+
+priv fn damaged(mut t: std.Tape, move bytes: Vec<u8>) -> Vec<u8> {
+    for _ in 0..t.pick(4) {
+        let at = t.pick(bytes.len())
+        bytes[at] = t.pick(256).to_u8()
+    }
+    bytes
+}
+
+priv fn feed_in_pieces(mut t: std.Tape, mut c: Connection, bytes: [u8]) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let at: u64 = 0
+    while at < bytes.len {
+        let end = at + std.num.min(1 + t.pick(12), bytes.len - at)
+        for event in move c.receive(bytes[at..end]) { events.push(move event) }
+        at = end
+    }
+    events
+}
+
+priv fn is_terminal(event: Event) -> bool {
+    match event {
+        .Close(_) | .Failure { .. } => true,
+        .Text(_) | .Binary(_) | .Ping(_) | .Pong(_) => false,
+    }
+}
+
+test "splitting the same bytes at random points gives the same events" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200 {
+        let role = random_role(mut t)
+        let bytes = damaged(mut t, random_stream(mut t, role))
+        let whole = reading_as(role, 130, 200)
+        let split = reading_as(role, 130, 200)
+
+        let expected = whole.receive(bytes)
+        let actual = feed_in_pieces(mut t, mut split, bytes)
+
+        assert actual == expected
+    }
+}
+
+test "random bytes never trap and nothing follows a close or a failure" (seed: u64, mut t: std.Tape) {
+    for _ in 0..300 {
+        let bytes = t.bytes(64)
+        let c = reading_as(random_role(mut t), t.pick_any(), t.pick_any())
+
+        let events = feed_in_pieces(mut t, mut c, bytes)
+
+        for i in 0..events.len() {
+            assert !is_terminal(events[i]) || i + 1 == events.len()
+        }
+    }
+}
+
+test "damaged frame streams never trap and nothing follows a close or a failure" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200 {
+        let role = random_role(mut t)
+        let bytes = damaged(mut t, random_stream(mut t, role))
+        let c = reading_as(role, t.pick(300), t.pick(300))
+
+        let events = feed_in_pieces(mut t, mut c, bytes)
+
+        for i in 0..events.len() {
+            assert !is_terminal(events[i]) || i + 1 == events.len()
+        }
+    }
+}

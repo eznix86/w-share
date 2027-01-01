@@ -1,0 +1,2 @@
+00:00:01 PATCH  /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… 101    5ms 1.0mb
+\e[2m00:00:01\e[22m \e[36mPATCH \e[39m /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… \e[32m101\e[39m \e[90m   5ms\e[39m \e[90m1.0mb\e[39m

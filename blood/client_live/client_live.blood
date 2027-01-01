@@ -1,0 +1,12 @@
+namespace client_live
+
+pub layer client.Client.Live(move roots: trust_roots.Roots): client.Client needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Dns, std.sys.TlsRoots, std.os.Libc, std.tasks.Tasks, tls.awslc.Sys, localtls.Sys, open_files.Descriptors } {
+    fn run(settings: client.Settings) -> u8 {
+        try { tunnel(settings, roots)? } catch {
+            CannotStart { message } => {
+                std.sys.Stdio.eprintln(message)
+                1u8
+            }
+        }
+    }
+}

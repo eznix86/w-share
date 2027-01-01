@@ -1,0 +1,96 @@
+namespace releases
+
+test "the tag the latest page redirects to is the latest version" {
+    let runs: Vec<Ran> = [redirect(LATEST, "${TAGS}v1.5.8")]
+
+    let found = latest_from(move runs)
+
+    assert found == .Ok("v1.5.8")
+}
+
+test "an address that names the https port is the same address" {
+    let runs: Vec<Ran> = [redirect(LATEST, "https://github.com:443/eznix86/w-share/releases/tag/v1.5.8")]
+
+    let found = latest_from(move runs)
+
+    assert found == .Ok("v1.5.8")
+}
+
+test "a redirect that stays on github.com is followed to the tag page" {
+    let moved = "https://github.com/eznix86/w-share-moved/releases/latest"
+    let runs: Vec<Ran> = [redirect(LATEST, moved), redirect(moved, "${TAGS}v2.0.0")]
+
+    let found = latest_from(move runs)
+
+    assert found == .Ok("v2.0.0")
+}
+
+test "a redirect that leaves https://github.com is refused, even towards a good tag page" {
+    let path = "eznix86/w-share/releases/tag/v9.9.9"
+    let elsewhere = [
+        "http://github.com/$path",
+        "https://evil.example/$path",
+        "https://github.com.evil.example/$path",
+        "https://github.com:8443/$path",
+        "https://someone@github.com/$path",
+        "https://github.com:443@evil.example/$path",
+    ]
+
+    for location in elsewhere {
+        let runs: Vec<Ran> = [redirect(LATEST, location)]
+
+        let found = latest_from(move runs)
+
+        assert found == .Err(.UnexpectedAnswer)
+    }
+}
+
+test "a tag that does not look like a version is refused" {
+    let strange = ["v1;rm", "v1.0.0;rm", "v1.0.0$$(id)", "v1.0.0%0a", "v1.0.0?x=1", "v1.0.0/extra", "v1.0.0\u{1b}[31m", "nightly", ""]
+
+    for tag in strange {
+        let runs: Vec<Ran> = [redirect(LATEST, "$TAGS$tag")]
+
+        let found = latest_from(move runs)
+
+        assert found == .Err(.UnexpectedAnswer)
+    }
+}
+
+test "the tag page of another repository is not read" {
+    let runs: Vec<Ran> = [redirect(LATEST, "https://github.com/someone/else/releases/tag/v9.9.9")]
+
+    let found = latest_from(move runs)
+
+    assert found is .Err(_)
+}
+
+test "a redirect that never reaches a tag page is given up" {
+    let runs: Vec<Ran> = [redirect(LATEST, LATEST)]
+
+    let found = latest_from(move runs)
+
+    assert found == .Err(.UnexpectedAnswer)
+}
+
+test "an answer that does not redirect is unexpected" {
+    let runs: Vec<Ran> = [answered(LATEST, 200, ["Location: ${TAGS}v1.5.8"], "")]
+
+    let found = latest_from(move runs)
+
+    assert found == .Err(.UnexpectedAnswer)
+}
+
+test "a redirect with no address or with two addresses is unexpected" {
+    let first = "${TAGS}v1.0.0"
+    let without: Vec<Ran> = [Ran { url: LATEST.clone(), code: 0, printed: "${head(302, [])}\n302 " }]
+    let twice: Vec<Ran> = [
+        Ran { url: LATEST.clone(), code: 0, printed: "${head(302, ["Location: $first", "location: ${TAGS}v2.0.0"])}\n302 $first" },
+    ]
+
+    let nowhere = latest_from(move without)
+    let unsure = latest_from(move twice)
+
+    assert nowhere == .Err(.UnexpectedAnswer)
+    assert unsure == .Err(.UnexpectedAnswer)
+}

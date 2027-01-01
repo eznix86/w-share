@@ -1,0 +1,82 @@
+namespace probe
+
+priv fn pattern(length: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(length)
+    for i in 0..length { out.push_byte((i % 251).to_u8()) }
+    out
+}
+
+priv fn upload(local: localtls.LocalName, port: u16, length: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError, localtls.Failure } {
+    let body = pattern(length)
+    let request = std.bytes.Bytes.new()
+    request.push_str("POST / HTTP/1.1\r\nHost: ${local.host()}\r\nContent-Length: $length\r\nConnection: close\r\n\r\n")
+    request.push_bytes(body.view_of())
+    let (done, outcome) = exchange(open_local(local, port)?, request.view_of(), CHUNK)?
+    done.close()
+    match outcome {
+        .Exchanged { received } => {
+            let same = body_of(received.view_of()) == body.view_of()
+            say("upload sent=$length received=${body_of(received.view_of()).len()} same=$same")?
+        }
+        .Failed { why } => say("upload broken $why")?
+    }
+}
+
+priv fn small(local: localtls.LocalName, port: u16, count: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError, localtls.Failure } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let stream = open_local(local, port)?
+    let matched: u64 = 0
+    loop (current: tls.io.Stream = stream, i: u64 = 0) {
+        if i == count {
+            current.close()
+            break
+        }
+        let line = std.bytes.Bytes.new()
+        line.push_str("ab$i\n")
+        let (written, _) = current.write(line.view_of())
+        let (answered, reply) = read_line(move written, mut poller)
+        let expected = std.bytes.Bytes.new()
+        let digits = "$i"
+        for j in 0..digits.len() { expected.push_byte(digits.byte(digits.len() - 1 - j)) }
+        expected.push_str("ba\n")
+        if reply.view_of() == expected.view_of() { matched += 1 }
+        continue(answered, i + 1)
+    }
+    say("small sent=$count matched=$matched")?
+}
+
+priv fn read_line(move stream: tls.io.Stream, mut poller: std.sys.Poller) -> (tls.io.Stream, std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let events: Vec<std.sys.PollEvent> = []
+    let line = std.bytes.Bytes.new()
+    loop (current: tls.io.Stream = stream) {
+        let (read, flow) = current.read(mut line)
+        if line.len() > 0 && line.view_of()[line.len() - 1] == '\n' { break (read, line) }
+        match flow {
+            .Ended | .Failed { .. } => break (read, line)
+            .Moved { .. } => continue(read)
+            .Blocked => {
+                if !wait_for(mut poller, mut events, read.borrow_fd(), read.wants_write()) { break (read, line) }
+                continue(read)
+            }
+        }
+    }
+}
+
+priv fn churn(local: localtls.LocalName, port: u16, count: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    let opened: u64 = 0
+    let refused: u64 = 0
+    for i in 1..=count {
+        match try { open_local(local, port)? } {
+            .Ok(stream) => {
+                stream.close()
+                opened += 1
+            }
+            .Err(_) => refused += 1
+        }
+        if i % 500 == 0 {
+            say("churn at=$i opened=$opened refused=$refused")?
+            std.sys.Clock.sleep(std.time.millis(300))
+        }
+    }
+}

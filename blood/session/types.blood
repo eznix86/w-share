@@ -1,0 +1,32 @@
+namespace session
+
+@derive(Copy)
+pub struct Limits {
+    pub calls: u64 = protocol.MAX_PENDING_REQUESTS_PER_TUNNEL,
+    pub streams: u64 = 1_000u64,
+    pub body_bytes: u64 = 268_435_456u64,
+}
+
+pub struct Settings {
+    pub site: local_site.LocalSite,
+    pub qr: welcome.QrChoice,
+    pub palette: style.Palette,
+    pub name: Option<str>,
+    pub limits: Limits,
+}
+
+@derive(Copy)
+pub struct Moment {
+    pub now_ns: u64,
+    pub at: request_line.SecondOfDay,
+}
+
+pub enum Step {
+    StartCall { id: protocol.RequestId, request: http1.client.ClientRequest },
+    StartStream { id: protocol.RequestId, path: str, headers: Vec<protocol.Header> },
+    ToStream { id: protocol.RequestId, message: local_frames.FromVisitor },
+    EndCall { id: protocol.RequestId },
+    EndStream { id: protocol.RequestId },
+    Send { outgoing: Outgoing },
+    Show { text: str },
+}

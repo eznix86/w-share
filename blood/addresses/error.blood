@@ -1,0 +1,24 @@
+namespace addresses
+
+@derive(Copy, std.Eq, std.Show)
+pub enum AddressError {
+    UserInfo,
+    EmptyHost,
+    BadHost,
+    BadPort,
+    ControlCharacter,
+    UnknownScheme,
+    Fragment,
+}
+
+pub fn AddressError.text(error: AddressError) -> str {
+    match error {
+        .UserInfo => "The address must not hold a user name or a password"
+        .EmptyHost => "The address has no host"
+        .BadHost => "The host in the address is not valid"
+        .BadPort => "The port must be a number from 1 to 65535"
+        .ControlCharacter => "The address must not hold control characters"
+        .UnknownScheme => "The address has a scheme that is not supported"
+        .Fragment => "The server address must not hold a '#' part"
+    }
+}

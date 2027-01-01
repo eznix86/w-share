@@ -1,0 +1,37 @@
+namespace style
+
+test "each tone wraps the text in the codes of the old client" {
+    let tones: Vec<Tone> = [.Dim, .Cyan, .Gray, .Red, .BrightRed, .Yellow, .Green]
+    let expected = "\u{1b}[2mx\u{1b}[22m\u{1b}[36mx\u{1b}[39m\u{1b}[90mx\u{1b}[39m\u{1b}[31mx\u{1b}[39m\u{1b}[91mx\u{1b}[39m\u{1b}[33mx\u{1b}[39m\u{1b}[32mx\u{1b}[39m"
+
+    let painted = ""
+    for tone in tones {
+        painted.push(Palette.Ansi.paint(tone, "x"))
+    }
+
+    assert painted == expected
+}
+
+test "the plain palette leaves the text as it is" {
+    let text = "200"
+
+    let painted = Palette.Plain.paint(.Green, text)
+
+    assert painted == text
+}
+
+test "colour is on for a terminal when NO_COLOR is unset or empty" {
+    let settings: Vec<Option<str>> = [.None, .Some("")]
+
+    let chosen = [palette_for(setting, true) for setting in settings]
+
+    assert chosen == [Palette.Ansi, Palette.Ansi]
+}
+
+test "colour is off when NO_COLOR has a value or the output is not a terminal" {
+    let no_color = "0"
+
+    let chosen: Vec<Palette> = [palette_for(.Some(no_color), true), palette_for(.None, false)]
+
+    assert chosen == [Palette.Plain, Palette.Plain]
+}

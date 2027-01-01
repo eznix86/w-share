@@ -1,0 +1,17 @@
+namespace local_wire
+
+test "a line that still finishes is kept until the limit and not at it" {
+    let limit: u64 = 5_000_000_000u64
+
+    let before = still_finishing(.Finishing, limit - 1u64, limit)
+    let at = still_finishing(.Finishing, limit, limit)
+
+    assert before && !at
+}
+
+test "a line that finished or failed is not kept" {
+    let phases: Vec<line.Phase> = [.Finished, .Closed { failure: .Reset }]
+    for phase in phases {
+        assert !still_finishing(phase, 0u64, 5u64)
+    }
+}

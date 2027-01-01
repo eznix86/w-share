@@ -1,0 +1,99 @@
+namespace local_opening
+
+priv const MAX_HEAD_BYTES: u64 = 65_536u64
+priv const MAX_REFUSAL_BODY_BYTES: u64 = 65_536u64
+
+pub enum Outcome {
+    Opened { rest: Vec<u8> },
+    Refused,
+}
+
+priv enum Stage {
+    Running {
+        request: http1.client.ClientRequest,
+        reader: http1.client.ResponseReader,
+        refusal: http1.client.ResponseReader,
+        due_ns: u64,
+    },
+    Ended { outcome: Outcome },
+    Taken,
+}
+
+pub struct Handshake {
+    priv stage: Stage,
+}
+
+priv fn refused() -> Handshake {
+    Handshake { stage: .Ended { outcome: .Refused } }
+}
+
+pub fn Handshake.new(move request: http1.client.ClientRequest, now_ns: u64, total_ns: u64, mut wire: send_queue.SendQueue) -> Handshake {
+    let accept: str = ""
+    let protocols: Vec<str> = []
+    match request.form {
+        .Websocket { key, protocols: offered } => {
+            accept = try { websocket.accept_key(key)? } catch { websocket.InvalidKey { .. } => return refused() }
+            protocols = offered.clone()
+        }
+        .Ordinary { .. } => return refused()
+    }
+    let head: Vec<u8> = try { http1.client.encode_request(request)? } catch {
+        http1.client.RequestError.BadMethod | http1.client.RequestError.BadTarget | http1.client.RequestError.BadHeaderName { .. } | http1.client.RequestError.BadHeaderValue { .. } | http1.client.RequestError.ReservedHeader { .. } | http1.client.RequestError.MissingHost | http1.client.RequestError.SecondHost { .. } | http1.client.RequestError.BadKey | http1.client.RequestError.BadProtocol { .. } => return refused()
+    }
+    let limits = http1.Limits { max_head: MAX_HEAD_BYTES, max_body: MAX_REFUSAL_BODY_BYTES }
+    let reader = http1.client.ResponseReader.upgrading(accept, protocols, limits)
+    let refusal = http1.client.ResponseReader.new("HEAD", limits)
+    wire.push(head.view_of())
+    Handshake { stage: .Running { request, reader, refusal, due_ns: now_ns.saturating_add(total_ns) } }
+}
+
+pub fn Handshake.received(mut handshake: Handshake, bytes: [u8]) {
+    match move std.mem.replace(mut handshake.stage, .Taken) {
+        .Running { request, reader, refusal, due_ns } => {
+            reader.push(bytes)
+            refusal.push(bytes)
+            if refusal.next() is .Some(.Complete { .. }) {
+                handshake.stage = .Ended { outcome: .Refused }
+            } else {
+                match reader.next() {
+                    .Some(event) => handshake.conclude(request, move event)
+                    .None => handshake.stage = .Running { request, reader, refusal, due_ns }
+                }
+            }
+        }
+        .Ended { outcome } => handshake.stage = .Ended { outcome }
+        .Taken => {}
+    }
+}
+
+pub fn Handshake.time_passed(mut handshake: Handshake, now_ns: u64) {
+    if handshake.stage is .Running { due_ns, .. } && now_ns >= due_ns {
+        handshake.stage = .Ended { outcome: .Refused }
+    }
+}
+
+pub fn Handshake.due_ns(handshake: Handshake) -> Option<u64> {
+    if handshake.stage is .Running { due_ns, .. } { return .Some(due_ns) }
+    .None
+}
+
+pub fn Handshake.take_outcome(mut handshake: Handshake) -> Option<Outcome> {
+    match move std.mem.replace(mut handshake.stage, .Taken) {
+        .Ended { outcome } => .Some(move outcome)
+        .Running { request, reader, refusal, due_ns } => {
+            handshake.stage = .Running { request, reader, refusal, due_ns }
+            .None
+        }
+        .Taken => .None
+    }
+}
+
+priv fn Handshake.conclude(mut handshake: Handshake, request: http1.client.ClientRequest, move event: http1.client.ResponseEvent) {
+    let outcome: Outcome = match move event {
+        .Upgrade { response, rest } => {
+            if local_upgrade.offer_taken(request, response) { .Opened { rest } } else { .Refused }
+        }
+        .Complete { .. } | .Failed { .. } => .Refused
+    }
+    handshake.stage = .Ended { outcome }
+}

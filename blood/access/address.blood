@@ -1,0 +1,48 @@
+namespace access
+
+priv fn parse_address(text: str) -> Option<std.sys.IpAddr> {
+    let parts = std.text.split(text, "%")
+    if parts.len() == 1u64 { return parse_literal(text) }
+    if parts.len() != 2u64 || parts[1u64].is_empty() || !parts[0u64].contains(":") { return .None }
+    parse_literal(parts[0u64])
+}
+
+priv fn parse_literal(text: str) -> Option<std.sys.IpAddr> {
+    try {
+        .Some(networks.unmapped(std.sys.IpAddr.parse(text)?))
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+priv fn is_trusted_proxy(ip: str) -> bool {
+    let .Some(address) = parse_address(ip) else { return false }
+    is_trusted_address(address)
+}
+
+priv fn is_trusted_address(address: std.sys.IpAddr) -> bool {
+    match address {
+        .V4(v4) => is_trusted_v4(v4)
+        .V6(v6) => is_trusted_v6(v6)
+    }
+}
+
+priv fn is_trusted_v4(address: std.sys.Ipv4Addr) -> bool {
+    let octets = address.octets()
+    let first = octets[0u64]
+    let second = octets[1u64]
+    address == std.sys.Ipv4Addr.LOCALHOST
+        || first == 10u8
+        || (first == 172u8 && second >= 16u8 && second <= 31u8)
+        || (first == 192u8 && second == 168u8)
+        || (first == 100u8 && second >= 64u8 && second <= 127u8)
+}
+
+priv fn is_trusted_v6(address: std.sys.Ipv6Addr) -> bool {
+    let octets = address.octets()
+    let first = octets[0u64]
+    address == std.sys.Ipv6Addr.LOCALHOST
+        || first == 0xfcu8
+        || first == 0xfdu8
+        || (first == 0xfeu8 && (octets[1u64] & 0xc0u8) == 0x80u8)
+}

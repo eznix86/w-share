@@ -1,0 +1,72 @@
+namespace deadlines
+
+pub const STALL_NS: u64 = 30_000_000_000u64
+
+pub const ANSWER_NS: u64 = 600_000_000_000u64
+
+pub const LINGER_NS: u64 = 5_000_000_000u64
+
+pub struct Deadlines {
+    priv alarms: alarms.Alarms,
+    priv answer_ends: Map<u64, u64>,
+    priv still: Map<u64, u64>,
+}
+
+pub fn Deadlines.new() -> Deadlines {
+    Deadlines { alarms: alarms.Alarms.new(), answer_ends: Map.new<u64, u64>(), still: Map.new<u64, u64>() }
+}
+
+pub fn Deadlines.waits(mut deadlines: Deadlines, connection: u64, now_ns: u64) {
+    if deadlines.still.contains(connection) { return }
+    deadlines.still.insert(connection, now_ns)
+    deadlines.arm(connection)
+}
+
+pub fn Deadlines.progressed(mut deadlines: Deadlines, connection: u64, now_ns: u64) {
+    if !deadlines.still.contains(connection) { return }
+    deadlines.still.insert(connection, now_ns)
+    deadlines.arm(connection)
+}
+
+pub fn Deadlines.may_try_again(deadlines: Deadlines, connection: u64, now_ns: u64) -> bool {
+    deadlines.still.contains(connection) && now_ns < (deadlines.answer_ends.lookup(connection) ?? std.u64.MAX)
+}
+
+pub fn Deadlines.drained(mut deadlines: Deadlines, connection: u64) {
+    if deadlines.still.remove(connection) is .Some(_) { deadlines.arm(connection) }
+}
+
+pub fn Deadlines.begin(mut deadlines: Deadlines, connection: u64, now_ns: u64) {
+    deadlines.answer_ends.insert(connection, now_ns + ANSWER_NS)
+    deadlines.waits(connection, now_ns)
+    deadlines.arm(connection)
+}
+
+pub fn Deadlines.linger(mut deadlines: Deadlines, connection: u64, now_ns: u64) {
+    deadlines.forget(connection)
+    deadlines.alarms.set(connection, now_ns + LINGER_NS)
+}
+
+pub fn Deadlines.forget(mut deadlines: Deadlines, connection: u64) {
+    let _ = deadlines.answer_ends.remove(connection)
+    let _ = deadlines.still.remove(connection)
+    deadlines.alarms.clear(connection)
+}
+
+pub fn Deadlines.take_due(mut deadlines: Deadlines, now_ns: u64) -> Option<u64> {
+    deadlines.alarms.take_due(now_ns)
+}
+
+pub fn Deadlines.next_due(deadlines: Deadlines) -> Option<u64> {
+    deadlines.alarms.next_due()
+}
+
+priv fn Deadlines.arm(mut deadlines: Deadlines, connection: u64) {
+    let due = deadlines.answer_ends.lookup(connection) ?? std.u64.MAX
+    if deadlines.still.lookup(connection) is .Some(since) { due = std.num.min<u64>(due, since + STALL_NS) }
+    if due == std.u64.MAX {
+        deadlines.alarms.clear(connection)
+    } else {
+        deadlines.alarms.set(connection, due)
+    }
+}

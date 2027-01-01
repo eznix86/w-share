@@ -1,0 +1,41 @@
+namespace qr.layout
+
+test "every version leaves room for its codewords and at most seven spare modules" {
+    let spare: Vec<u64> = []
+
+    for n in 1u8..=qr.version.LARGEST {
+        let version = qr.version.Version(n)
+        let layout = function_patterns(version)
+        spare.push(free_modules(layout) - qr.version.total_codewords(version) * 8u64)
+    }
+
+    let expected: Vec<u64> = [0, 7, 7, 7, 7, 7, 0, 0, 0]
+    assert spare == expected
+}
+
+priv fn free_modules(layout: Layout) -> u64 {
+    let count = 0u64
+    for y in 0u64..layout.reserved.side() {
+        for x in 0u64..layout.reserved.side() {
+            if !layout.reserved.is_dark(x, y) { count = count + 1u64 }
+        }
+    }
+    count
+}
+
+test "both copies of the format bits of mask 4 read as the standard table says" {
+    let modules = qr.matrix.Matrix.new(21u64)
+
+    write_format(mut modules, Mask(4u8))
+
+    let first = 0u32
+    let second = 0u32
+    for index in 0u64..15u64 {
+        let (x, y) = first_copy(index)
+        if modules.is_dark(x, y) { first = first | (1u32 << index.to_u32()) }
+        let (other_x, other_y) = second_copy(index, 21u64)
+        if modules.is_dark(other_x, other_y) { second = second | (1u32 << index.to_u32()) }
+    }
+    assert first == 26159u32
+    assert second == 26159u32
+}

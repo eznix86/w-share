@@ -1,0 +1,45 @@
+namespace header_join
+
+priv fn header(name: str, value: str) -> protocol.Header {
+    protocol.Header { name: name.clone(), value: value.clone() }
+}
+
+test "names are lowercased" {
+    let headers: Vec<protocol.Header> = [header("X-Trace-ID", "Ab")]
+
+    let combined = combined_headers(headers)
+
+    assert combined == [header("x-trace-id", "Ab")]
+}
+
+test "repeated values are joined with a comma in order" {
+    let headers: Vec<protocol.Header> = [header("accept", "a"), header("Accept", "b"), header("ACCEPT", "c")]
+
+    let combined = combined_headers(headers)
+
+    assert combined == [header("accept", "a, b, c")]
+}
+
+test "cookie parts are joined with a semicolon" {
+    let headers: Vec<protocol.Header> = [header("Cookie", "a=1"), header("cookie", "b=2")]
+
+    let combined = combined_headers(headers)
+
+    assert combined == [header("cookie", "a=1; b=2")]
+}
+
+test "the order of first appearance is kept" {
+    let headers: Vec<protocol.Header> = [header("zeta", "1"), header("alpha", "2"), header("zeta", "3"), header("mid", "4"), header("alpha", "5")]
+
+    let combined = combined_headers(headers)
+
+    assert combined == [header("zeta", "1, 3"), header("alpha", "2, 5"), header("mid", "4")]
+}
+
+test "no headers combine to no headers" {
+    let headers: Vec<protocol.Header> = []
+
+    let combined = combined_headers(headers)
+
+    assert combined.len() == 0u64
+}

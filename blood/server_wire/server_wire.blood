@@ -1,0 +1,189 @@
+namespace server_wire
+
+@derive(Copy)
+pub struct Limits {
+    pub turn_bytes: u64 = 1_048_576u64,
+    pub lookup_ns: u64 = 10_000_000_000u64,
+    pub tls_ns: u64 = 10_000_000_000u64,
+    pub finish_ns: u64 = 5_000_000_000u64,
+    pub total_ns: u64 = 60_000_000_000u64,
+}
+
+@derive(Copy)
+priv enum Securing {
+    Connecting { until_ns: u64 }
+    Shaking { since_ns: u64, until_ns: u64 }
+}
+
+pub struct Question {
+    priv host: str,
+}
+
+pub fn Question.host(question: Question) -> str { question.host.clone() }
+
+@derive(Copy)
+priv enum Deadline {
+    Login { at_ns: u64 }
+    Stop { at_ns: u64 }
+    Off
+}
+
+priv enum State {
+    Naming { until_ns: u64 }
+    Opening { line: checked_line.CheckedLine, dial: server_dial.Dial, securing: Securing }
+    Upgrading { line: checked_line.CheckedLine, dial: server_dial.Dial, link: server_link.ServerLink, trial: Trial, since_ns: u64 }
+    Committed { line: checked_line.CheckedLine, link: server_link.ServerLink }
+    Finishing { line: checked_line.CheckedLine, until_ns: u64 }
+    Done
+}
+
+pub struct ServerWire {
+    priv server: addresses.Server,
+    priv login: server_link.Login,
+    priv link_limits: server_link.Limits,
+    priv limits: Limits,
+    priv roots: std.sync.Shared<tls.TrustStore>,
+    priv wall: std.time.Timestamp,
+    priv state: State,
+    priv socket: socket_watch.SocketWatch,
+    priv question: Option<Question>,
+    priv deadline: Deadline,
+    priv events: Vec<server_link.LinkEvent>,
+    priv end: Option<server_link.End>,
+    priv stopping: bool,
+    priv socket_full: bool,
+}
+
+pub fn ServerWire.start(
+    move server: addresses.Server,
+    move login: server_link.Login,
+    move link_limits: server_link.Limits,
+    limits: Limits,
+    move roots: std.sync.Shared<tls.TrustStore>,
+    moment: server_dial.Moment,
+    after: socket_watch.LastAttempt,
+) -> ServerWire needs { std.sys.Net, tls.Tls } {
+    let host = server.host()
+    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(host)?) } catch { std.Malformed { .. } => .None }
+    let wire = ServerWire {
+        server: move server,
+        login: move login,
+        link_limits: move link_limits,
+        limits,
+        roots: move roots,
+        wall: moment.wall,
+        state: .Done,
+        socket: socket_watch.SocketWatch.after(after),
+        question: .None,
+        deadline: .Login { at_ns: moment.now_ns.saturating_add(limits.total_ns) },
+        events: [],
+        end: .None,
+        stopping: false,
+        socket_full: false,
+    }
+    match typed {
+        .Some(address) => wire.connect([address], moment.now_ns)
+        .None => {
+            wire.question = .Some(Question { host: move host })
+            wire.become(.Naming { until_ns: moment.now_ns.saturating_add(limits.lookup_ns) })
+        }
+    }
+    wire
+}
+
+pub fn ServerWire.take_question(mut wire: ServerWire) -> Option<Question> {
+    std.mem.replace(mut wire.question, .None)
+}
+
+pub fn ServerWire.answered(
+    mut wire: ServerWire,
+    move question: Question,
+    move outcome: lookup.Outcome,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    let Question { host } = move question
+    if !(wire.state is .Naming { .. }) || host != wire.server.host() { return }
+    match move outcome {
+        .Found { addresses } => wire.connect(move addresses, now_ns)
+        .NotFound => wire.end_with(.Failed { outcome: .NameNotFound })
+        .NoAnswer | .Other => wire.end_with(.Failed { outcome: .CouldNotConnect })
+    }
+}
+
+pub fn ServerWire.take_events(mut wire: ServerWire) -> Vec<server_link.LinkEvent> {
+    std.mem.replace(mut wire.events, [])
+}
+
+pub fn ServerWire.take_end(mut wire: ServerWire) -> Option<server_link.End> {
+    if !(wire.state is .Done) || wire.events.len() > 0u64 { return .None }
+    std.mem.replace(mut wire.end, .None)
+}
+
+pub fn ServerWire.queued(wire: ServerWire) -> u64 {
+    match wire.state {
+        .Committed { link, .. } => link.queued()
+        .Naming { .. } | .Opening { .. } | .Upgrading { .. } | .Finishing { .. } | .Done => 0u64
+    }
+}
+
+pub fn ServerWire.on_link<R>(
+    mut wire: ServerWire,
+    now_ns: u64,
+    use: (mut server_link.ServerLink) -> R,
+) -> Option<R> needs { std.sys.Net, tls.Tls } {
+    match move std.mem.replace(mut wire.state, .Done) {
+        .Committed { line, link } => {
+            let result = use(mut link)
+            wire.settle(move line, move link, now_ns)
+            .Some(move result)
+        }
+        other => {
+            wire.become(move other)
+            .None
+        }
+    }
+}
+
+pub fn ServerWire.stop(mut wire: ServerWire, now_ns: u64) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    if wire.stopping { return }
+    wire.stopping = true
+    wire.deadline = .Stop { at_ns: now_ns.saturating_add(wire.limits.finish_ns) }
+    match move std.mem.replace(mut wire.state, .Done) {
+        .Naming { .. } => wire.end_with(.Stopped)
+        .Opening { line, .. } => {
+            wire.discard(move line)
+            wire.end_with(.Stopped)
+        }
+        .Upgrading { line, .. } => {
+            wire.discard(move line)
+            wire.end_with(.Stopped)
+        }
+        .Committed { line, link } => {
+            link.close(now_ns)
+            wire.settle(move line, move link, now_ns)
+        }
+        .Finishing { line, until_ns } => wire.become(.Finishing { line: move line, until_ns })
+        .Done => if wire.end is .Some(_) { wire.end = .Some(.Stopped) }
+    }
+}
+
+pub fn ServerWire.close(move wire: ServerWire) -> socket_watch.LastAttempt needs { std.sys.Net, tls.Tls } {
+    let ServerWire { state, roots, socket, .. } = move wire
+    release(move state)
+    std.sync.Shared.release<tls.TrustStore>(move roots)
+    socket.last()
+}
+
+fn ServerWire.become(mut wire: ServerWire, move next: State) needs { std.sys.Net, tls.Tls } {
+    release(std.mem.replace(mut wire.state, move next))
+}
+
+priv fn release(move state: State) needs { std.sys.Net, tls.Tls } {
+    match move state {
+        .Opening { line, .. } => line.close()
+        .Upgrading { line, .. } => line.close()
+        .Committed { line, .. } => line.close()
+        .Finishing { line, .. } => line.close()
+        .Naming { .. } | .Done => {}
+    }
+}

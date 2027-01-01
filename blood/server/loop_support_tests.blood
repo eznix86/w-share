@@ -1,0 +1,456 @@
+namespace server
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv const PEER: str = "203.0.113.7"
+
+priv struct ScriptState {
+    events: Vec<str> = [],
+    ticks: Vec<u64> = [],
+    reads: Vec<u64> = [],
+    reads_at_tick: Vec<u64> = [],
+    sockets: Vec<u64> = [],
+}
+
+priv service Script {
+    fn reads_at_tick() -> Vec<u64>;
+    fn events() -> Vec<str>;
+    fn ticks() -> Vec<u64>;
+    fn reads() -> Vec<u64>;
+}
+
+priv layer Scripted: Sessions, Script {
+    let state: std.sync.Shared<std.sync.Mutex<ScriptState>> =
+        std.sync.Shared.new_mutex<ScriptState>(ScriptState {})
+
+    fn connected(connection: engine.ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64) {
+        let shown: str = if peer is .Some(address) { address.text() } else { "unknown" }
+        record(state, "connected ${connection.serial} $shown")
+    }
+    fn received(connection: engine.ConnectionId, bytes: [u8], now_ns: u64) -> Vec<engine.Output> {
+        let text = std.text.from_utf8(bytes.to_vec()) ?? "binary"
+        let shown: str = if text.len() > 40u64 { "${text.len()} bytes" } else { text.clone() }
+        record(state, "received ${connection.serial} $shown")
+        std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| {
+            st.reads.push(bytes.len())
+        })
+        if text == "socket:" {
+            std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| { st.sockets.push(connection.serial) })
+        }
+        script(connection, text)
+    }
+    fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "overflowed ${connection.serial}")
+        let is_socket = std.sync.Shared.with_mutex<ScriptState, bool>(state, |mut st: ScriptState| -> bool { st.sockets.contains(connection.serial) })
+        if !is_socket { return [] }
+        [.Send { to: connection, bytes: std.bytes.of_str("1013") }, .Finish { connection }]
+    }
+    fn took_bytes(connection: engine.ConnectionId, now_ns: u64) {
+        record(state, "alive ${connection.serial}")
+    }
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "resumed ${connection.serial}")
+        [.Send { to: connection, bytes: std.bytes.of_str("rest") }]
+    }
+    fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "disconnected ${connection.serial}")
+        []
+    }
+    fn time_passed(now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| {
+            st.ticks.push(now_ns)
+            st.reads_at_tick.push(st.reads.len())
+        })
+        []
+    }
+    fn input_ended(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "input ended ${connection.serial}")
+        []
+    }
+    fn congested(connection: engine.ConnectionId, is_congested: bool) {
+        record(state, "congested ${connection.serial} $is_congested")
+    }
+    fn stopping(now_ns: u64) -> Vec<engine.Output> {
+        record(state, "stopping")
+        []
+    }
+    fn reads_at_tick() -> Vec<u64> {
+        std.sync.Shared.with_mutex<ScriptState, Vec<u64>>(state, |mut st: ScriptState| -> Vec<u64> { st.reads_at_tick.clone() })
+    }
+    fn events() -> Vec<str> {
+        std.sync.Shared.with_mutex<ScriptState, Vec<str>>(state, |mut st: ScriptState| -> Vec<str> { st.events.clone() })
+    }
+    fn ticks() -> Vec<u64> {
+        std.sync.Shared.with_mutex<ScriptState, Vec<u64>>(state, |mut st: ScriptState| -> Vec<u64> { st.ticks.clone() })
+    }
+    fn reads() -> Vec<u64> {
+        std.sync.Shared.with_mutex<ScriptState, Vec<u64>>(state, |mut st: ScriptState| -> Vec<u64> { st.reads.clone() })
+    }
+}
+
+priv fn record(state: std.sync.Shared<std.sync.Mutex<ScriptState>>, event: str) {
+    std.sync.Shared.with_mutex<ScriptState, ()>(state, |mut st: ScriptState| {
+        st.events.push(event.clone())
+    })
+}
+
+priv fn argument(text: str, command: str) -> Option<str> {
+    if !text.starts_with(command) { return .None }
+    .Some(text[command.len()..text.len()].clone())
+}
+
+priv fn size(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0u64
+}
+
+priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output> {
+    let outputs: Vec<engine.Output> = []
+    if argument(text, "send:") is .Some(reply) {
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+    }
+    if argument(text, "flood:") is .Some(count) {
+        outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
+    }
+    if argument(text, "page:") is .Some(count) {
+        outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
+        outputs.push(.Resume { connection })
+    }
+    if argument(text, "switch:") is .Some(count) {
+        outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
+        outputs.push(.Upgraded { connection })
+    }
+    if argument(text, "finish:") is .Some(reply) {
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+        outputs.push(.Finish { connection })
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str("late") })
+    }
+    if argument(text, "flood-finish:") is .Some(count) {
+        outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
+        outputs.push(.Finish { connection })
+    }
+    if argument(text, "twice:") is .Some(reply) {
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+        outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
+    }
+    if text == "register:" {
+        outputs.push(.Registered { connection })
+    }
+    if text == "resume:" {
+        outputs.push(.Resume { connection })
+    }
+    if text == "idle:" {
+        outputs.push(.Proven { connection })
+        outputs.push(.Idle { connection })
+    }
+    if text == "prove:" {
+        outputs.push(.Proven { connection })
+    }
+    if argument(text, "end:") is .Some(serial) {
+        outputs.push(.Finish { connection: engine.ConnectionId { serial: size(serial) } })
+    }
+    if argument(text, "log:") is .Some(line) {
+        outputs.push(.Log { entry: saying(line) })
+    }
+    if argument(text, "stranger:") is .Some(reply) {
+        outputs.push(.Send { to: engine.ConnectionId { serial: 999u64 }, bytes: std.bytes.of_str(reply) })
+        outputs.push(.Finish { connection: engine.ConnectionId { serial: 999u64 } })
+    }
+    outputs
+}
+
+priv layer FixedPeers: Peers {
+    fn address(socket: std.os.Fd) -> Option<std.sys.IpAddr> {
+        .Some(.V4(std.sys.Ipv4Addr.from_octets([203u8, 0u8, 113u8, 7u8])))
+    }
+}
+
+priv struct FaultState {
+    accept_failures: Vec<i32> = [],
+    accept_calls: u64 = 0u64,
+    send_cap: u64 = 1_000_000_000u64,
+    stalled: bool = false,
+    broken_reads: bool = false,
+    broken_writes: bool = false,
+    read_sizes: Vec<u64> = [],
+    send_calls: u64 = 0u64,
+    refused_registrations: u64 = 0u64,
+    sends_before_last_read: u64 = 0u64,
+    batch: u64 = 64u64,
+    poll_cost_ns: u64 = 0u64,
+    read_cost_ns: u64 = 0u64,
+    deaf: bool = false,
+}
+
+@derive(Copy)
+priv struct SendRule {
+    cap: u64,
+    stalled: bool,
+    broken: bool,
+}
+
+priv shareable service Faults {
+    fn fail_accepts(code: i32, times: u64);
+    fn accept_calls() -> u64;
+    fn limit_sends(cap: u64);
+    fn stall_sends(on: bool);
+    fn break_next_read();
+    fn break_next_write();
+    fn next_accept_failure() -> i32;
+    fn next_send_rule() -> SendRule;
+    fn take_broken_read() -> bool;
+    fn note_read(size: u64);
+    fn read_sizes() -> Vec<u64>;
+    fn send_calls() -> u64;
+    fn refuse_registrations(times: u64);
+    fn take_refused_registration() -> bool;
+    fn sends_before_last_read() -> u64;
+    fn set_batch(size: u64);
+    fn batch() -> u64;
+    fn set_poll_cost(ns: u64);
+    fn poll_cost() -> u64;
+    fn set_read_cost(ns: u64);
+    fn read_cost() -> u64;
+    fn hide_writable();
+    fn hides_writable() -> bool;
+}
+
+priv layer FaultStore: Faults {
+    let state: std.sync.Shared<std.sync.Mutex<FaultState>> =
+        std.sync.Shared.new_mutex<FaultState>(FaultState {})
+
+    fn fail_accepts(code: i32, times: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| {
+            for _ in 0u64..times {
+                st.accept_failures.push(code)
+            }
+        })
+    }
+    fn accept_calls() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.accept_calls })
+    }
+    fn limit_sends(cap: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.send_cap = cap })
+    }
+    fn stall_sends(on: bool) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.stalled = on })
+    }
+    fn break_next_read() {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.broken_reads = true })
+    }
+    fn break_next_write() {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.broken_writes = true })
+    }
+    fn next_accept_failure() -> i32 {
+        std.sync.Shared.with_mutex<FaultState, i32>(state, |mut st: FaultState| -> i32 {
+            st.accept_calls += 1u64
+            st.accept_failures.pop() ?? 0i32
+        })
+    }
+    fn next_send_rule() -> SendRule {
+        std.sync.Shared.with_mutex<FaultState, SendRule>(state, |mut st: FaultState| -> SendRule {
+            st.send_calls += 1u64
+            let rule = SendRule { cap: st.send_cap, stalled: st.stalled, broken: st.broken_writes }
+            st.broken_writes = false
+            rule
+        })
+    }
+    fn send_calls() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.send_calls })
+    }
+    fn refuse_registrations(times: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.refused_registrations = times })
+    }
+    fn take_refused_registration() -> bool {
+        std.sync.Shared.with_mutex<FaultState, bool>(state, |mut st: FaultState| -> bool {
+            if st.refused_registrations == 0u64 { return false }
+            st.refused_registrations -= 1u64
+            true
+        })
+    }
+    fn take_broken_read() -> bool {
+        std.sync.Shared.with_mutex<FaultState, bool>(state, |mut st: FaultState| -> bool {
+            let broken = st.broken_reads
+            st.broken_reads = false
+            broken
+        })
+    }
+    fn note_read(size: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { 
+            st.read_sizes.push(size)
+            st.sends_before_last_read = st.send_calls
+        })
+    }
+    fn sends_before_last_read() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.sends_before_last_read })
+    }
+    fn set_batch(size: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.batch = size })
+    }
+    fn batch() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.batch })
+    }
+    fn set_poll_cost(ns: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.poll_cost_ns = ns })
+    }
+    fn poll_cost() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.poll_cost_ns })
+    }
+    fn set_read_cost(ns: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.read_cost_ns = ns })
+    }
+    fn read_cost() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.read_cost_ns })
+    }
+    fn hide_writable() {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.deaf = true })
+    }
+    fn hides_writable() -> bool {
+        std.sync.Shared.with_mutex<FaultState, bool>(state, |mut st: FaultState| -> bool { st.deaf })
+    }
+    fn read_sizes() -> Vec<u64> {
+        std.sync.Shared.with_mutex<FaultState, Vec<u64>>(state, |mut st: FaultState| -> Vec<u64> { st.read_sizes.clone() })
+    }
+}
+
+priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults, std.sim.ClockCtrl } {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if !addr.is_v6() { return std.sys.Net.listen(addr, options)? }
+        std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), addr.port()), std.sys.ListenOptions { backlog: options.backlog })?
+    }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        let code = Faults.next_accept_failure()
+        if code != 0i32 { fail std.sys.io_of(code, "") }
+        std.sys.Net.accept_nonblocking(listener)?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let rule = Faults.next_send_rule()
+        if rule.broken { fail std.sys.io_of(std.os.EPIPE, "") }
+        if rule.stalled { fail std.sys.io_of(std.os.EAGAIN, "") }
+        let end = from + std.num.min<u64>(rule.cap, tx.len() - from)
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(tx.view_of()[0u64..end])
+        std.sys.Net.send_from(fd, part, from)?
+    }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if Faults.take_broken_read() { fail std.sys.io_of(std.os.ECONNRESET, "") }
+        let size = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        Faults.note_read(size)
+        std.sim.ClockCtrl.advance(Faults.read_cost())
+        size
+    }
+    ..
+}
+
+priv layer FaultyPoll: std.sys.Poll needs { std.sys.Poll, Faults, std.sim.ClockCtrl } {
+    fn batch_capacity() -> u64 {
+        Faults.batch()
+    }
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        if Faults.take_refused_registration() { fail std.sys.io_of(std.os.ENOMEM, "") }
+        std.sys.Poll.register(mut p, fd, token, interest)?
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let ready: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut p, mut ready, timeout_ns)?
+        std.sim.ClockCtrl.advance(Faults.poll_cost())
+        out.clear()
+        for index in 0u64..std.num.min<u64>(ready.len(), Faults.batch()) {
+            let event = ready[index]
+            if Faults.hides_writable() { event.writable = false }
+            out.push(event)
+        }
+        out.len()
+    }
+    ..
+}
+
+priv layer Simulated = {
+    std.sim.SimTapeStore,
+    std.sim.SimClockStore,
+    std.sim.SimNetStore,
+    std.sim.SimClock,
+    std.sim.SimNet,
+    FaultStore,
+    FaultyNet,
+    std.sim.SimPoll,
+    FaultyPoll,
+    std.sys.Signals.Test,
+    std.sys.Stdio.Capture,
+    FixedPeers,
+    Scripted,
+    KeptLog,
+}
+
+priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
+    started_with(Limits.standard())?
+}
+
+priv fn started_with(limits: Limits) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
+    let listening = listen_on(0u16)?
+    open_server(move listening, limits, "share.test", .From { lowest: .Info })?
+}
+
+priv fn turns(mut server: Server, count: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    for _ in 0u64..count {
+        assert turn(mut server)?
+    }
+}
+
+priv fn port_of(server: Server) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(listener) = server.listener else { fail std.sys.io_of(std.os.EINVAL, "") }
+    std.sys.Net.local_port(listener)?
+}
+
+priv fn dial(server: Server) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = port_of(server)?
+    let socket = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    socket
+}
+
+priv fn say(socket: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(socket, std.bytes.of_str(text).view_of())?
+}
+
+priv fn say_and_leave(server: Server, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = dial(server)?
+    defer std.sys.Net.close_quiet(move socket)
+    say(socket, text)?
+}
+
+priv struct Heard {
+    bytes: std.bytes.Bytes,
+    closed: bool,
+}
+
+priv fn hear(socket: std.os.Fd) -> Heard needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    let closed = false
+    loop {
+        try {
+            if std.sys.Net.recv(socket, mut bytes)? == 0u64 {
+                closed = true
+                break
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                closed = kind != .WouldBlock
+                break
+            }
+        }
+    }
+    Heard { bytes: move bytes, closed }
+}
+
+priv fn heard_text(heard: Heard) -> str {
+    std.text.from_utf8(heard.bytes.view_of().to_vec()) ?? "not text"
+}
+
+priv fn count_of(events: Vec<str>, wanted: str) -> u64 {
+    let found: u64 = 0u64
+    for event in events {
+        if event == wanted { found += 1u64 }
+    }
+    found
+}

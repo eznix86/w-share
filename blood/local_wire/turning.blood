@@ -1,0 +1,103 @@
+namespace local_wire
+
+priv const PIECE_BYTES: u64 = 65_536u64
+
+fn LocalWire.turn(
+    mut wire: LocalWire,
+    event: Option<std.sys.PollEvent>,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    match move std.mem.replace(mut wire.link, .Closed) {
+        .Trying { line, dial, securing } => wire.try_on(advanced(move line, event), move dial, securing, now_ns)
+        .Committed { line } => {
+            let touched = true
+            let (after, _) = wire.exchange(advanced(move line, event), mut touched, now_ns)
+            wire.become(.Committed { line: move after })
+            let progress = wire.work.collect(mut wire.results)
+            wire.settle(progress, now_ns)
+        }
+        .Ending { line, until_ns } => wire.end_on(advanced(move line, event), until_ns, now_ns)
+        .Closed => {}
+    }
+}
+
+priv fn advanced(
+    move line: line.Line,
+    event: Option<std.sys.PollEvent>,
+) -> line.Line needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
+    match event {
+        .Some(ready) => line.advance(ready)
+        .None => move line
+    }
+}
+
+fn LocalWire.exchange(
+    mut wire: LocalWire,
+    move line: line.Line,
+    mut touched: bool,
+    now_ns: u64,
+) -> (line.Line, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    let (read_line, lost) = wire.read_waiting(move line, mut touched, now_ns)
+    if lost is .Some(_) { return (move read_line, move lost) }
+    let (written_line, refused) = wire.write_waiting(move read_line, mut touched)
+    if refused is .None { wire.work.time_passed(now_ns) }
+    (move written_line, move refused)
+}
+
+fn LocalWire.read_waiting(
+    mut wire: LocalWire,
+    move line: line.Line,
+    mut touched: bool,
+    now_ns: u64,
+) -> (line.Line, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    if wire.reading is .Paused { return (move line, .None) }
+    let left = wire.limits.turn_bytes
+    let into = std.bytes.Bytes.new()
+    loop (current: line.Line = line) {
+        if left == 0u64 { break (move current, .None) }
+        into.clear()
+        let (next, result) = current.read(mut into, std.num.min(PIECE_BYTES, left))
+        match move result {
+            .Data { .. } => {
+                touched = true
+                left = left.saturating_sub(into.len())
+                wire.moved += into.len()
+                wire.work.received(into.view_of(), now_ns)
+                continue(move next)
+            }
+            .Waiting => break (move next, .None)
+            .Ended => {
+                if !touched { break (move next, .Some(.Reset)) }
+                wire.work.input_ended(.Clean)
+                break (move next, .None)
+            }
+            .Failed { failure } => {
+                if !touched { break (move next, .Some(move failure)) }
+                wire.work.input_ended(.Cut)
+                break (move next, .None)
+            }
+        }
+    }
+}
+
+fn LocalWire.write_waiting(
+    mut wire: LocalWire,
+    move line: line.Line,
+    mut touched: bool,
+) -> (line.Line, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    if !(line.phase() is .Open) || wire.work.unsent_len() == 0u64 { return (move line, .None) }
+    let piece = wire.work.next_bytes(wire.limits.turn_bytes)
+    let (next, result) = line.write(piece.view_of())
+    match move result {
+        .Accepted { n } => if n > 0u64 {
+            touched = true
+            wire.moved += n
+            wire.work.sent(n)
+        }
+        .Failed { failure } => {
+            if !touched { return (move next, .Some(move failure)) }
+            wire.work.write_failed()
+        }
+    }
+    (move next, .None)
+}

@@ -1,0 +1,23 @@
+namespace lookup
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Ticket { number: u64 }
+
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    Found { addresses: Vec<std.sys.IpAddr> }
+    NotFound
+    NoAnswer
+    Other
+}
+
+pub struct Job {
+    pub ticket: Ticket,
+    pub host: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Answer {
+    pub ticket: Ticket,
+    pub outcome: Outcome,
+}

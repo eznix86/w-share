@@ -1,0 +1,79 @@
+namespace w
+
+test "help goes to stdout with exit code 0" {
+    let words: Vec<str> = ["--help"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 0u8
+    assert result.out.starts_with("Usage: w-share [options] [command]\n")
+    assert result.err == ""
+}
+
+test "no command shows the help on stderr with exit code 1" {
+    let words: Vec<str> = []
+
+    let result = ran(words, .None)?
+
+    assert result.code == 1u8
+    assert result.out == ""
+    assert result.err.starts_with("Usage: w-share [options] [command]\n")
+}
+
+test "a missing required option goes to stderr with exit code 1" {
+    let words: Vec<str> = ["serve"]
+
+    let result = ran(words, .Some("secret"))?
+
+    assert result.code == 1u8
+    assert result.out == ""
+    assert result.err == "error: required option '--domain <domain>' not specified\n"
+}
+
+test "the token never appears, also when it is given as an argument" {
+    let lines: Vec<Vec<str>> = [
+        ["hunter2"],
+        ["-hunter2"],
+        ["--hunter2"],
+        ["help", "hunter2"],
+        ["version", "hunter2"],
+        ["completion", "hunter2"],
+        ["uninstall", "hunter2"],
+        ["update", "hunter2"],
+        ["update", "--hunter2"],
+        ["config", "hunter2"],
+        ["config", "--token=hunter2"],
+        ["serve", "hunter2"],
+        ["serve", "--hunter2"],
+        ["serve", "--token", "hunter2"],
+        ["serve", "--token=hunter2"],
+        ["serve", "--domain", "a", "--port", "hunter2"],
+        ["serve", "--domain", "a", "--port=hunter2"],
+        ["serve", "--domain", "a", "--client-ip-header", "bad hunter2"],
+    ]
+    let shown: str = ""
+    let refused: u64 = 0u64
+
+    for line in lines {
+        let result = ran(line.clone(), .Some("hunter2"))?
+        shown.push(result.out)
+        shown.push(result.err)
+        if result.code == 1u8 { refused += 1u64 }
+    }
+
+    assert !shown.contains("hunter2")
+    assert refused == 18u64
+}
+
+test "a port that is taken goes to stderr with exit code 1" {
+    provide { Machine } {
+        let taken = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), 8080u16), std.sys.ListenOptions { backlog: 1i32 })?
+        defer std.sys.Net.close_quiet(move taken)
+        let words: Vec<str> = ["serve", "--domain", "a"]
+
+        let result = ran_here(words, .Some("secret"))?
+
+        assert result.code == 1u8
+        assert result.err.starts_with("error: cannot listen on port 8080: ")
+    }
+}

@@ -1,0 +1,9 @@
+Usage: w-share completion [options] <shell>
+
+Generate shell completion script
+
+Arguments:
+  shell       Shell to generate completions for: bash, zsh, or fish
+
+Options:
+  -h, --help  display help for command

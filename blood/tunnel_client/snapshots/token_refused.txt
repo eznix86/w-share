@@ -1,0 +1,2 @@
+session
+say The server refused the token. Run w-share config to set the right one.

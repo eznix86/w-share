@@ -1,0 +1,16 @@
+namespace one_session
+
+fn start_wire(config: Config, move name: Option<str>, after: socket_watch.LastAttempt, now_ns: u64) -> server_wire.ServerWire
+    needs { std.sys.Net, std.sys.Clock, tls.Tls }
+{
+    let moment = server_dial.Moment { now_ns, wall: std.sys.Clock.wall() }
+    server_wire.ServerWire.start(
+        config.server.clone(),
+        login_of(config, move name),
+        server_link.Limits {},
+        server_wire.Limits {},
+        config.roots.share(),
+        moment,
+        after,
+    )
+}

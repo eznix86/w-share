@@ -1,0 +1,111 @@
+namespace engine
+
+test "the second of two pipelined requests waits for the answer to the first" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+    assert messages_to(outputs, 1u64).contains("/one")
+}
+
+test "pipelined requests are answered in their order" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+
+    let after_first = goes_on(mut d, 2u64, reply(mut d, first, "one"))
+    let second = request_ids_to(after_first, 1u64).get_cloned(0u64) ?? "none"
+    let after_second = reply(mut d, second, "two")
+
+    assert sent_to(after_first, 2u64).ends_with("\r\n\r\none")
+    assert messages_to(after_first, 1u64).contains("/two")
+    assert sent_to(after_second, 2u64).ends_with("\r\n\r\ntwo")
+}
+
+test "a local answer and a pipelined forwarded request keep their order" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = goes_on(mut d, 2u64, feed(mut d, 2u64, "${get("nobody.share.test", "/", "")}${visit("/two")}"))
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 404 \r\n")
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "exactly 64 KiB buffered behind a waiting request are kept" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let flood = Vec.filled(65_536u64, 'a')
+
+    let outputs = feed_bytes(mut d, 2u64, flood.view_of())
+
+    assert !finished(outputs, 2u64)
+}
+
+test "more than 64 KiB buffered behind a waiting request finish the connection" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let flood = Vec.filled(65_537u64, 'a')
+
+    let outputs = feed_bytes(mut d, 2u64, flood.view_of())
+
+    assert finished(outputs, 2u64)
+}
+
+test "more than 64 KiB behind a request in the same read finish the connection" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let bytes = std.bytes.of_str(visit("/"))
+    for _index in 0u64..65_537u64 {
+        bytes.push('a')
+    }
+
+    let outputs = feed_bytes(mut d, 2u64, bytes.view_of())
+
+    assert finished(outputs, 2u64)
+}
+
+test "a body over 64 KiB is not counted as bytes behind its request" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let bytes = std.bytes.of_str("POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 100000\r\n\r\n")
+    for _index in 0u64..100_000u64 {
+        bytes.push('a')
+    }
+
+    let outputs = feed_bytes(mut d, 2u64, bytes.view_of())
+
+    assert !finished(outputs, 2u64)
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+}
+
+test "a request with a body and the next request in one read are both forwarded" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc${visit("/two")}")
+
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
+
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "a chunked body reaches the tunnel whole and the next request follows" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let first = feed(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-trail: 1\r\n\r\n${visit("/two")}")
+    let outputs = goes_on(mut d, 2u64, reply(mut d, "r1", "one"))
+
+    assert messages_to(first, 1u64).contains("\"bodyBase64\":\"YWJj\"")
+    assert messages_to(outputs, 1u64).contains("/two")
+}
+
+test "an upgrade after a request on the same connection opens a socket" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${upgrade("alpha.share.test", "/live")}")
+
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
+
+    assert sent_to(outputs, 2u64).contains("HTTP/1.1 101 \r\n")
+    assert messages_to(outputs, 1u64).contains("\"type\":\"ws-proxy-open\"")
+}

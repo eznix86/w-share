@@ -1,0 +1,34 @@
+namespace lookup
+
+pub service Resolver {
+    fn start(job: Job);
+    fn finished() -> Option<Answer>;
+}
+
+pub fn Questions.ask(mut questions: Questions, host: str, now_ns: u64) -> Ticket needs { Resolver } {
+    questions.asked_by(.Server, host, now_ns)
+}
+
+pub fn Questions.ask_for_the_local_site(mut questions: Questions, host: str, now_ns: u64) -> Ticket needs { Resolver } {
+    questions.asked_by(.Local, host, now_ns)
+}
+
+priv fn Questions.asked_by(mut questions: Questions, side: Side, host: str, now_ns: u64) -> Ticket needs { Resolver } {
+    let ticket = add(mut questions, side, host, now_ns)
+    start_waiting(mut questions, now_ns)
+    ticket
+}
+
+pub fn Questions.take(mut questions: Questions, now_ns: u64) -> Option<Answer> needs { Resolver } {
+    while Resolver.finished() is .Some(answer) {
+        finish(mut questions, move answer, now_ns)
+    }
+    start_waiting(mut questions, now_ns)
+    settled(mut questions, now_ns)
+}
+
+priv fn start_waiting(mut questions: Questions, now_ns: u64) needs { Resolver } {
+    while next_job(mut questions, now_ns) is .Some(job) {
+        Resolver.start(job)
+    }
+}

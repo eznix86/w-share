@@ -1,0 +1,82 @@
+namespace names
+
+priv layer Counted: std.sys.Random {
+    let calls: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let call = std.sync.Shared.with_mutex<u64, u64>(calls, |mut count: u64| -> u64 {
+            count += 1u64
+            count
+        })
+        std.rand.stream_bytes(call, n)
+    }
+}
+
+priv layer Broken: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+priv layer Short: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(1u64, n - 1u64)
+    }
+}
+
+priv fn text_of(name: Option<protocol.RequestedName>) -> str {
+    let .Some(given) = name else { return "none" }
+    let text: str = given.clone()
+    text
+}
+
+test "a random name is 32 hex characters of Random" {
+    provide { Counted, Names.Random } {
+        let expected = std.enc.hex_str(std.rand.stream_bytes(1u64, 16u64).view_of())
+
+        let name = text_of(Names.fresh())
+
+        assert expected.len() == 32u64
+        assert name == expected
+    }
+}
+
+test "two random names differ" {
+    provide { Counted, Names.Random } {
+        let first = text_of(Names.fresh())
+
+        let second = text_of(Names.fresh())
+
+        assert first != "none"
+        assert first != second
+    }
+}
+
+test "without Random there is no name" {
+    provide { Broken, Names.Random } {
+        let name = Names.fresh()
+
+        assert name.is_none()
+    }
+}
+
+test "too few random bytes give no name" {
+    provide { Short, Names.Random } {
+        let name = Names.fresh()
+
+        assert name.is_none()
+    }
+}
+
+test "listed names are given in their order and then none" {
+    provide { Names.Listed(["amber", "birch"]) } {
+        let first = text_of(Names.fresh())
+        let second = text_of(Names.fresh())
+
+        let third = text_of(Names.fresh())
+
+        assert first == "amber"
+        assert second == "birch"
+        assert third == "none"
+    }
+}

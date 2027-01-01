@@ -1,0 +1,32 @@
+namespace local_site
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TunnelAuth { Open, Protected }
+
+pub struct LocalSite {
+    pub target: addresses.Target,
+    pub host_mode: host_header.HostMode,
+    pub tunnel_auth: TunnelAuth,
+}
+
+pub fn request_headers(site: LocalSite, tunnel_headers: Vec<protocol.Header>) -> Vec<http1.Header> {
+    let forwarded = protocol.header_value(tunnel_headers, "x-forwarded-host")
+    let host = host_header.forward_host(site.host_mode, host_header.HostText(site.target.host_header.clone()), forwarded)
+    let fields: Vec<http1.Header> = [http1.Header { name: "Host", value: move host }]
+    let listed = headers.listed_in([header.value.clone() for header in tunnel_headers if headers.same_name(header.name, "connection")])
+    for header in tunnel_headers {
+        if !is_replaced(header.name) && !is_tunnel_password(site.tunnel_auth, header.name) && !headers.is_hop_by_hop(header.name) && !listed.has(header.name) {
+            fields.push(http1.Header { name: header.name.clone(), value: header.value.clone() })
+        }
+    }
+    fields.push(http1.Header { name: "Accept-Encoding", value: "identity" })
+    fields
+}
+
+priv fn is_replaced(name: str) -> bool {
+    headers.same_name(name, "host") || headers.same_name(name, "content-length") || headers.same_name(name, "accept-encoding")
+}
+
+priv fn is_tunnel_password(auth: TunnelAuth, name: str) -> bool {
+    auth is .Protected && headers.same_name(name, "authorization")
+}

@@ -1,0 +1,232 @@
+namespace http1.client
+
+priv const KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+
+priv fn host_only() -> Vec<http1.Header> { [http1.Header { name: "Host", value: "app.test" }] }
+
+priv fn ordinary(method: str, target: str, move headers: Vec<http1.Header>, body: str) -> ClientRequest {
+    ClientRequest {
+        method: method.clone(),
+        target: target.clone(),
+        headers,
+        form: .Ordinary { body: std.bytes.of_str(body) },
+    }
+}
+
+priv fn websocket(method: str, move headers: Vec<http1.Header>, key: str, move protocols: Vec<str>) -> ClientRequest {
+    ClientRequest { method: method.clone(), target: "/ws", headers, form: .Websocket { key: key.clone(), protocols } }
+}
+
+priv fn written_request(request: ClientRequest) -> str fails { RequestError, std.Malformed } {
+    encode_request(request)?.to_str()?
+}
+
+priv fn request_refusal(request: ClientRequest) -> Option<RequestError> {
+    match try encode_request(request) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+test "a request carries its method, target, headers in order, the given Host and the body" {
+    let headers: Vec<http1.Header> = [
+        http1.Header { name: "X-A", value: "1" },
+        http1.Header { name: "Host", value: "my-app.test:8443" },
+        http1.Header { name: "Cookie", value: "a" },
+        http1.Header { name: "Cookie", value: "b" },
+    ]
+
+    let text = written_request(ordinary("POST", "/p?q=1", headers, "hello"))?
+
+    assert text == "POST /p?q=1 HTTP/1.1\r\nX-A: 1\r\nHost: my-app.test:8443\r\nCookie: a\r\nCookie: b\r\nContent-Length: 5\r\n\r\nhello"
+}
+
+test "a request without a body announces zero only for methods that expect one" {
+    let cases: [(str, str); 7] = [
+        ("GET", ""),
+        ("HEAD", ""),
+        ("DELETE", ""),
+        ("OPTIONS", ""),
+        ("POST", "Content-Length: 0\r\n"),
+        ("PUT", "Content-Length: 0\r\n"),
+        ("PATCH", "Content-Length: 0\r\n"),
+    ]
+    for (method, length) in cases {
+        let request = ordinary(method, "/", host_only(), "")
+
+        let text = written_request(request)?
+
+        assert text == "$method / HTTP/1.1\r\nHost: app.test\r\n${length}\r\n"
+    }
+}
+
+test "a GET or HEAD with a body announces its length" {
+    for method in ["GET", "HEAD"] {
+        let request = ordinary(method, "/", host_only(), "ab")
+
+        let text = written_request(request)?
+
+        assert text == "$method / HTTP/1.1\r\nHost: app.test\r\nContent-Length: 2\r\n\r\nab"
+    }
+}
+
+test "the target goes out byte for byte" {
+    for target in ["//192.168.1.10/admin", "/a/../b%2F?x=%zz&y=[1]", "/~!$&'()*+,;=:@|{}^`\\\"<>"] {
+        let request = ordinary("GET", target, host_only(), "")
+
+        let text = written_request(request)?
+
+        assert text == "GET $target HTTP/1.1\r\nHost: app.test\r\n\r\n"
+    }
+}
+
+test "a target that is not a plain path is refused" {
+    let targets = ["", "*", "a/b", "http://a/", " /", "/a b", "/a\r\nX: 1", "/a\t", "/\u{7f}", "/é", "/a#b"]
+    for target in targets {
+        let request = ordinary("GET", target, host_only(), "")
+
+        let error = request_refusal(request)
+
+        assert error == .Some(RequestError.BadTarget)
+    }
+}
+
+test "a method that is not a token, or is CONNECT, is refused" {
+    for method in ["", "GE T", "GET\r\n", "G\u{e9}T", "(GET)", "CONNECT"] {
+        let request = ordinary(method, "/", host_only(), "")
+
+        let error = request_refusal(request)
+
+        assert error == .Some(RequestError.BadMethod)
+    }
+}
+
+test "a header name that is not a token is refused with its place" {
+    for name in ["", "a b", "a:", "a\r\nb", "é"] {
+        let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: name.clone(), value: "1" }]
+
+        let error = request_refusal(ordinary("GET", "/", headers, ""))
+
+        assert error == .Some(RequestError.BadHeaderName { index: 1 })
+    }
+}
+
+test "a header value with a line break, a control or a character above one byte is refused" {
+    for value in ["a\r\nX-Evil: 1", "a\n", "a\r", "a\0", "a\u{7f}", "€"] {
+        let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: "X", value: value.clone() }]
+
+        let error = request_refusal(ordinary("GET", "/", headers, ""))
+
+        assert error == .Some(RequestError.BadHeaderValue { index: 1 })
+    }
+}
+
+test "a header value in Latin-1 goes out as one byte for each character" {
+    let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: "X", value: "é" }]
+
+    let wire = encode_request(ordinary("GET", "/", headers, ""))?
+
+    let expected = std.bytes.of_str("GET / HTTP/1.1\r\nHost: a\r\nX: ")
+    expected.push(233u8)
+    expected.push_str("\r\n\r\n")
+    assert wire == expected
+}
+
+test "a Host that the server side would refuse is refused" {
+    for host in ["", "a b", "a:0", "a:99999", "[::1", "a/b"] {
+        let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: host.clone() }]
+
+        let error = request_refusal(ordinary("GET", "/", headers, ""))
+
+        assert error == .Some(RequestError.BadHeaderValue { index: 0 })
+    }
+}
+
+test "a request without a Host is refused" {
+    let request = ordinary("GET", "/", [], "")
+
+    let error = request_refusal(request)
+
+    assert error == .Some(RequestError.MissingHost)
+}
+
+test "a second Host is refused, whatever its case" {
+    let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: "hOsT", value: "a" }]
+
+    let error = request_refusal(ordinary("GET", "/", headers, ""))
+
+    assert error == .Some(RequestError.SecondHost { index: 1 })
+}
+
+test "the framing headers and Upgrade belong to the encoder" {
+    for name in ["content-length", "Transfer-Encoding", "UPGRADE"] {
+        let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: name.clone(), value: "0" }]
+
+        let error = request_refusal(ordinary("POST", "/", headers, ""))
+
+        assert error == .Some(RequestError.ReservedHeader { index: 1 })
+    }
+}
+
+test "a Connection header of an ordinary request goes out" {
+    let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: "Connection", value: "close" }]
+
+    let text = written_request(ordinary("GET", "/", headers, ""))?
+
+    assert text == "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+}
+
+test "an upgrade writes the handshake with the key of the caller" {
+    let request = websocket("GET", host_only(), KEY, [])
+
+    let text = written_request(request)?
+
+    assert text == "GET /ws HTTP/1.1\r\nHost: app.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $KEY\r\n\r\n"
+}
+
+test "an upgrade lists its subprotocols in one header, in order" {
+    let request = websocket("GET", host_only(), KEY, ["chat", "v2.json"])
+
+    let text = written_request(request)?
+
+    assert text.ends_with("Sec-WebSocket-Key: $KEY\r\nSec-WebSocket-Protocol: chat, v2.json\r\n\r\n")
+}
+
+test "a subprotocol that is not a token is refused with its place" {
+    for protocol in ["", "a,b", "a b", "a\r\n"] {
+        let request = websocket("GET", host_only(), KEY, ["ok", protocol.clone()])
+
+        let error = request_refusal(request)
+
+        assert error == .Some(RequestError.BadProtocol { index: 1 })
+    }
+}
+
+test "a key that is not sixteen bytes in base64 is refused" {
+    let keys = ["", "abc", "dGhlIHNhbXBsZSBub25jZQ=", "dGhlIHNhbXBsZSBub25jZQAA", "dGhlIHNhbXBsZSBub25j\r\n==", "dGhlIHNhbXBsZSBub25j-Q=="]
+    for key in keys {
+        let request = websocket("GET", host_only(), key, [])
+
+        let error = request_refusal(request)
+
+        assert error == .Some(RequestError.BadKey)
+    }
+}
+
+test "an upgrade with another method than GET is refused" {
+    let request = websocket("POST", host_only(), KEY, [])
+
+    let error = request_refusal(request)
+
+    assert error == .Some(RequestError.BadMethod)
+}
+
+test "the handshake headers belong to the encoder in an upgrade" {
+    for name in ["Connection", "Sec-WebSocket-Key", "sec-websocket-version", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions", "Upgrade"] {
+        let headers: Vec<http1.Header> = [http1.Header { name: "Host", value: "a" }, http1.Header { name: name.clone(), value: "x" }]
+
+        let error = request_refusal(websocket("GET", headers, KEY, []))
+
+        assert error == .Some(RequestError.ReservedHeader { index: 1 })
+    }
+}

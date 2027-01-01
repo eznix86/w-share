@@ -1,0 +1,33 @@
+namespace welcome
+
+priv const NO_QR: str = "This URL does not fit in a QR code."
+
+@derive(std.Eq, std.Show, Copy)
+pub enum QrChoice {
+    Shown,
+    Hidden,
+}
+
+pub struct Opened {
+    pub url: str,
+    pub target: str,
+    pub qr: QrChoice,
+}
+
+pub fn lines(opened: Opened, palette: style.Palette) -> str {
+    let out = "Assigned URL ${palette.paint(.Cyan, visible.text(opened.url))}\n"
+    if opened.qr == .Shown {
+        out.push(qr_drawing(opened.url))
+        out.push("\n")
+    }
+    let forwarding = "Forwarding to ${visible.text(opened.target)}"
+    out.push(palette.paint(.Dim, forwarding))
+    out.push("\n")
+    out
+}
+
+priv fn qr_drawing(url: str) -> str {
+    try { qr.draw.half_blocks(qr.encode(url)?) } catch {
+        qr.Unfit.Empty | qr.Unfit.TooLong { .. } => NO_QR.clone()
+    }
+}

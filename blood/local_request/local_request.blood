@@ -1,0 +1,19 @@
+namespace local_request
+
+pub struct Incoming {
+    pub method: str,
+    pub path: str,
+    pub headers: Vec<protocol.Header>,
+    pub body: Vec<u8>,
+}
+
+pub fn local_request(site: local_site.LocalSite, move incoming: Incoming) -> http1.client.ClientRequest {
+    let fields = local_site.request_headers(site, incoming.headers)
+    let Incoming { method, path, body, .. } = move incoming
+    http1.client.ClientRequest {
+        method: move method,
+        target: request_target.from_path(path),
+        headers: move fields,
+        form: .Ordinary { body: move body },
+    }
+}

@@ -1,0 +1,43 @@
+namespace budget
+
+test "holders may reach the limit together" {
+    let budget = Budget.new(10u64)
+
+    let first = budget.hold(1u64, 4u64)
+    let second = budget.hold(2u64, 6u64)
+
+    assert first && second
+    assert budget.total() == 10u64
+}
+
+test "one byte above the limit is refused and changes nothing" {
+    let budget = Budget.new(10u64)
+    let _ = budget.hold(1u64, 4u64)
+
+    let taken = budget.hold(2u64, 7u64)
+
+    assert !taken
+    assert budget.total() == 4u64
+}
+
+test "a new amount of a holder replaces its old one" {
+    let budget = Budget.new(10u64)
+    let _ = budget.hold(1u64, 8u64)
+
+    let taken = budget.hold(1u64, 10u64)
+
+    assert taken
+    assert budget.total() == 10u64
+}
+
+test "released and emptied holdings make room" {
+    let budget = Budget.new(10u64)
+    let _ = budget.hold(1u64, 4u64)
+    let _ = budget.hold(2u64, 6u64)
+
+    budget.release(1u64)
+    let _ = budget.hold(2u64, 0u64)
+    budget.release(3u64)
+
+    assert budget.total() == 0u64
+}

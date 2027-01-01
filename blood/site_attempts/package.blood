@@ -1,0 +1,10 @@
+Package {
+    name: "site_attempts"
+    caps: []
+    deps: [
+        Dep { name: "address_order", caps: [] }
+        Dep { name: "line_failure", caps: [] }
+        Dep { name: "local_address", caps: [] }
+        Dep { name: "tls_choice", caps: [] }
+    ]
+}

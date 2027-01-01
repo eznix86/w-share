@@ -1,0 +1,12 @@
+namespace headers
+
+pub fn is_hop_by_hop(name: str) -> bool {
+    let hop_by_hop = [
+        "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+        "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+    ]
+    for other in hop_by_hop {
+        if same_name(name, other) { return true }
+    }
+    false
+}

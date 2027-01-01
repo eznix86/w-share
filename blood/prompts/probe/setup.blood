@@ -1,0 +1,19 @@
+namespace prompts_probe
+
+priv const CHECK_TIME_MS: i64 = 1_500
+
+priv layer Slow(reached: server_check.Reach): server_check.ServerCheck needs { std.sys.Clock } {
+    fn reach(server: addresses.Server) -> server_check.Reach {
+        std.sys.Clock.sleep(std.time.millis(CHECK_TIME_MS))
+        reached
+    }
+    fn authenticate(server: addresses.Server, token: std.Redacted<str>) -> server_check.Login {
+        .Accepted
+    }
+}
+
+priv fn set_up(reached: server_check.Reach) needs { prompts.Prompts, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    provide { Slow(reached), saved_settings.FolderRights.Live } {
+        say(client_setup.run(saved_settings.Settings {}).text())?
+    }
+}

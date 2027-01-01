@@ -1,0 +1,219 @@
+namespace logsink
+
+priv shareable service Room {
+    fn leave(pieces: u64);
+    fn refuse_registration();
+    fn hang_up();
+    fn is_hung_up() -> bool;
+    fn take_piece() -> bool;
+    fn registers() -> bool;
+    fn opened() -> u64;
+    fn note_open();
+}
+
+@derive(Copy)
+priv struct RoomState {
+    pieces: u64 = 0u64,
+    registers: bool = true,
+    hung_up: bool = false,
+    opened: u64 = 0u64,
+}
+
+priv layer RoomStore: Room {
+    let state: std.sync.Shared<std.sync.Mutex<RoomState>> =
+        std.sync.Shared.new_mutex<RoomState>(RoomState {})
+
+    fn leave(pieces: u64) {
+        std.sync.Shared.with_mutex<RoomState, ()>(state, |mut st: RoomState| { st.pieces = pieces })
+    }
+    fn refuse_registration() {
+        std.sync.Shared.with_mutex<RoomState, ()>(state, |mut st: RoomState| { st.registers = false })
+    }
+    fn hang_up() {
+        std.sync.Shared.with_mutex<RoomState, ()>(state, |mut st: RoomState| { st.hung_up = true })
+    }
+    fn is_hung_up() -> bool {
+        std.sync.Shared.with_mutex<RoomState, bool>(state, |mut st: RoomState| -> bool { st.hung_up })
+    }
+    fn take_piece() -> bool {
+        std.sync.Shared.with_mutex<RoomState, bool>(state, |mut st: RoomState| -> bool {
+            if st.pieces == 0u64 { return false }
+            st.pieces -= 1u64
+            true
+        })
+    }
+    fn opened() -> u64 {
+        std.sync.Shared.with_mutex<RoomState, u64>(state, |mut st: RoomState| -> u64 { st.opened })
+    }
+    fn note_open() {
+        std.sync.Shared.with_mutex<RoomState, ()>(state, |mut st: RoomState| { st.opened += 1u64 })
+    }
+    fn registers() -> bool {
+        std.sync.Shared.with_mutex<RoomState, bool>(state, |mut st: RoomState| -> bool { st.registers })
+    }
+}
+
+priv layer LimitedPoll: std.sys.Poll needs { std.sys.Poll, Room } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } {
+        Room.note_open()
+        std.sys.Poll.open()?
+    }
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        if !Room.registers() { fail std.sys.io_of(std.os.EINVAL, "") }
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        if !Room.take_piece() { return 0u64 }
+        out.push(std.sys.PollEvent { token: std.sys.Token { raw: 0u64 }, readable: false, writable: true, hangup: Room.is_hung_up(), error: false })
+        1u64
+    }
+    ..
+}
+
+priv layer Refusing: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0u64 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.EPIPE, "<stdout>")
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn eprintln(_s: str) { () }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+priv layer Narrow = {
+    RoomStore,
+    std.sys.Poll.Test,
+    LimitedPoll,
+    std.sys.Stdio.Capture,
+}
+
+test "nothing is written to a stream that takes nothing" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            let bytes = Vec.filled(1_000u64, 'x')
+
+            let written = LogSink.write(bytes.view_of())
+
+            assert written == .Took { bytes: 0u64 }
+            assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        }
+    }
+}
+
+test "writing stops when the stream takes no more" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            Room.leave(2u64)
+            let bytes = Vec.filled(2_000u64, 'x')
+
+            let written = LogSink.write(bytes.view_of())
+
+            assert written == .Took { bytes: 2u64 * PIECE }
+            assert std.sys.Stdio.Capture.stdout_bytes().len() == 2u64 * PIECE
+        }
+    }
+}
+
+test "a stream that cannot be polled never blocks and takes everything" {
+    provide { Narrow } {
+        Room.refuse_registration()
+        provide { LogSink.StandardOutput } {
+            let bytes = Vec.filled(2_000u64, 'x')
+
+            let written = LogSink.write(bytes.view_of())
+
+            assert written == .Took { bytes: 2_000u64 }
+        }
+    }
+}
+
+test "the stream is watched with one poller for all writes" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            Room.leave(4u64)
+            let bytes = Vec.filled(10u64, 'x')
+
+            let _ = LogSink.write(bytes.view_of())
+            let _ = LogSink.write(bytes.view_of())
+
+            assert Room.opened() == 1u64
+        }
+    }
+}
+
+test "a write that the stream refuses is lost" {
+    provide { Narrow } {
+        provide { Refusing } {
+            provide { LogSink.StandardOutput } {
+                Room.leave(1u64)
+                let bytes = Vec.filled(10u64, 'x')
+
+                let written = LogSink.write(bytes.view_of())
+
+                assert written == .Lost
+            }
+        }
+    }
+}
+
+priv layer SecondPieceFails: std.sys.Stdio needs { Room } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0u64 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        if !Room.take_piece() { fail std.sys.io_of(std.os.EPIPE, "<stdout>") }
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn eprintln(_s: str) { () }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+test "bytes written before a failure are not reported as lost" {
+    provide { Narrow } {
+        Room.refuse_registration()
+        Room.leave(1u64)
+        provide { SecondPieceFails } {
+            provide { LogSink.StandardOutput } {
+                let bytes = Vec.filled(2u64 * PIECE, 'x')
+
+                let written = LogSink.write(bytes.view_of())
+
+                assert written == .Took { bytes: PIECE }
+            }
+        }
+    }
+}
+
+test "a warning goes to standard error when it takes bytes" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            Room.leave(1u64)
+
+            let _ = LogSink.warn("two lines are left")
+
+            assert std.sys.Stdio.Capture.stderr_bytes() == std.bytes.of_str("two lines are left\n").view_of().to_vec()
+        }
+    }
+}
+
+test "a warning is left out when standard error takes nothing" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            let written = LogSink.warn("two lines are left")
+
+            assert written == .Took { bytes: 0u64 }
+            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        }
+    }
+}
+
+test "a warning is left out when the reader of standard error is gone" {
+    provide { Narrow } {
+        provide { LogSink.StandardOutput } {
+            Room.leave(1u64)
+            Room.hang_up()
+
+            let written = LogSink.warn("two lines are left")
+
+            assert written == .Took { bytes: 0u64 }
+            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        }
+    }
+}

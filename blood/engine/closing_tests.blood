@@ -1,0 +1,47 @@
+namespace engine
+
+test "the close of the peer finishes a connection that was told to close" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = auth_check(mut d, 1u64, SECRET)
+    let frame = close_frame_from_peer(1000u16)
+
+    let outputs = feed_bytes(mut d, 1u64, frame.view_of())
+
+    assert finished(outputs, 1u64)
+}
+
+test "a peer that never answers a close is finished after 5 seconds" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = auth_check(mut d, 1u64, SECRET)
+
+    let early = pass(mut d, 4u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert finished(late, 1u64)
+}
+
+test "a message of a closing tunnel is ignored" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let _ = auth_check(mut d, 1u64, WRONG)
+
+    let outputs = register_as(mut d, 1u64, "alpha")
+
+    assert outputs.len() == 0u64
+}
+
+test "register after Finish is ignored" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+    let frame = close_frame_from_peer(1000u16)
+    let _ = feed_bytes(mut d, 1u64, frame.view_of())
+
+    let outputs = register_as(mut d, 1u64, "alpha")
+
+    assert outputs.len() == 0u64
+    assert d.engine.lifecycle.route("alpha").is_none()
+}
+

@@ -1,0 +1,54 @@
+namespace server
+
+priv const LISTENER_TOKEN: u64 = 0u64
+priv const SIGNAL_TOKEN: u64 = 0x8000_0000_0000_0000u64
+
+priv fn wanted(connection: Connection) -> Watching {
+    let reads = connection.input == .Flowing && !is_blocked(connection)
+    if connection.outbox.is_empty() {
+        if reads { .Reads } else { .Nothing }
+    } else {
+        if reads { .ReadsAndWrites } else { .Writes }
+    }
+}
+
+priv fn watch(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let next = wanted(server.table.states[slot])
+    let current = server.table.states[slot].watching
+    if current == next { return }
+    let serial = server.table.states[slot].serial
+    let .Some(socket) = server.table.sockets[slot] else { return }
+    try {
+        change_interest(mut server.poller, socket, serial, current, next)?
+        server.table.states[slot].watching = next
+        server.unpollable = false
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            report_unpollable(mut server, "cannot poll a connection", kind)
+            drop_connection(mut server, serial)
+        }
+    }
+}
+
+priv fn change_interest(mut poller: std.sys.Poller, socket: std.os.Fd, serial: u64, current: Watching, next: Watching) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let interest = match next {
+        .Nothing => {
+            std.sys.Poll.deregister_fd(mut poller, socket.borrow())?
+            return
+        }
+        .Reads => std.sys.Interest.of(.Readable),
+        .ReadsAndWrites => std.sys.Interest.of(.Readable).with(.Writable),
+        .Writes => std.sys.Interest.of(.Writable),
+    }
+    let token = std.sys.Token { raw: serial }
+    if current == .Nothing {
+        std.sys.Poll.register_fd(mut poller, socket.borrow(), token, interest)?
+    } else {
+        std.sys.Poll.modify_fd(mut poller, socket.borrow(), token, interest)?
+    }
+}
+
+priv fn report_unpollable(mut server: Server, what: str, kind: std.sys.IoKind) needs { std.sys.Clock } {
+    if !server.unpollable { report(mut server.log, what, kind) }
+    server.unpollable = true
+}

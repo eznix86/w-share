@@ -1,0 +1,8 @@
+Package {
+    name: "link"
+    caps: []
+    deps: [
+        Dep { name: "websocket", caps: [] }
+        Dep { name: "heartbeat", caps: [] }
+    ]
+}

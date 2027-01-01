@@ -1,0 +1,129 @@
+namespace server_link
+
+priv fn tick_until(mut link: ServerLink, until_ns: u64) needs { masks.Masks } {
+    while link.due_ns() is .Some(due_ns) && due_ns < until_ns {
+        link.time_passed(due_ns)
+    }
+    link.time_passed(until_ns)
+}
+
+test "a quiet server is pinged after thirty seconds and given up after two minutes" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        tick_until(mut link, 30u64 * SECOND - 1u64)
+        let early = link.queued()
+        tick_until(mut link, 30u64 * SECOND)
+        let pinged = sent_events(mut link)
+        tick_until(mut link, 120u64 * SECOND - 1u64)
+        let waiting = link.take_end()
+        tick_until(mut link, 120u64 * SECOND)
+
+        assert early == 0u64
+        assert pinged == [ping_text()]
+        assert waiting == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "any byte from the server counts as life" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let pong = from_server(.Pong)
+        tick_until(mut link, 29u64 * SECOND)
+
+        let _ = link.received(pong.view_range(0u64, 1u64), 29u64 * SECOND)
+        tick_until(mut link, 58u64 * SECOND)
+        let before = link.queued()
+        tick_until(mut link, 59u64 * SECOND)
+
+        assert before == 0u64
+        assert sent_events(mut link) == [ping_text()]
+    }
+}
+
+test "bytes taken by a full socket count as life and bytes taken at once do not" {
+    provide { masks.Masks.Counting } {
+        let waited = opened(Limits {})
+        let direct = opened(Limits {})
+        waited.send(.Pong)
+        direct.send(.Pong)
+        waited.sent(1u64, .AfterWaiting, 20u64 * SECOND)
+        direct.sent(1u64, .AtOnce, 20u64 * SECOND)
+        let _ = drained(mut waited)
+        let _ = drained(mut direct)
+
+        tick_until(mut waited, 30u64 * SECOND)
+        tick_until(mut direct, 30u64 * SECOND)
+
+        assert waited.queued() == 0u64
+        assert sent_events(mut direct) == [ping_text()]
+    }
+}
+
+test "an open link asks for a tick within half the jump limit" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.time_passed(SECOND)
+
+        assert link.due_ns() == .Some(SECOND + 2_500_000_000u64)
+    }
+}
+
+test "a link that woke from a sleep pings at once and does not end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        tick_until(mut link, 40u64 * SECOND)
+        let _ = drained(mut link)
+        let _ = link.received(from_server(.Pong).view_of(), 40u64 * SECOND)
+
+        link.woke(41u64 * SECOND)
+
+        assert sent_events(mut link) == [ping_text()]
+        assert link.take_end() == .None
+    }
+}
+
+test "a clock that jumped gives a ping first and never an end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.time_passed(3_600u64 * SECOND)
+
+        assert sent_events(mut link) == [ping_text()]
+        assert link.take_end() == .None
+    }
+}
+
+test "a sleep that ends just after the silence limit gives a new ping and no end" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        tick_until(mut link, 30u64 * SECOND)
+        let _ = drained(mut link)
+        tick_until(mut link, 31u64 * SECOND)
+
+        link.time_passed(122u64 * SECOND)
+        let pinged = sent_events(mut link)
+        let kept = link.take_end()
+        tick_until(mut link, 212u64 * SECOND)
+
+        assert pinged == [ping_text()]
+        assert kept == .None
+        assert link.take_end() == failed(.ServerSilent)
+    }
+}
+
+test "a ping of the server is answered with its bytes" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+        let ping: Vec<u8> = try { websocket.encode_server_ping(b"here")? } catch {
+            websocket.ControlTooLong { .. } => []
+        }
+
+        let _ = link.received(ping.view_of(), SECOND)
+
+        let expected: Vec<websocket.Event> = [.Pong(std.bytes.of_str("here"))]
+        assert sent_events(mut link) == expected
+    }
+}

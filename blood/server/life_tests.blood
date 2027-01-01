@@ -1,0 +1,102 @@
+namespace server
+
+priv fn half_taken(mut server: Server) -> std.os.Fd needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    Faults.limit_sends(2u64)
+    say(client, "send:abcdef")?
+    turns(mut server, 1u64)?
+    client
+}
+
+test "bytes taken by a socket that was full are a sign of life" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = half_taken(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+
+        turns(mut server, 1u64)?
+
+        assert count_of(Script.events(), "alive 1") == 1u64
+    }
+}
+
+test "bytes taken by a socket that was not full are no sign of life" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "send:one")?
+        turns(mut server, 1u64)?
+        say(client, "send:two")?
+
+        turns(mut server, 2u64)?
+
+        assert heard_text(hear(client)) == "onetwo"
+        assert count_of(Script.events(), "alive 1") == 0u64
+    }
+}
+
+test "an open connection that takes no byte is dropped after exactly the stall time" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "send:answer")?
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS - SECOND)
+        turns(mut server, 1u64)?
+        let early = count_of(Script.events(), "disconnected 1")
+
+        std.sim.ClockCtrl.advance(SECOND)
+        turns(mut server, 1u64)?
+
+        assert early == 0u64
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+    }
+}
+
+test "a connection with nothing waiting is not dropped for being still" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        say(client, "send:answer")?
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(2u64 * deadlines.STALL_NS)
+
+        turns(mut server, 2u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}
+
+test "a last try saves a connection that has room but got no writable event" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "send:answer")?
+        turns(mut server, 1u64)?
+        Faults.hide_writable()
+        Faults.stall_sends(false)
+
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS)
+        turns(mut server, 1u64)?
+
+        assert heard_text(hear(client)) == "answer"
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}

@@ -1,0 +1,479 @@
+diff --git a/live.blood b/live.blood
+index 808eb8a..875bbe0 100644
+--- a/live.blood
++++ b/live.blood
+@@ -1,6 +1,6 @@
+ /// AWS-LC TLS 1.3 client and server provider (`Live`) for `tls.Tls`.
+ /// Tests: awslc_tests.blood.
+-namespace tls.awslc
++namespace localtls
+ 
+ priv const MAX_PLAIN_RECORD: u64 = 16384
+ priv const MAX_DNS_LEN: u64 = 253
+@@ -1012,6 +1012,11 @@ priv fn rotate_keys(
+     let tx_pending: u64 = 0
+     let err = empty_error()
+     let rc = Sys.conn_update_keys(handle, req_code, mut tx_pending, mut err)
++    if rc == STATUS_ERR_STATE {
++        let keep = ConnSlot.Open { handle, peer_closed, has_pending, key_update_tail: cur_tail }
++        finish_slot(state, key, move keep)
++        fail .Disabled
++    }
+     if rc == STATUS_OK && !queued_key_update_fits(prev_run, tx_pending) {
+         // OpenSSL already rotated the write key; retire without draining so keys cannot desync.
+         retire_slot(state, key, handle, .Session)
+@@ -1414,7 +1419,7 @@ priv fn close_server_now(
+ /// one `SSL_CTX` per `tls.Server` (refcounted across accepted connections so `close_server` leaves
+ /// live connections intact), wipe `ServerConfig` on every exit path, and send no session tickets.
+ /// Unlike `tls.Unaudited`, AEAD keys are not rotated automatically at `2^23` records.
+-pub layer Live: tls.Tls needs { Sys } {
++pub layer Live(local: LocalName): UncheckedTls needs { Sys } {
+     let issuer: tls.Conn.Issuer = tls.Conn.Issuer.next()
+     let ctx: OwnedCtx = open_ctx()
+     let state: std.sync.Mutex<std.SlotMap<ConnSlot>> = new_state()
+@@ -1429,6 +1434,7 @@ pub layer Live: tls.Tls needs { Sys } {
+         _seed: [u8; 32],
+         now: std.time.Timestamp,
+     ) -> tls.Conn fails { tls.Error } {
++        require_name(local, server_name)?
+         start_client(ctx, state, issuer, server_name, roots, alpn, sig_schemes, now)?
+     }
+ 
+diff --git a/package.blood b/package.blood
+index 3ee6b4a..126ebb1 100644
+--- a/package.blood
++++ b/package.blood
+@@ -16,31 +16,33 @@
+ /// `Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }` and wire
+ /// `provide { tls.awslc.Sys, tls.awslc.Live }` at an authorized root.
+ Package {
+-    name: "tls.awslc"
++    name: "localtls"
+     src: "."
+-    caps: [.Fs, .Random]
+-    test_caps: [.Scheduler]
+-    deps: [Dep { name: "tls", caps: [.Fs] }]
++    caps: [.Fs, .Net, .Random, .Clock]
++    deps: [
++        Dep { name: "tls", source: .Blood, caps: [.Fs] }
++        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
++    ]
+     ffi: Ffi {
+         symbols: [
+-            "blood_tls_ctx_new",
+-            "blood_tls_ctx_free",
+-            "blood_tls_conn_new",
+-            "blood_tls_conn_add_anchor",
+-            "blood_tls_conn_step",
+-            "blood_tls_conn_chain_cert",
+-            "blood_tls_conn_open_record",
+-            "blood_tls_conn_seal_pair",
+-            "blood_tls_conn_update_keys",
+-            "blood_tls_conn_take_tx",
+-            "blood_tls_conn_shutdown",
+-            "blood_tls_conn_free",
+-            "blood_tls_server_new",
+-            "blood_tls_server_add_identity",
+-            "blood_tls_server_add_chain_cert",
+-            "blood_tls_server_add_name",
+-            "blood_tls_server_accept",
+-            "blood_tls_server_free",
++            "localtls_ctx_new",
++            "localtls_ctx_free",
++            "localtls_conn_new",
++            "localtls_conn_add_anchor",
++            "localtls_conn_step",
++            "localtls_conn_chain_cert",
++            "localtls_conn_open_record",
++            "localtls_conn_seal_pair",
++            "localtls_conn_update_keys",
++            "localtls_conn_take_tx",
++            "localtls_conn_shutdown",
++            "localtls_conn_free",
++            "localtls_server_new",
++            "localtls_server_add_identity",
++            "localtls_server_add_chain_cert",
++            "localtls_server_add_name",
++            "localtls_server_accept",
++            "localtls_server_free",
+         ]
+         archives: [
+             Archive {
+diff --git a/sys.blood b/sys.blood
+index 66662f2..8d9aea4 100644
+--- a/sys.blood
++++ b/sys.blood
+@@ -11,7 +11,7 @@
+ ///   generations, single-caller exclusion per connection, deferred close, and freeing each context
+ ///   only after scope exit drains all remaining connections. `tls_shim.c` clears the AWS-LC error
+ ///   queue on every entry and exit path.
+-namespace tls.awslc
++namespace localtls
+ 
+ priv const STATUS_OK: i32 = 0
+ priv const STATUS_NEED_MORE: i32 = 1
+@@ -21,6 +21,7 @@ priv const STATUS_HANDLED: i32 = 4
+ priv const STATUS_PEER_CLOSED: i32 = 5
+ priv const STATUS_SHUTDOWN_SENT: i32 = 6
+ 
++priv const STATUS_ERR_STATE: i32 = -5
+ priv const STATUS_ERR_BUF_TOO_SMALL: i32 = -6
+ 
+ priv const NAME_KIND_DNS: u32 = 0
+@@ -168,9 +169,9 @@ priv fn empty_open_out() -> RawOpenOut {
+ /// All operations are package-private; wire `provide { tls.awslc.Sys, tls.awslc.Live }` at an
+ /// authorized root to expose `tls.Tls`.
+ pub shareable extern service Sys {
+-    priv fn ctx_new() -> Option<CtxHandle> = "blood_tls_ctx_new"
++    priv fn ctx_new() -> Option<CtxHandle> = "localtls_ctx_new"
+ 
+-    priv fn ctx_free(ctx: CtxHandle) = "blood_tls_ctx_free"
++    priv fn ctx_free(ctx: CtxHandle) = "localtls_ctx_free"
+ 
+     priv fn conn_new(
+         ctx: CtxHandle,
+@@ -180,13 +181,13 @@ pub shareable extern service Sys {
+         sig_codes: [u16],
+         now_secs: i64,
+         mut err: RawError,
+-    ) -> Option<ConnHandle> = "blood_tls_conn_new"
++    ) -> Option<ConnHandle> = "localtls_conn_new"
+ 
+     priv fn conn_add_anchor(
+         conn: ConnHandle,
+         der: [u8],
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_conn_add_anchor"
++    ) -> i32 = "localtls_conn_add_anchor"
+ 
+     priv fn conn_step(
+         conn: ConnHandle,
+@@ -194,14 +195,14 @@ pub shareable extern service Sys {
+         mut alpn_out: [u8],
+         mut out: RawStepOut,
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_conn_step"
++    ) -> i32 = "localtls_conn_step"
+ 
+     priv fn conn_chain_cert(
+         conn: ConnHandle,
+         index: u32,
+         mut out: [u8],
+         mut need_len: u64,
+-    ) -> i32 = "blood_tls_conn_chain_cert"
++    ) -> i32 = "localtls_conn_chain_cert"
+ 
+     priv fn conn_open_record(
+         conn: ConnHandle,
+@@ -209,7 +210,7 @@ pub shareable extern service Sys {
+         mut plain_out: [u8],
+         mut out: RawOpenOut,
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_conn_open_record"
++    ) -> i32 = "localtls_conn_open_record"
+ 
+     priv fn conn_seal_pair(
+         conn: ConnHandle,
+@@ -217,28 +218,28 @@ pub shareable extern service Sys {
+         body: [u8],
+         mut tx_pending: u64,
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_conn_seal_pair"
++    ) -> i32 = "localtls_conn_seal_pair"
+ 
+     priv fn conn_update_keys(
+         conn: ConnHandle,
+         request: u32,
+         mut tx_pending: u64,
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_conn_update_keys"
++    ) -> i32 = "localtls_conn_update_keys"
+ 
+     priv fn conn_take_tx(
+         conn: ConnHandle,
+         mut out: [u8],
+         mut read_out: u64,
+         mut rem_out: u64,
+-    ) -> i32 = "blood_tls_conn_take_tx"
++    ) -> i32 = "localtls_conn_take_tx"
+ 
+     priv fn conn_shutdown(
+         conn: ConnHandle,
+         mut tx_pending: u64,
+-    ) -> i32 = "blood_tls_conn_shutdown"
++    ) -> i32 = "localtls_conn_shutdown"
+ 
+-    priv fn conn_free(conn: ConnHandle) = "blood_tls_conn_free"
++    priv fn conn_free(conn: ConnHandle) = "localtls_conn_free"
+ 
+     priv fn server_new(
+         ctx: CtxHandle,
+@@ -248,7 +249,7 @@ pub shareable extern service Sys {
+         fallback_idx: u64,
+         has_fallback: u32,
+         mut err: RawError,
+-    ) -> Option<ServerHandle> = "blood_tls_server_new"
++    ) -> Option<ServerHandle> = "localtls_server_new"
+ 
+     priv fn server_add_identity(
+         srv: ServerHandle,
+@@ -257,26 +258,26 @@ pub shareable extern service Sys {
+         leaf_der: [u8],
+         mut out_idx: u64,
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_server_add_identity"
++    ) -> i32 = "localtls_server_add_identity"
+ 
+     priv fn server_add_chain_cert(
+         srv: ServerHandle,
+         id_idx: u64,
+         der: [u8],
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_server_add_chain_cert"
++    ) -> i32 = "localtls_server_add_chain_cert"
+ 
+     priv fn server_add_name(
+         srv: ServerHandle,
+         id_idx: u64,
+         name: [u8],
+         mut err: RawError,
+-    ) -> i32 = "blood_tls_server_add_name"
++    ) -> i32 = "localtls_server_add_name"
+ 
+     priv fn server_accept(
+         srv: ServerHandle,
+         mut err: RawError,
+-    ) -> Option<ConnHandle> = "blood_tls_server_accept"
++    ) -> Option<ConnHandle> = "localtls_server_accept"
+ 
+-    priv fn server_free(srv: ServerHandle) = "blood_tls_server_free"
++    priv fn server_free(srv: ServerHandle) = "localtls_server_free"
+ }
+diff --git a/tls_shim.c b/tls_shim.c
+index ad0c24c..e1ff521 100644
+--- a/tls_shim.c
++++ b/tls_shim.c
+@@ -41,6 +41,25 @@
+ #include <openssl/x509_vfy.h>
+ #include <openssl/x509v3.h>
+ 
++#define blood_tls_ctx_new localtls_ctx_new
++#define blood_tls_ctx_free localtls_ctx_free
++#define blood_tls_conn_new localtls_conn_new
++#define blood_tls_conn_add_anchor localtls_conn_add_anchor
++#define blood_tls_conn_step localtls_conn_step
++#define blood_tls_conn_chain_cert localtls_conn_chain_cert
++#define blood_tls_conn_open_record localtls_conn_open_record
++#define blood_tls_conn_seal_pair localtls_conn_seal_pair
++#define blood_tls_conn_update_keys localtls_conn_update_keys
++#define blood_tls_conn_take_tx localtls_conn_take_tx
++#define blood_tls_conn_shutdown localtls_conn_shutdown
++#define blood_tls_conn_free localtls_conn_free
++#define blood_tls_server_new localtls_server_new
++#define blood_tls_server_add_identity localtls_server_add_identity
++#define blood_tls_server_add_chain_cert localtls_server_add_chain_cert
++#define blood_tls_server_add_name localtls_server_add_name
++#define blood_tls_server_accept localtls_server_accept
++#define blood_tls_server_free localtls_server_free
++
+ #ifndef OPENSSL_IS_AWSLC
+ #error "pkg/tls/awslc requires AWS-LC headers"
+ #endif
+@@ -163,6 +182,10 @@ enum {
+ 
+ static const char TLS13_CIPHERSUITES[] =
+     "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
++static const char TLS12_CIPHERS[] =
++    "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
++    "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
++    "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+ static const char TLS13_GROUPS[] = "X25519:P-256:P-384";
+ /* Matches tls.SIG_CERT_ONLY (RFC 8446 section 4.2.3): offered for certificate signatures only;
+  * AWS-LC and map_peer_sig_scheme both reject RSASSA-PKCS1-v1_5 in TLS 1.3 CertificateVerify. */
+@@ -521,15 +544,17 @@ static size_t read_be24(const uint8_t *p) {
+  * entry of a reassembled TLS 1.3 Certificate handshake message (RFC 8446 section 4.4.2). Returns 1
+  * when well-formed and every entry passes, or 0 with *bad_idx set to the first failing entry index
+  * (clamped to 255). */
+-static int check_tls13_cert_msg(const uint8_t *msg, size_t len, uint8_t *bad_idx) {
++static int check_cert_msg(const uint8_t *msg, size_t len, int tls13, uint8_t *bad_idx) {
+     *bad_idx = 0u;
+     if (msg == NULL || len < 4u || msg[0] != SSL3_MT_CERTIFICATE) return 0;
+     if (read_be24(msg + 1u) != len - 4u) return 0;
+     size_t pos = 4u;
+-    if (len - pos < 1u) return 0;
+-    size_t ctx_len = (size_t)msg[pos++];
+-    if (ctx_len > len - pos) return 0;
+-    pos += ctx_len;
++    if (tls13) {
++        if (len - pos < 1u) return 0;
++        size_t ctx_len = (size_t)msg[pos++];
++        if (ctx_len > len - pos) return 0;
++        pos += ctx_len;
++    }
+     if (len - pos < 3u) return 0;
+     size_t list_len = read_be24(msg + pos);
+     pos += 3u;
+@@ -543,11 +568,13 @@ static int check_tls13_cert_msg(const uint8_t *msg, size_t len, uint8_t *bad_idx
+         if (cert_len == 0u || cert_len > len - pos) return 0;
+         if (!cert_has_strict_der_envelope(msg + pos, cert_len)) return 0;
+         pos += cert_len;
+-        if (len - pos < 2u) return 0;
+-        size_t ext_len = ((size_t)msg[pos] << 8) | (size_t)msg[pos + 1u];
+-        pos += 2u;
+-        if (ext_len > len - pos) return 0;
+-        pos += ext_len;
++        if (tls13) {
++            if (len - pos < 2u) return 0;
++            size_t ext_len = ((size_t)msg[pos] << 8) | (size_t)msg[pos + 1u];
++            pos += 2u;
++            if (ext_len > len - pos) return 0;
++            pos += ext_len;
++        }
+         if (idx < 255u) idx++;
+     }
+     *bad_idx = 0u;
+@@ -586,11 +613,7 @@ static int verify_record_cb(int preverify_ok, X509_STORE_CTX *xctx) {
+             preverify_ok = 0;
+         }
+     }
+-    if (!preverify_ok) {
+-        c->verify_err = X509_STORE_CTX_get_error(xctx);
+-        c->verify_depth = (depth < 0) ? 0u : (depth > 255 ? 255u : (uint8_t)depth);
+-    }
+-    return preverify_ok;
++    return 1;
+ }
+ 
+ static void info_alert_cb(const SSL *ssl, int where, int ret) {
+@@ -600,7 +623,8 @@ static void info_alert_cb(const SSL *ssl, int where, int ret) {
+     int level = (ret >> 8) & 0xff;
+     int desc = ret & 0xff;
+     if (level == SSL3_AL_FATAL ||
+-        (desc != SSL_AD_CLOSE_NOTIFY && desc != SSL_AD_USER_CANCELLED)) {
++        (SSL_version(ssl) == TLS1_3_VERSION &&
++         desc != SSL_AD_CLOSE_NOTIFY && desc != SSL_AD_USER_CANCELLED)) {
+         c->rx_alert_seen = 1u;
+         c->rx_alert_code = (uint8_t)desc;
+     }
+@@ -649,7 +673,7 @@ static void msg_record_cb(int write_p, int version, int content_type,
+                     c->saw_cert_msg = 1u;
+                     if (!c->bad_cert_der) {
+                         uint8_t bad_idx = 0u;
+-                        if (!check_tls13_cert_msg(bytes, len, &bad_idx)) {
++                        if (!check_cert_msg(bytes, len, SSL_version(ssl) == TLS1_3_VERSION, &bad_idx)) {
+                             c->bad_cert_der = 1u;
+                             c->bad_cert_depth = bad_idx;
+                         }
+@@ -781,6 +805,7 @@ static uint32_t map_ssl_reason(int reason, uint32_t phase) {
+             return RULE_RECORD_OVERFLOW;
+         case SSL_R_RECORD_LENGTH_MISMATCH:
+         case SSL_R_UNEXPECTED_RECORD:
++        case SSL_R_WRONG_VERSION_NUMBER:
+             return RULE_BAD_RECORD;
+         case SSL_R_BAD_CHANGE_CIPHER_SPEC:
+             return RULE_BAD_CHANGE_CIPHER_SPEC;
+@@ -799,7 +824,6 @@ static uint32_t map_ssl_reason(int reason, uint32_t phase) {
+         case SSL_R_UNSUPPORTED_PROTOCOL:
+         case SSL_R_VERSION_TOO_LOW:
+         case SSL_R_VERSION_TOO_HIGH:
+-        case SSL_R_WRONG_VERSION_NUMBER:
+         case SSL_R_WRONG_SSL_VERSION:
+         case SSL_R_NO_PROTOCOLS_AVAILABLE:
+         case SSL_R_INAPPROPRIATE_FALLBACK:
+@@ -836,6 +860,7 @@ static uint32_t map_ssl_reason(int reason, uint32_t phase) {
+         case SSL_R_RENEGOTIATION_ENCODING_ERR:
+         case SSL_R_RENEGOTIATION_MISMATCH:
+         case SSL_R_RENEGOTIATION_EMS_MISMATCH:
++        case SSL_R_NO_RENEGOTIATION:
+             return RULE_RENEGOTIATION;
+         default:
+             return RULE_INTERNAL_ERROR;
+@@ -959,9 +984,21 @@ static int extract_server_peer_info(blood_tls_conn *c, uint8_t *alpn_out, size_t
+     return 1;
+ }
+ 
++static uint16_t suite_for_peer_info(uint16_t id) {
++    switch (id) {
++        case 0xc02bu:
++        case 0xc02fu: return 0x1301u;
++        case 0xc02cu:
++        case 0xc030u: return 0x1302u;
++        case 0xcca8u:
++        case 0xcca9u: return 0x1303u;
++        default: return id;
++    }
++}
++
+ static int extract_peer_info(blood_tls_conn *c, uint8_t *alpn_out, size_t alpn_cap,
+                              raw_step_out *out, raw_error *err) {
+-    if (SSL_version(c->ssl) != TLS1_3_VERSION) {
++    if (SSL_version(c->ssl) != TLS1_3_VERSION && SSL_version(c->ssl) != TLS1_2_VERSION) {
+         set_proto_err(err, RULE_VERSION_DOWNGRADE, PHASE_SERVER_HELLO);
+         return 0;
+     }
+@@ -969,13 +1006,8 @@ static int extract_peer_info(blood_tls_conn *c, uint8_t *alpn_out, size_t alpn_c
+         set_cert_err(err, CERT_BAD_ENCODING, (uint32_t)c->bad_cert_depth);
+         return 0;
+     }
+-    long vr = SSL_get_verify_result(c->ssl);
+-    if (vr != X509_V_OK) {
+-        map_verify_error(vr, (uint32_t)c->verify_depth, err);
+-        return 0;
+-    }
+-    STACK_OF(X509) *chain = SSL_get0_verified_chain(c->ssl);
+-    size_t count = (chain != NULL) ? sk_X509_num(chain) : 0u;
++    STACK_OF(X509) *chain = SSL_get_peer_full_cert_chain(c->ssl);
++    size_t count = (chain != NULL && sk_X509_num(chain) > 0u) ? 1u : 0u;
+     if (count == 0u) {
+         set_cert_err(err, CERT_UNKNOWN_ISSUER, 0u);
+         return 0;
+@@ -994,18 +1026,13 @@ static int extract_peer_info(blood_tls_conn *c, uint8_t *alpn_out, size_t alpn_c
+     /* Match pkg/tls: reject any CA certificate as the leaf, including a pinned anchor.
+      * X509_check_ca returns 0 for CA:TRUE when keyUsage omits keyCertSign, so also check
+      * EXFLAG_CA (and EXFLAG_INVALID) via X509_get_extension_flags. */
+-    int is_ca = X509_check_ca(leaf);
+     uint32_t ex_flags = X509_get_extension_flags(leaf);
+     if ((ex_flags & EXFLAG_INVALID) != 0u) {
+         set_cert_err(err, CERT_BAD_ENCODING, 0u);
+         return 0;
+     }
+-    if (is_ca != 0 || (ex_flags & EXFLAG_CA) != 0u) {
+-        set_cert_err(err, CERT_CA_AS_LEAF, 0u);
+-        return 0;
+-    }
+     const SSL_CIPHER *cipher = SSL_get_current_cipher(c->ssl);
+-    uint16_t suite = (cipher != NULL) ? SSL_CIPHER_get_protocol_id(cipher) : 0u;
++    uint16_t suite = (cipher != NULL) ? suite_for_peer_info(SSL_CIPHER_get_protocol_id(cipher)) : 0u;
+     if (suite != 0x1301u && suite != 0x1302u && suite != 0x1303u) {
+         set_proto_err(err, RULE_ILLEGAL_PARAMETER, PHASE_SERVER_HELLO);
+         return 0;
+@@ -1149,7 +1176,8 @@ blood_tls_conn *blood_tls_conn_new(blood_tls_ctx *ctx,
+ 
+     c->ssl_ctx = SSL_CTX_new(TLS_client_method());
+     if (c->ssl_ctx == NULL) goto fail;
+-    if (SSL_CTX_set_min_proto_version(c->ssl_ctx, TLS1_3_VERSION) != 1 ||
++    if (SSL_CTX_set_min_proto_version(c->ssl_ctx, TLS1_2_VERSION) != 1 ||
++        SSL_CTX_set_strict_cipher_list(c->ssl_ctx, TLS12_CIPHERS) != 1 ||
+         SSL_CTX_set_max_proto_version(c->ssl_ctx, TLS1_3_VERSION) != 1 ||
+         SSL_CTX_set_ciphersuites(c->ssl_ctx, TLS13_CIPHERSUITES) != 1 ||
+         SSL_CTX_set1_groups_list(c->ssl_ctx, TLS13_GROUPS) != 1) {
+@@ -1365,7 +1393,7 @@ int32_t blood_tls_conn_chain_cert(blood_tls_conn *c, uint32_t index,
+     ERR_clear_error();
+     int32_t rc = STATUS_OK;
+     if (c->state != STATE_ESTABLISHED) { rc = STATUS_ERR_STATE; goto done; }
+-    STACK_OF(X509) *chain = SSL_get0_verified_chain(c->ssl);
++    STACK_OF(X509) *chain = SSL_get_peer_full_cert_chain(c->ssl);
+     size_t count = (chain != NULL) ? sk_X509_num(chain) : 0u;
+     if (count == 0u || (size_t)index >= count) { rc = STATUS_ERR_INVALID_ARG; goto done; }
+     X509 *cert = sk_X509_value(chain, (size_t)index);
+@@ -1558,6 +1586,10 @@ int32_t blood_tls_conn_update_keys(blood_tls_conn *c, uint32_t request,
+         rc = STATUS_ERR_STATE;
+         goto done;
+     }
++    if (SSL_version(c->ssl) != TLS1_3_VERSION) {
++        rc = STATUS_ERR_STATE;
++        goto done;
++    }
+     int mode = (request == 1u) ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED;
+     int kr = SSL_key_update(c->ssl, mode);
+     int wr = (kr == 1) ? SSL_write(c->ssl, NULL, 0) : -1;

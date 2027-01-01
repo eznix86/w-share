@@ -1,0 +1,72 @@
+namespace websocket
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ControlTooLong { pub len: u64 }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CloseRefused {
+    InvalidCode { code: u16 },
+    ReasonTooLong { len: u64 },
+}
+
+pub fn encode_server_text(text: str) -> Vec<u8> { encode_frame(.Text, text, .None) }
+
+pub fn encode_server_binary(payload: [u8]) -> Vec<u8> { encode_frame(.Binary, payload, .None) }
+
+pub fn encode_server_ping(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
+    encode_control(.Ping, payload, .None)?
+}
+
+pub fn encode_server_pong(payload: [u8]) -> Vec<u8> fails { ControlTooLong } {
+    encode_control(.Pong, payload, .None)?
+}
+
+pub fn encode_server_close(status: CloseStatus) -> Vec<u8> fails { CloseRefused } {
+    encode_frame(.Close, close_body(status, .Server)?.view_of(), .None)
+}
+
+priv fn close_body(status: CloseStatus, sender: Role) -> Vec<u8> fails { CloseRefused } {
+    match status {
+        .NoStatus => [],
+        .Status { code, reason } => {
+            if !may_send(code, sender) { fail .InvalidCode { code } }
+            if reason.len() > MAX_CONTROL_BYTES - 2 { fail .ReasonTooLong { len: reason.len() } }
+            let body = std.bytes.Bytes.with_capacity(2 + reason.len())
+            body.push_u16_be(code)
+            body.push_str(reason)
+            std.bytes.Bytes.into_vec(move body)
+        },
+    }
+}
+
+priv fn encode_control(opcode: Opcode, payload: [u8], mask: Option<[u8; 4]>) -> Vec<u8> fails { ControlTooLong } {
+    if payload.len > MAX_CONTROL_BYTES { fail ControlTooLong { len: payload.len } }
+    encode_frame(opcode, payload, mask)
+}
+
+priv fn encode_frame(opcode: Opcode, payload: [u8], mask: Option<[u8; 4]>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(payload.len + 14)
+    out.push_byte(0x80 | opcode_bits(opcode))
+    let mask_bit: u8 = if mask is .Some(_) { 0x80 } else { 0 }
+    if payload.len <= MAX_CONTROL_BYTES {
+        out.push_byte(mask_bit | payload.len.to_u8())
+    } else if payload.len <= 0xffff {
+        out.push_byte(mask_bit | 126)
+        out.push_u16_be(payload.len.to_u16())
+    } else {
+        out.push_byte(mask_bit | 127)
+        out.push_u64_be(payload.len)
+    }
+    match mask {
+        .Some(key) => {
+            out.push_bytes(key)
+            let frame = std.bytes.Bytes.into_vec(move out)
+            append_masked(mut frame, payload, key, 0)
+            frame
+        },
+        .None => {
+            out.push_bytes(payload)
+            std.bytes.Bytes.into_vec(move out)
+        },
+    }
+}

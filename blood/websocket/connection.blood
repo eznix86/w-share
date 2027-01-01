@@ -1,0 +1,177 @@
+namespace websocket
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Limits {
+    pub max_frame_bytes: u64,
+    pub max_message_bytes: u64,
+}
+
+@derive(std.Eq, std.Show)
+pub enum Event {
+    Text(str),
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close(CloseStatus),
+    Failure { code: u16 },
+}
+
+@derive(Copy)
+priv enum Stage {
+    Head,
+    Payload(Header),
+    Finished,
+}
+
+priv enum Assembly {
+    Idle,
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+}
+
+pub struct Connection {
+    priv limits: Limits,
+    priv peer: Role,
+    priv stage: Stage,
+    priv assembly: Assembly,
+    priv head: Vec<u8>,
+    priv payload: Vec<u8>,
+}
+
+pub fn Connection.new(limits: Limits) -> Connection {
+    Connection { limits, peer: .Client, stage: .Head, assembly: .Idle, head: [], payload: [] }
+}
+
+pub fn Connection.new_client(limits: Limits) -> Connection {
+    Connection { limits, peer: .Server, stage: .Head, assembly: .Idle, head: [], payload: [] }
+}
+
+pub fn Connection.receive(mut c: Connection, input: [u8]) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let at: u64 = 0
+    while at < input.len {
+        match c.stage {
+            .Head => {
+                c.take_head_byte(input[at], mut events)
+                at += 1
+            },
+            .Payload(header) => at += c.take_payload(header, input[at..input.len], mut events),
+            .Finished => break,
+        }
+    }
+    events
+}
+
+priv fn Connection.take_head_byte(mut c: Connection, byte: u8, mut events: Vec<Event>) {
+    c.head.push(byte)
+    match read_header(c.head, c.peer) {
+        .Incomplete => {},
+        .Invalid => c.abort(CLOSE_PROTOCOL_ERROR, mut events),
+        .Complete(header) => c.admit(header, mut events),
+    }
+}
+
+priv fn Connection.admit(mut c: Connection, header: Header, mut events: Vec<Event>) {
+    let (in_order, collected): (bool, u64) = match c.assembly {
+        .Idle => (header.opcode != .Continuation, 0),
+        .Text(message) | .Binary(message) => (header.opcode != .Text && header.opcode != .Binary, message.len()),
+    }
+    if !in_order {
+        c.abort(CLOSE_PROTOCOL_ERROR, mut events)
+        return
+    }
+    let room = c.limits.max_message_bytes - collected
+    if !is_control(header.opcode) && (header.len > c.limits.max_frame_bytes || header.len > room) {
+        c.abort(CLOSE_TOO_BIG, mut events)
+        return
+    }
+    c.stage = .Payload(header)
+    if header.len == 0 { c.finish_frame(header, mut events) }
+}
+
+priv fn Connection.take_payload(mut c: Connection, header: Header, input: [u8], mut events: Vec<Event>) -> u64 {
+    let count = std.num.min(header.len - c.payload.len(), input.len)
+    match header.key {
+        .Some(key) => append_masked(mut c.payload, input[0..count], key, c.payload.len()),
+        .None => std.Vec.push_bytes(mut c.payload, input[0..count]),
+    }
+    if c.payload.len() == header.len { c.finish_frame(header, mut events) }
+    count
+}
+
+priv fn Connection.finish_frame(mut c: Connection, header: Header, mut events: Vec<Event>) {
+    let payload = std.mem.replace(mut c.payload, [])
+    c.head.clear()
+    c.stage = .Head
+    match header.opcode {
+        .Ping => events.push(.Ping(move payload)),
+        .Pong => events.push(.Pong(move payload)),
+        .Close => c.close(move payload, mut events),
+        .Text => c.take_text(move payload, header.fin, mut events),
+        .Binary => c.take_binary(move payload, header.fin, mut events),
+        .Continuation => match move std.mem.replace(mut c.assembly, .Idle) {
+            .Text(message) => c.take_text(joined(move message, move payload), header.fin, mut events),
+            .Binary(message) => c.take_binary(joined(move message, move payload), header.fin, mut events),
+            .Idle => c.abort(CLOSE_PROTOCOL_ERROR, mut events),
+        },
+    }
+}
+
+priv fn joined(move message: Vec<u8>, move fragment: Vec<u8>) -> Vec<u8> {
+    if message.len() == 0 { return fragment }
+    std.Vec.append_copy(mut message, fragment)
+    message
+}
+
+priv fn Connection.take_text(mut c: Connection, move message: Vec<u8>, fin: bool, mut events: Vec<Event>) {
+    if !fin {
+        c.assembly = .Text(move message)
+        return
+    }
+    try {
+        let text = std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move message))?
+        events.push(.Text(move text))
+    } catch {
+        std.Malformed { .. } => c.abort(CLOSE_INVALID_PAYLOAD, mut events),
+    }
+}
+
+priv fn Connection.take_binary(mut c: Connection, move message: Vec<u8>, fin: bool, mut events: Vec<Event>) {
+    if !fin {
+        c.assembly = .Binary(move message)
+        return
+    }
+    events.push(.Binary(move message))
+}
+
+priv fn Connection.close(mut c: Connection, move payload: Vec<u8>, mut events: Vec<Event>) {
+    if payload.len() < 2 {
+        c.finish()
+        events.push(.Close(.NoStatus))
+        return
+    }
+    let code = (payload[0].to_u16() << 8) | payload[1].to_u16()
+    if !may_send(code, c.peer) {
+        c.abort(CLOSE_PROTOCOL_ERROR, mut events)
+        return
+    }
+    try {
+        let reason = std.text.from_utf8_slice(payload[2..payload.len()])?
+        c.finish()
+        events.push(.Close(.Status { code, reason }))
+    } catch {
+        std.Malformed { .. } => c.abort(CLOSE_INVALID_PAYLOAD, mut events),
+    }
+}
+
+priv fn Connection.abort(mut c: Connection, code: u16, mut events: Vec<Event>) {
+    c.finish()
+    events.push(.Failure { code })
+}
+
+priv fn Connection.finish(mut c: Connection) {
+    c.stage = .Finished
+    c.assembly = .Idle
+    c.head = []
+    c.payload = []
+}

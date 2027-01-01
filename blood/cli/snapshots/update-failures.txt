@@ -1,0 +1,11 @@
+error: the tag must be a version, such as v1.0.4
+error: could not look up the latest release: no network connection
+error: could not look up the latest release: the server name was not found
+error: could not look up the latest release: the server certificate was refused
+error: could not download the installer: the server did not answer in time
+error: could not download the installer: the server gave an unexpected answer
+error: could not download the installer: curl was not found
+error: the installer exited with code 2
+error: the installer was interrupted
+error: could not start the installer
+error: could not give the whole script to the installer

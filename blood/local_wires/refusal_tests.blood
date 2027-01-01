@@ -1,0 +1,50 @@
+namespace local_wires
+
+priv layer Refusing: std.sys.Poll needs { std.sys.Poll } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { std.sys.Poll.open()? }
+
+    fn register(mut poller: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        std.sys.Poll.modify(mut poller, fd, token, interest)?
+    }
+
+    fn modify(mut poller: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        std.sys.Poll.modify(mut poller, fd, token, interest)?
+    }
+
+    fn deregister(mut poller: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        std.sys.Poll.deregister(mut poller, fd)?
+    }
+
+    fn wait(mut poller: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        std.sys.Poll.wait(mut poller, mut events, timeout_ns)?
+    }
+
+    fn close(mut poller: std.sys.Poller) fails { std.sys.IoError } {
+        std.sys.Poll.close(mut poller)?
+    }
+}
+
+test "a poller that refuses a socket ends its start once and closes the connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        provide { Refusing } {
+            let server = listener()?
+            defer std.sys.Net.close_quiet(move server)
+            let poller = std.sys.Poll.open()?
+            defer std.sys.Poll.close(mut poller) ?? ()
+            let wires = wires_to("127.0.0.1:8000", Limits {})?
+            defer wires.close()
+
+            let call = wires.start_call(mut poller, id("1"), request("ping"), moment(0u64))
+            let stream = wires.start_stream(mut poller, id("2"), "/", [], moment(0u64))
+
+            let ended: Vec<str> = ["call 1: Failure.CannotConnect"]
+            let closing: Vec<str> = ["stream 2 ends [close 0]"]
+            assert shown(call) == ended
+            assert shown(stream) == closing
+            assert wires.open_count() == 0u64
+            let first = accepted(server)?
+            defer std.sys.Net.close_quiet(move first)
+            assert closed(first)
+        }
+    }
+}

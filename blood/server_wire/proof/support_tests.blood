@@ -1,0 +1,130 @@
+namespace server_wire.proof
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const WITHIN_THE_CERTIFICATE_NS: i64 = 1_798_761_600_000_000_000i64
+priv const AFTER_THE_CERTIFICATE_NS: i64 = 7_258_118_400_000_000_000i64
+priv const TOKEN: str = "fixture-token"
+priv const TURNS: u64 = 40u64
+
+priv fn four() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(8000u16) }
+
+priv fn six() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost_v6(8000u16) }
+
+priv fn listener(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 4i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    std.sys.Net.set_nonblocking(server, true)?
+    move server
+}
+
+priv fn accepted(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(server)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.set_nonblocking(peer, true)?
+    move peer
+}
+
+priv fn pending(server: std.os.Fd) -> bool needs { std.sys.Net } {
+    let found = try std.sys.Net.accept(server)
+    match move found {
+        .Ok(peer) => {
+            std.sys.Net.close_quiet(move peer)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn trusting(certificate: str) -> tls.TrustStore fails { tls.Error } {
+    if certificate == "" { return tls.TrustStore.new() }
+    tls.TrustStore.from_pem(std.bytes.of_str(certificate).view_of())?
+}
+
+priv fn started(certificate: str, wall_ns: i64) -> server_wire.ServerWire
+    needs { std.sys.Net, tls.Tls }
+    fails { addresses.AddressError, tls.Error }
+{
+    let parsed = addresses.parse_server("wss://localhost:8000")?
+    let roots = std.sync.Shared.new<tls.TrustStore>(trusting(certificate)?)
+    let login = server_link.Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+    let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: wall_ns } }
+    server_wire.ServerWire.start(move parsed, move login, server_link.Limits {}, server_wire.Limits {}, move roots, moment, socket_watch.LastAttempt.none())
+}
+
+priv fn only_four() -> lookup.Outcome fails { std.Malformed } {
+    .Found { addresses: [std.sys.IpAddr.parse("127.0.0.1")?] }
+}
+
+priv fn found() -> lookup.Outcome fails { std.Malformed } {
+    .Found { addresses: [std.sys.IpAddr.parse("127.0.0.1")?, std.sys.IpAddr.parse("::1")?] }
+}
+
+priv fn turn(mut wire: server_wire.ServerWire, mut attempt: u64, now_ns: u64)
+    needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks }
+{
+    match wire.watch() {
+        .Register { attempt: fresh, .. } => attempt = fresh
+        .Modify { attempt: fresh, .. } => attempt = fresh
+        .Deregister { .. } | .Keep => {}
+    }
+    let event = std.sys.PollEvent { token: std.sys.Token { raw: 1u64 }, readable: true, writable: true, hangup: false, error: false }
+    wire.ready(attempt, event, now_ns)
+}
+
+priv fn pumped(
+    mut wire: server_wire.ServerWire,
+    mut attempt: u64,
+    move peer: tls_peer.TlsPeer,
+) -> tls_peer.TlsPeer needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    loop (other: tls_peer.TlsPeer = peer, left: u64 = TURNS) {
+        if left == 0u64 { break move other }
+        turn(mut wire, mut attempt, SECOND)
+        continue(other.turn(), left - 1u64)
+    }
+}
+
+priv fn switch_for(request: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(request)
+    let marker = "Sec-WebSocket-Key: "
+    let from = (std.text.find(text, marker) ?? 0u64) + marker.len()
+    let key = text[from..from + 24u64].clone()
+    let accept: str = try { websocket.accept_key(key)? } catch {
+        websocket.InvalidKey { .. } => {
+            assert false
+            "no key"
+        }
+    }
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+}
+
+priv fn login_seen(bytes: [u8]) -> Vec<websocket.Event> {
+    let reader = websocket.Connection.new(websocket.Limits { max_frame_bytes: 65_536u64, max_message_bytes: 65_536u64 })
+    reader.receive(bytes)
+}
+
+@derive(Copy)
+priv struct Seen {
+    end: Option<server_link.End>,
+    received: u64,
+}
+
+priv fn met(certificate: str, wall_ns: i64, move addresses: lookup.Outcome) -> Seen
+    needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks }
+    fails { std.sys.IoError, addresses.AddressError, tls.Error, tls.ServerConfigError }
+{
+    let listening = listener(four())?
+    defer std.sys.Net.close_quiet(move listening)
+    let wire = started(certificate, wall_ns)?
+    defer wire.close()
+    looked_up(mut wire, move addresses, 0u64)
+    let attempt = 0u64
+    let peer = tls_peer.accept(accepted(listening)?)?
+    let peer = pumped(mut wire, mut attempt, move peer)
+    let received = peer.received().len()
+    peer.close()
+    Seen { end: wire.take_end(), received }
+}
+
+priv fn looked_up(mut wire: server_wire.ServerWire, move outcome: lookup.Outcome, now_ns: u64) needs { std.sys.Net, tls.Tls } {
+    if wire.take_question() is .Some(question) { wire.answered(move question, move outcome, now_ns) }
+}

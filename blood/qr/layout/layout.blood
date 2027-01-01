@@ -1,0 +1,19 @@
+namespace qr.layout
+
+pub struct Layout {
+    pub modules: qr.matrix.Matrix,
+    pub reserved: qr.matrix.Matrix,
+}
+
+pub fn lay_out(version: qr.version.Version, codewords: [u8]) -> Layout
+    requires codewords.len() == qr.version.total_codewords(version)
+{
+    let layout = function_patterns(version)
+    place(mut layout, codewords)
+    layout
+}
+
+priv fn reserve(mut layout: Layout, x: u64, y: u64, dark: bool) {
+    layout.modules.set(x, y, dark)
+    layout.reserved.set(x, y, true)
+}

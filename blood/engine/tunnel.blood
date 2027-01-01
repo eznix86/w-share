@@ -1,0 +1,71 @@
+namespace engine
+
+priv fn on_tunnel_message(mut engine: Engine, mut turn: Turn, serial: u64, payload: [u8]) {
+    match move protocol.decode_client_message(payload) {
+        .Accepted { message } => on_client_message(mut engine, mut turn, serial, move message)
+        .Ignored => {}
+        .Invalid => {
+            note(mut turn, .InvalidMessage { client_ip: client_ip_of(engine, serial) })
+            send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(.InvalidMessage))
+        }
+    }
+}
+
+priv fn on_client_message(mut engine: Engine, mut turn: Turn, serial: u64, move message: protocol.ClientMessage) {
+    let tunnel = lifecycle.TunnelId { serial }
+    match move message {
+        .Register { token, auth, name } => {
+            if authenticate(mut engine, mut turn, serial, token) {
+                register(mut engine, mut turn, serial, move name, move auth)
+            }
+        }
+        .AuthCheck { token } => {
+            if authenticate(mut engine, mut turn, serial, token) {
+                note(mut turn, .AuthCheckSucceeded { client_ip: client_ip_of(engine, serial) })
+                send_to_tunnel(mut engine, mut turn, serial, .AuthOk)
+                begin_close(mut engine, mut turn, serial, .Status { code: link.CLOSE_NORMAL, reason: "" })
+            }
+        }
+        .Response { response } => on_response(mut engine, mut turn, serial, move response)
+        .ProxyData { id, kind, data } => apply(mut engine, mut turn, .TunnelProxyData { tunnel, id, kind, data: move data })
+        .ProxyClose { id, code, reason } => apply(mut engine, mut turn, .TunnelProxyClose { tunnel, id, code, reason: move reason })
+        .Ping => send_to_tunnel(mut engine, mut turn, serial, .Pong)
+        .Pong => {}
+    }
+}
+
+priv fn client_ip_of(engine: Engine, serial: u64) -> str {
+    let .Some(state) = engine.connections.get_view(serial) else { return "unknown" }
+    match state {
+        .Tunnel { tunnel, .. } => tunnel.client_ip.clone()
+        .Http { .. } | .Browser { .. } | .Closing { .. } => "unknown"
+    }
+}
+
+priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str) -> bool {
+    let client_ip = client_ip_of(engine, serial)
+    if !engine.failures.allow(access.ClientKey.of(client_ip), turn.now_ns) {
+        note(mut turn, .AuthRateLimited { client_ip: client_ip.clone() })
+        refuse_tunnel(mut engine, mut turn, serial, .RateLimited)
+        return false
+    }
+    if !std.crypto.ct_eq(token, engine.settings.token) {
+        note(mut turn, .AuthFailed { client_ip: client_ip.clone() })
+        refuse_tunnel(mut engine, mut turn, serial, .AuthFailed)
+        return false
+    }
+    engine.failures.reset(access.ClientKey.of(client_ip))
+    prove(mut turn, serial)
+    true
+}
+
+priv fn refuse_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, move error: protocol.TunnelError) {
+    send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(error))
+    begin_close(mut engine, mut turn, serial, .Status { code: link.CLOSE_NORMAL, reason: "" })
+}
+
+priv fn send_to_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, move message: protocol.ServerMessage) {
+    let .Some(state) = engine.connections.get_view(serial) else { return }
+    if !(state is .Tunnel { .. }) { return }
+    send(mut turn, serial, websocket.encode_server_text(protocol.encode_server_message(message)))
+}

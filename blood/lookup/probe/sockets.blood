@@ -1,0 +1,52 @@
+namespace lookup.probe
+
+priv const SOCKETS: u64 = 1_000u64
+
+priv struct Pairs {
+    near: Vec<std.os.Fd> = [],
+    far: Vec<std.os.Fd> = [],
+}
+
+priv fn connect_all(mut pairs: Pairs, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16i32 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    for i in 0u64..SOCKETS {
+        let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        pairs.near.push(move near)
+        let far = std.sys.Net.accept(listener)?
+        pairs.far.push(move far)
+        std.sys.Poll.register_fd(mut poller, pairs.far[i].borrow(), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))?
+    }
+}
+
+priv fn send_on_all(pairs: Pairs) needs { std.sys.Net } fails { std.sys.IoError } {
+    for i in 0u64..pairs.near.len() {
+        std.sys.Net.send(pairs.near[i], std.bytes.of_str("x"))?
+    }
+}
+
+priv fn echo(pairs: Pairs, at: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let received = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(pairs.far[at], mut received, 16u64)?
+    std.sys.Net.send(pairs.far[at], received.view_of())?
+}
+
+priv fn echoed(pairs: Pairs) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let count = 0u64
+    for i in 0u64..pairs.near.len() {
+        let received = std.bytes.Bytes.new()
+        if std.sys.Net.recv_upto(pairs.near[i], mut received, 16u64)? == 1u64 { count += 1u64 }
+    }
+    count
+}
+
+priv fn close_all(move pairs: Pairs) needs { std.sys.Net } {
+    let Pairs { near, far } = move pairs
+    close_each(move near)
+    close_each(move far)
+}
+
+priv fn close_each(move sockets: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for socket in move sockets { std.sys.Net.close_quiet(move socket) }
+}

@@ -1,0 +1,54 @@
+namespace engine
+
+priv fn record(mut world: World, move outputs: Vec<Output>) {
+    for output in outputs {
+        if output is .Finish { connection } {
+            for visitor in mut world.visitors {
+                if visitor.serial == connection.serial { visitor.closed = true }
+            }
+            for host in mut world.hosts {
+                if host.serial == connection.serial { host.gone = true }
+            }
+        }
+        if output is .Send { to, bytes } { record_send(mut world, to.serial, bytes.view_of()) }
+    }
+}
+
+priv fn record_send(mut world: World, serial: u64, bytes: [u8]) {
+    let echoes: Vec<(u64, str, Vec<u8>)> = []
+    for visitor in mut world.visitors {
+        if visitor.serial != serial { continue }
+        if visitor.closed { world.late_sends += 1u64 }
+        if visitor.socket && bytes[0u64] == 0x81u8 {
+            visitor.messages.push(std.text.from_utf8_lossy(bytes[2u64..bytes.len()]))
+        } else {
+            visitor.received.push(std.text.from_utf8_lossy(bytes))
+        }
+    }
+    for host in world.hosts {
+        if host.serial != serial { continue }
+        if host.gone { world.late_sends += 1u64 }
+        if bytes[0u64] != 0x81u8 { continue }
+        let short = bytes[1u64].to_u64()
+        let start: u64 = if short == 126u64 { 4u64 } else if short == 127u64 { 10u64 } else { 2u64 }
+        if protocol.decode_server_message(bytes[start..bytes.len()]) is .Accepted { message } {
+            if message is .Request { id, path, .. } {
+                let text: str = id.clone()
+                world.asked.push(Asked { id: text, tunnel: serial, marker: path.clone() })
+            }
+            if message is .ProxyOpen { id, path, .. } {
+                let text: str = id.clone()
+                world.sockets.push(Asked { id: text, tunnel: serial, marker: path.clone() })
+            }
+            if message is .ProxyData { id, data, .. } {
+                let text: str = id.clone()
+                echoes.push((serial, text, data.clone()))
+            }
+        }
+    }
+    for echo in echoes {
+        let message: protocol.ClientMessage = .ProxyData { id: protocol.RequestId(echo.1.clone()), kind: .Text, data: echo.2.clone() }
+        let outputs = say(mut world.driver, echo.0, move message)
+        record(mut world, move outputs)
+    }
+}

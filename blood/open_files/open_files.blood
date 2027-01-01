@@ -1,0 +1,53 @@
+namespace open_files
+
+priv const MACOS_ALLOWS: u64 = 10_240u64
+
+@derive(Copy)
+@repr(C)
+pub struct Limit {
+    pub soft: u64,
+    pub hard: u64,
+}
+
+pub shareable extern service Sys {
+    @target(os: "linux", os: "macos") priv fn getrlimit(resource: i32, mut limit: Limit) -> i32 fails { std.os.Errno } = "getrlimit";
+    @target(os: "linux", os: "macos") priv fn setrlimit(resource: i32, limit: Limit) -> i32 fails { std.os.Errno } = "setrlimit";
+}
+
+pub service Descriptors {
+    fn current() -> Option<Limit>;
+    fn change(limit: Limit) -> bool;
+}
+
+pub layer Live: Descriptors needs { Sys } {
+    fn current() -> Option<Limit> {
+        let limit = Limit { soft: 0u64, hard: 0u64 }
+        try {
+            let _ = Sys.getrlimit(resource(), mut limit)?
+            .Some(limit)
+        } catch {
+            std.os.Errno { .. } => .None,
+        }
+    }
+    fn change(limit: Limit) -> bool {
+        try {
+            let _ = Sys.setrlimit(resource(), limit)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+    }
+}
+
+pub fn raise(wanted: u64) -> u64 needs { Descriptors } {
+    let .Some(limit) = Descriptors.current() else { return wanted }
+    if limit.soft >= wanted { return limit.soft }
+    let goal = std.num.min<u64>(wanted, limit.hard)
+    if goal > limit.soft && Descriptors.change(Limit { soft: goal, hard: limit.hard }) { return goal }
+    if goal > MACOS_ALLOWS && limit.soft < MACOS_ALLOWS && Descriptors.change(Limit { soft: MACOS_ALLOWS, hard: limit.hard }) { return MACOS_ALLOWS }
+    limit.soft
+}
+
+priv fn resource() -> i32 {
+    if std.os.linux() { 7i32 } else { 8i32 }
+}

@@ -1,0 +1,28 @@
+namespace logbuffer
+
+priv const LINE_SEARCH_STEP: u64 = 4_096u64
+
+pub fn LogBuffer.lost(mut log: LogBuffer, count: u64) {
+    let owed = log.owed_line_break()
+    if count <= owed { return }
+    let gone = log.through_line_end(count - owed)
+    log.dropped += line_breaks(gone)
+    if log.report is .Some(report) && gone.len() >= report.ends_in {
+        log.dropped -= 1u64
+        log.report = .None
+    }
+    log.advance(gone.len())
+    if log.tail == .Open { log.tail = .Torn }
+}
+
+priv fn LogBuffer.through_line_end(log: LogBuffer, count: u64) -> Vec<u8> requires count > 0u64 {
+    let size = count
+    loop {
+        let piece = log.queued.front(size)
+        for index in count - 1u64..piece.len() {
+            if piece[index] == '\n' { return log.queued.front(index + 1u64) }
+        }
+        if piece.len() < size { return piece }
+        size += LINE_SEARCH_STEP
+    }
+}

@@ -1,0 +1,79 @@
+namespace engine
+
+priv const MAX_BROWSERS: u64 = 8u64
+priv const MAX_TUNNELS: u64 = 3u64
+priv const STEPS: u64 = 500u64
+
+priv struct Visitor {
+    serial: u64,
+    socket: bool,
+    outgoing: Vec<u8>,
+    ends: Vec<u64>,
+    sent: u64,
+    received: str,
+    messages: Vec<str>,
+    closed: bool,
+}
+
+priv struct Host {
+    serial: u64,
+    name: str,
+    gone: bool,
+}
+
+priv struct Asked {
+    id: str,
+    tunnel: u64,
+    marker: str,
+}
+
+priv struct World {
+    driver: Driver,
+    next_serial: u64,
+    visitors: Vec<Visitor>,
+    hosts: Vec<Host>,
+    asked: Vec<Asked>,
+    sockets: Vec<Asked>,
+    late_sends: u64,
+}
+
+priv fn new_world() -> World {
+    let world = World { driver: driver(), next_serial: 1u64, visitors: [], hosts: [], asked: [], sockets: [], late_sends: 0u64 }
+    add_host(mut world)
+    world
+}
+
+priv fn live_hosts(world: World) -> u64 {
+    let count: u64 = 0
+    for host in world.hosts {
+        if !host.gone { count += 1u64 }
+    }
+    count
+}
+
+priv fn open_visitors(world: World) -> u64 {
+    let count: u64 = 0
+    for visitor in world.visitors {
+        if !visitor.closed { count += 1u64 }
+    }
+    count
+}
+
+priv fn add_host(mut world: World) {
+    if live_hosts(world) >= MAX_TUNNELS { return }
+    let serial = world.next_serial
+    world.next_serial += 1u64
+    let name = "host${world.hosts.len()}"
+    open_tunnel(mut world.driver, serial)
+    let outputs = register_as(mut world.driver, serial, name)
+    world.hosts.push(Host { serial, name, gone: false })
+    record(mut world, outputs)
+}
+
+priv fn add_visitor(mut world: World, socket: bool) {
+    if open_visitors(world) >= MAX_BROWSERS { return }
+    let serial = world.next_serial
+    world.next_serial += 1u64
+    connect(mut world.driver, serial)
+    world.visitors.push(Visitor { serial, socket, outgoing: [], ends: [], sent: 0u64, received: "", messages: [], closed: false })
+}

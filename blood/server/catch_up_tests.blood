@@ -1,0 +1,134 @@
+namespace server
+
+priv fn speaking(mut server: Server, mut clients: Vec<std.os.Fd>) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    for _ in 0u64..200u64 {
+        clients.push_linear(dial(server)?)
+    }
+    turns(mut server, 4u64)?
+    say_all(clients, "hi")?
+}
+
+priv fn say_all(clients: Vec<std.os.Fd>, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    for index in 0u64..clients.len() {
+        say(clients[index], text)?
+    }
+}
+
+priv fn heard_at_next_tick(mut server: Server, pause_ns: u64) -> u64 needs { Sessions, Script, std.sim.ClockCtrl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let ticks = Script.reads_at_tick().len()
+    std.sim.ClockCtrl.advance(server.last_tick_ns + pause_ns - std.sys.Clock.now())
+    turns(mut server, 1u64)?
+    Script.reads_at_tick()[ticks]
+}
+
+test "after a long pause every waiting byte is read before time passes" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        speaking(mut server, mut clients)?
+
+        let heard = heard_at_next_tick(mut server, 90u64 * SECOND)?
+
+        assert heard == 200u64
+        assert server.table.len() == 200u64
+    }
+}
+
+test "a tick exactly one second late reads one batch" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        speaking(mut server, mut clients)?
+
+        let heard = heard_at_next_tick(mut server, TICK_NS + LATE_NS)?
+
+        assert heard == std.sys.POLL_BATCH
+    }
+}
+
+test "a tick more than one second late reads everything" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        speaking(mut server, mut clients)?
+
+        let heard = heard_at_next_tick(mut server, TICK_NS + LATE_NS + 1u64)?
+
+        assert heard == 200u64
+    }
+}
+
+test "catching up stops at the batch limit" {
+    provide { Simulated } {
+        let limits = Limits.standard()
+        limits.catch_up_batches = 2u64
+        let server = started_with(limits)?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        speaking(mut server, mut clients)?
+
+        let heard = heard_at_next_tick(mut server, 90u64 * SECOND)?
+
+        assert heard == 2u64 * std.sys.POLL_BATCH
+    }
+}
+
+test "catching up reads everything with a batch of 512" {
+    provide { Simulated } {
+        Faults.set_batch(512u64)
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        for _ in 0u64..600u64 {
+            clients.push_linear(dial(server)?)
+        }
+        turns(mut server, 10u64)?
+        say_all(clients, "hi")?
+
+        let heard = heard_at_next_tick(mut server, 90u64 * SECOND)?
+
+        assert heard == 600u64
+    }
+}
+
+test "catching up sends what waits after each batch" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        for _ in 0u64..200u64 {
+            clients.push_linear(dial(server)?)
+        }
+        turns(mut server, 4u64)?
+        say_all(clients, "send:x")?
+
+        let _ = heard_at_next_tick(mut server, 90u64 * SECOND)?
+
+        assert Faults.sends_before_last_read() >= std.sys.POLL_BATCH
+    }
+}
+
+test "catching up ends after half a second" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer std.Vec.drain_with(move clients) { move client => std.sys.Net.close_quiet(move client) }
+        speaking(mut server, mut clients)?
+        Faults.set_poll_cost(CATCH_UP_NS / 2u64)
+
+        let heard = heard_at_next_tick(mut server, 90u64 * SECOND)?
+
+        assert heard == 3u64 * std.sys.POLL_BATCH
+        assert server.last_tick_ns == std.sys.Clock.now()
+    }
+}

@@ -1,0 +1,73 @@
+namespace server
+
+pub service Sessions {
+    fn connected(connection: engine.ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64);
+    fn received(connection: engine.ConnectionId, bytes: [u8], now_ns: u64) -> Vec<engine.Output>;
+    fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
+    fn time_passed(now_ns: u64) -> Vec<engine.Output>;
+    fn input_ended(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
+    fn congested(connection: engine.ConnectionId, is_congested: bool);
+    fn stopping(now_ns: u64) -> Vec<engine.Output>;
+    fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
+    fn took_bytes(connection: engine.ConnectionId, now_ns: u64);
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
+}
+
+pub layer Sessions.Engine(move settings: engine.Settings): Sessions needs { std.sys.Random } {
+    let state: std.sync.Shared<std.sync.Mutex<engine.Engine>> = start_engine(move settings)
+
+    fn connected(connection: engine.ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64) {
+        std.sync.Shared.with_mutex<engine.Engine, ()>(state, |mut running: engine.Engine| {
+            engine.Engine.connected(mut running, connection, peer, now_ns)
+        })
+    }
+    fn received(connection: engine.ConnectionId, bytes: [u8], now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            provide { names.Names.Random } { engine.Engine.received(mut running, connection, bytes, now_ns) }
+        })
+    }
+    fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.disconnected(mut running, connection, now_ns)
+        })
+    }
+    fn time_passed(now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.time_passed(mut running, now_ns)
+        })
+    }
+    fn input_ended(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.input_ended(mut running, connection, now_ns)
+        })
+    }
+    fn congested(connection: engine.ConnectionId, is_congested: bool) {
+        std.sync.Shared.with_mutex<engine.Engine, ()>(state, |mut running: engine.Engine| {
+            engine.Engine.congested(mut running, connection, is_congested)
+        })
+    }
+    fn stopping(now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.stopping(mut running, now_ns)
+        })
+    }
+    fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.overflowed(mut running, connection, now_ns)
+        })
+    }
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            provide { names.Names.Random } { engine.Engine.resumed(mut running, connection, now_ns) }
+        })
+    }
+    fn took_bytes(connection: engine.ConnectionId, now_ns: u64) {
+        std.sync.Shared.with_mutex<engine.Engine, ()>(state, |mut running: engine.Engine| {
+            engine.Engine.took_bytes(mut running, connection, now_ns)
+        })
+    }
+}
+
+priv fn start_engine(move settings: engine.Settings) -> std.sync.Shared<std.sync.Mutex<engine.Engine>> needs { std.sys.Random } {
+    provide { names.Names.Random } { std.sync.Shared.new_mutex<engine.Engine>(engine.Engine.new(move settings)) }
+}

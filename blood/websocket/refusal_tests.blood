@@ -1,0 +1,136 @@
+namespace websocket
+
+test "an unmasked client frame is a protocol error" {
+    let c = connection()
+
+    let events = c.receive(b"\x81\x02hi")
+
+    assert events == failure(1002)
+}
+
+test "each reserved bit is a protocol error" (seed: u64) {
+    let c = connection()
+    let bits: [u8; 3] = [0x40, 0x20, 0x10]
+    let frame = client_frame(0x81 | bits[seed % 3], b"hi")
+
+    let events = c.receive(frame)
+
+    assert events == failure(1002)
+}
+
+test "every unassigned opcode is a protocol error" {
+    let opcodes: [u8; 10] = [0x3, 0x4, 0x5, 0x6, 0x7, 0xb, 0xc, 0xd, 0xe, 0xf]
+    let seen: Vec<Event> = []
+
+    for opcode in opcodes {
+        let c = connection()
+        for event in move c.receive(client_frame(0x80 | opcode, b"")) { seen.push(move event) }
+    }
+
+    assert seen == [Event.Failure { code: 1002 } for _ in opcodes]
+}
+
+test "a continuation without a start is a protocol error" {
+    let c = connection()
+    let frame = client_frame(0x80, b"x")
+
+    let events = c.receive(frame)
+
+    assert events == failure(1002)
+}
+
+test "a new data frame inside a fragmented message is a protocol error" {
+    let c = connection()
+    let input = stream([client_frame(0x01, b"a"), client_frame(0x81, b"b")])
+
+    let events = c.receive(input)
+
+    assert events == failure(1002)
+}
+
+test "a control frame of 125 bytes is accepted" {
+    let c = connection()
+    let frame = client_frame(0x8a, filled(125))
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Pong(filled(125))]
+}
+
+test "a control frame of 126 bytes is a protocol error" {
+    let c = connection()
+    let frame = client_frame(0x89, filled(126))
+
+    let events = c.receive(frame)
+
+    assert events == failure(1002)
+}
+
+test "a fragmented control frame is a protocol error" {
+    let c = connection()
+    let frame = client_frame(0x09, b"x")
+
+    let events = c.receive(frame)
+
+    assert events == failure(1002)
+}
+
+test "a 16 bit length that fits in 7 bits is a protocol error" {
+    let c = connection()
+
+    let events = c.receive(b"\x82\xfe\x00\x7d\x00\x00\x00\x00")
+
+    assert events == failure(1002)
+}
+
+test "a 64 bit length that fits in 16 bits is a protocol error" {
+    let c = connection()
+
+    let events = c.receive(b"\x82\xff\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\x00\x00")
+
+    assert events == failure(1002)
+}
+
+test "a 64 bit length with the top bit set is a protocol error" {
+    let c = connection()
+
+    let events = c.receive(b"\x82\xff\x80\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+
+    assert events == failure(1002)
+}
+
+test "invalid UTF-8 in a text message is refused with 1007" {
+    let c = connection()
+    let frame = client_frame(0x81, b"\xc0\xaf")
+
+    let events = c.receive(frame)
+
+    assert events == failure(1007)
+}
+
+test "a text message that ends inside a character is refused with 1007" {
+    let c = connection()
+    let input = stream([client_frame(0x01, b"\xe2"), client_frame(0x80, b"\x82")])
+
+    let events = c.receive(input)
+
+    assert events == failure(1007)
+}
+
+test "input after a failure produces no events" {
+    let c = connection()
+    let _ = c.receive(b"\x81\x00")
+
+    let events = c.receive(client_frame(0x81, b"late"))
+
+    assert events.len() == 0
+}
+
+test "frames behind a failure in the same input are ignored" {
+    let c = connection()
+    let input = stream([client_frame(0x80, b""), client_frame(0x81, b"late")])
+
+    let events = c.receive(input)
+
+    assert events == failure(1002)
+}

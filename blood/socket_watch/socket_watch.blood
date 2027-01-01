@@ -1,0 +1,80 @@
+namespace socket_watch
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Wanted {
+    AsBefore
+    Nothing
+    Only { interest: std.sys.Interest }
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Step {
+    Register { attempt: u64, fd: i32, interest: std.sys.Interest }
+    Modify { attempt: u64, fd: i32, interest: std.sys.Interest }
+    Deregister { fd: i32 }
+    Keep
+}
+
+@derive(Copy)
+priv enum Socket {
+    None
+    Open { fd: i32, watched: Option<std.sys.Interest> }
+}
+
+@derive(Copy)
+pub struct SocketWatch {
+    priv attempt: u64,
+    priv socket: Socket,
+}
+
+@derive(Copy)
+pub struct LastAttempt {
+    priv number: u64,
+}
+
+pub fn LastAttempt.none() -> LastAttempt {
+    LastAttempt { number: 0u64 }
+}
+
+pub fn SocketWatch.after(last: LastAttempt) -> SocketWatch {
+    SocketWatch { attempt: last.number, socket: .None }
+}
+
+pub fn SocketWatch.last(watch: SocketWatch) -> LastAttempt {
+    LastAttempt { number: watch.attempt }
+}
+
+pub fn SocketWatch.new() -> SocketWatch {
+    SocketWatch { attempt: 0u64, socket: .None }
+}
+
+pub fn SocketWatch.opened(mut watch: SocketWatch, fd: i32) {
+    watch.attempt += 1u64
+    watch.socket = .Open { fd, watched: .None }
+}
+
+pub fn SocketWatch.closed(mut watch: SocketWatch) {
+    watch.socket = .None
+}
+
+pub fn SocketWatch.is_current(watch: SocketWatch, attempt: u64) -> bool {
+    attempt == watch.attempt && watch.socket is .Open { .. }
+}
+
+pub fn SocketWatch.next(mut watch: SocketWatch, wanted: Wanted) -> Step {
+    let .Open { fd, watched } = watch.socket else { return .Keep }
+    let attempt = watch.attempt
+    match wanted {
+        .AsBefore => .Keep
+        .Nothing => {
+            if watched is .None { return .Keep }
+            watch.socket = .Open { fd, watched: .None }
+            .Deregister { fd }
+        }
+        .Only { interest } => {
+            if watched is .Some(before) && before == interest { return .Keep }
+            watch.socket = .Open { fd, watched: .Some(interest) }
+            if watched is .None { .Register { attempt, fd, interest } } else { .Modify { attempt, fd, interest } }
+        }
+    }
+}

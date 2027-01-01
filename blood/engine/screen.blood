@@ -1,0 +1,57 @@
+namespace engine
+
+priv struct Admission {
+    tunnel: lifecycle.TunnelId,
+    subdomain: str,
+    host: str,
+}
+
+priv fn screen(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, admitted_by: Option<lifecycle.TunnelId>) -> Option<Admission> {
+    let host = protocol.header_value(visit.headers, "host") ?? ""
+    let .Some(subdomain) = routing.subdomain_of(host, engine.settings.domain) else {
+        serve_root(mut engine, mut turn, serial, visit)
+        return .None
+    }
+    let .Some(route) = engine.lifecycle.route(subdomain) else {
+        note(mut turn, .SubdomainNotFound { client_ip: visit.client_ip.clone(), subdomain: subdomain.clone(), path: visit.path.clone() })
+        let _ = respond(mut engine, mut turn, serial, visit.framing, answers.not_found())
+        return .None
+    }
+    if route.auth is .Some(required) && admitted_by != .Some(route.tunnel) && !admit_visitor(mut engine, mut turn, serial, visit, subdomain, required) {
+        return .None
+    }
+    .Some(Admission { tunnel: route.tunnel, subdomain: subdomain.clone(), host: host.clone() })
+}
+
+priv fn screen_body(mut engine: Engine, mut turn: Turn, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    let .Http { http } = state else { return true }
+    if !(http.stage is .Reading) { return true }
+    let .Some(head) = http.reader.pending_head() else { return true }
+    let visit = visit_of(engine, http.peer, move head)
+    visit.framing.persistence = .Close
+    if visit.path == protocol.WS_PATH {
+        serve_tunnel_upgrade(mut engine, mut turn, serial, visit, .None)
+        return false
+    }
+    let .Some(admission) = screen(mut engine, mut turn, serial, visit, .None) else { return false }
+    let Admission { tunnel, subdomain, host } = move admission
+    if turned_away(engine, tunnel).is_some() {
+        forward(mut engine, mut turn, serial, move visit, tunnel, move subdomain, move host)
+        return false
+    }
+    receive_body(mut engine, serial, tunnel)
+    true
+}
+
+priv fn receive_body(mut engine: Engine, serial: u64, admitted_by: lifecycle.TunnelId) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let receiving: State = match move state {
+        .Http { http } => {
+            http.stage = .Receiving { admitted_by }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move receiving)
+}

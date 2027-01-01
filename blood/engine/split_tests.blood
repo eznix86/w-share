@@ -1,0 +1,63 @@
+namespace engine
+
+priv fn replayed(mut d: Driver, serial: u64, bytes: [u8], cut: u64) -> str {
+    let visitor: str = ""
+    let tunnel: str = ""
+    let log: str = ""
+    let ends: str = ""
+    let first = feed_bytes(mut d, serial, bytes[0u64..cut])
+    let second = feed_bytes(mut d, serial, bytes[cut..bytes.len()])
+    for outputs in [first, second] {
+        visitor.push(sent_to(outputs, serial))
+        tunnel.push(sent_to(outputs, 1u64))
+        log.push(logs(outputs))
+        if finished(outputs, serial) { ends.push("finished") }
+    }
+    "${visitor}|${tunnel}|${log}|${ends}"
+}
+
+priv fn split_everywhere(bytes: [u8]) -> u64 {
+    let whole_driver = with_tunnel("alpha")
+    connect(mut whole_driver, 2u64)
+    let whole = replayed(mut whole_driver, 2u64, bytes, bytes.len())
+    assert whole.len() > 0u64
+    let different: u64 = 0
+    for cut in 1u64..bytes.len() {
+        let d = with_tunnel("alpha")
+        connect(mut d, 2u64)
+        if replayed(mut d, 2u64, bytes, cut) != whole { different += 1u64 }
+    }
+    different
+}
+
+test "every split of a request with a body gives the same outputs" {
+    let bytes = std.bytes.of_str("POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc")
+
+    assert split_everywhere(bytes.view_of()) == 0u64
+}
+
+test "every split of a chunked request gives the same outputs" {
+    let bytes = std.bytes.of_str("POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-t: 1\r\n\r\n")
+
+    assert split_everywhere(bytes.view_of()) == 0u64
+}
+
+test "every split of an upgrade with a frame behind it gives the same outputs" {
+    let bytes = std.bytes.of_str(upgrade("alpha.share.test", "/live"))
+    let frame = text_frame("early")
+    for index in 0u64..frame.len() {
+        bytes.push(frame[index])
+    }
+
+    assert split_everywhere(bytes.view_of()) == 0u64
+}
+
+test "every split of a tunnel upgrade with its registration gives the same outputs" {
+    let bytes = std.bytes.of_str(upgrade("share.test", "/ws"))
+    let frame = text_frame(protocol.encode_client_message(.Register { token: SECRET.clone(), auth: .None, name: .Some("beta") }))
+    for index in 0u64..frame.len() {
+        bytes.push(frame[index])
+    }
+
+    assert split_everywhere(bytes.view_of()) == 0u64
+}

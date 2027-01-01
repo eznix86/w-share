@@ -1,0 +1,161 @@
+namespace local_wires
+
+pub fn LocalWires.addresses_answered(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    outcome: lookup.Outcome,
+    moment: local_dial.Moment,
+) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    let (released, found) = wires.book.answer(outcome, moment.now_ns)
+    for key in released {
+        let .Some(entry) = wires.take(key) else { continue }
+        let Entry { kind, owner, body } = move entry
+        match move body {
+            .Waiting { work } => {
+                work.time_passed(moment.now_ns)
+                wires.go_on_with(mut poller, key, Entry { kind, owner: move owner, body: .Waiting { work: move work } }, found, moment)
+            }
+            .Wire { wire } => wires.put(key, Entry { kind, owner: move owner, body: .Wire { wire: move wire } })
+        }
+    }
+    wires.report()
+}
+
+fn LocalWires.start(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    kind: Kind,
+    id: protocol.RequestId,
+    move work: local_work.Work,
+    moment: local_dial.Moment,
+) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    let text: str = id.clone()
+    if wires.ids.contains(text) {
+        wires.said.push(.IdInUse { session: wires.session, id: id.clone() })
+        return
+    }
+    if !wires.has_place(kind) {
+        wires.refuse_start(kind, id)
+        return
+    }
+    wires.expire_question(mut poller, moment.now_ns)
+    wires.make_room(1u64)
+    let .Some(key) = wires.slots.reserve() else {
+        assert false
+        return
+    }
+    wires.ids.insert(text.clone(), key)
+    if kind == .Stream { let _ = wires.streams.insert(key) }
+    let entry = Entry { kind, owner: .Live { id: move text }, body: .Waiting { work: move work } }
+    match wires.book.join(key, moment.now_ns) {
+        .Known { found } => wires.go_on_with(mut poller, key, move entry, found, moment)
+        .MustAsk => {
+            wires.said.push(.NeedAddresses { session: wires.session, host: wires.site.target.host.clone() })
+            wires.put(key, move entry)
+            wires.settle(mut poller, key, moment.now_ns)
+        }
+        .Waiting => {
+            wires.put(key, move entry)
+            wires.settle(mut poller, key, moment.now_ns)
+        }
+    }
+}
+
+priv fn LocalWires.has_place(wires: LocalWires, kind: Kind) -> bool {
+    let places = wires.limits.wires
+    if wires.slots.len() - wires.finishing.len() >= places { return false }
+    kind == .Call || wires.streams.len() < places - std.num.min(wires.limits.call_places, places)
+}
+
+fn LocalWires.expire_question(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    for key in wires.book.expire(now_ns) {
+        let .Some(entry) = wires.take(key) else { continue }
+        let Entry { kind, owner, body } = move entry
+        let next: Body = match move body {
+            .Waiting { work } => {
+                work.time_passed(now_ns)
+                refuse(mut work, .Unreachable)
+                .Waiting { work: move work }
+            }
+            .Wire { wire } => .Wire { wire: move wire }
+        }
+        wires.put(key, Entry { kind, owner: move owner, body: move next })
+        wires.settle(mut poller, key, now_ns)
+    }
+}
+
+priv fn LocalWires.go_on_with(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    key: u64,
+    move entry: Entry,
+    found: site_addresses.Found,
+    moment: local_dial.Moment,
+) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls } {
+    let Entry { kind, owner, body } = move entry
+    let next: Body = match move body {
+        .Waiting { work } => match found {
+            .Addresses { addresses } => if has_ended(work) {
+                .Waiting { work: move work }
+            } else {
+                .Wire { wire: wires.launch(addresses.view_of(), move work, moment) }
+            }
+            .NameNotFound => {
+                refuse(mut work, .NameNotFound)
+                .Waiting { work: move work }
+            }
+            .Unreachable => {
+                refuse(mut work, .Unreachable)
+                .Waiting { work: move work }
+            }
+        }
+        .Wire { wire } => .Wire { wire: move wire }
+    }
+    wires.put(key, Entry { kind, owner: move owner, body: move next })
+    wires.settle(mut poller, key, moment.now_ns)
+}
+
+priv fn LocalWires.launch(
+    wires: LocalWires,
+    ips: [std.sys.IpAddr],
+    move work: local_work.Work,
+    moment: local_dial.Moment,
+) -> local_wire.LocalWire needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let port = wires.site.target.port.to_u64().to_u16()
+    let found: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.from_ip(ip, port) for ip in ips]
+    let site = local_dial.Site { addresses: move found, security: own_security(wires.security) }
+    let wire = local_wire.LocalWire.start(move site, move work, moment, wires.limits.wire)
+    wire.set_reading(wires.reading)
+    move wire
+}
+
+priv fn own_security(security: local_dial.Security) -> local_dial.Security {
+    match security {
+        .Plain => .Plain
+        .Tls { name, roots } => .Tls { name: name.clone(), roots: roots.share() }
+    }
+}
+
+priv fn has_ended(work: local_work.Work) -> bool {
+    match work {
+        .Call { call } => call.due_ns() == .Some(0u64)
+        .Stream { stream } => stream.is_over() || stream.due_ns() == .Some(0u64)
+    }
+}
+
+priv fn refuse(mut work: local_work.Work, fault: local_call.ConnectionFault) {
+    match move work {
+        .Call { call } => {
+            call.connection_failed(fault)
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.connection_lost()
+            work = .Stream { stream: move stream }
+        }
+    }
+}

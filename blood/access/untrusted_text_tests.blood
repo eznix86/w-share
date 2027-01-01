@@ -1,0 +1,44 @@
+namespace access
+
+priv fn fragment(mut tape: std.Tape) -> str {
+    let pieces: [str; 24] = ["1", "255", "0", ".", ":", "::", "ffff", "fe80", "[", "]", "\"", "=", ";", ",", " ", "for", "Basic ", "https://", "@", "%", "é", "xn--", "YTpi", "="]
+    if tape.bool() { return pieces[tape.pick(24u64)].clone() }
+    tape.utf8(4u64)
+}
+
+priv fn hostile_text(mut tape: std.Tape) -> str {
+    let text: str = ""
+    let count = tape.pick(16u64)
+    for _ in 0u64..count {
+        text.push(fragment(mut tape))
+    }
+    text
+}
+
+priv fn is_client_name(client: str) -> bool {
+    client == "unknown" || parse_address(client) is .Some(_)
+}
+
+test "random header text never traps and never becomes a client" (seed: u64, mut tape: std.Tape) {
+    let credentials = protocol.Credentials { username: "a", password: "b" }
+    for _ in 0u64..400u64 {
+        let text = hostile_text(mut tape)
+        let headers: Vec<protocol.Header> = [
+            protocol.Header { name: "x-forwarded-for", value: hostile_text(mut tape) },
+            protocol.Header { name: "x-real-ip", value: text.clone() },
+        ]
+        let authorization = "Basic $text"
+
+        let walked = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.ForwardedFor, TrustedProxies.PrivateNetworks)
+        let named = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.Header { name: "x-real-ip" }, TrustedProxies.PrivateNetworks)
+        let _ = ClientIpSource.header(text)
+        let _ = is_trusted_proxy(text)
+        let _ = origin_allowed(.Some(text.clone()), "a.test")
+        let _ = basic_auth_accepts(credentials, .Some(authorization))
+        let _ = origin_allowed(.Some("https://$text"), "a.test")
+        let _ = basic_auth_accepts(credentials, .Some(text))
+
+        assert is_client_name(walked)
+        assert is_client_name(named)
+    }
+}

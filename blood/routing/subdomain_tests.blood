@@ -1,0 +1,71 @@
+namespace routing
+
+test "a host under the domain gives its label" {
+    let host = "demo.share.example.com"
+
+    let found = subdomain_of(host, "share.example.com")
+
+    assert found == .Some("demo")
+}
+
+test "the port is dropped from the host" {
+    let host = "demo.example.com:8080"
+
+    let found = subdomain_of(host, "example.com")
+
+    assert found == .Some("demo")
+}
+
+test "the case of the host and of the domain is ignored" {
+    let host = "DeMo.Example.COM"
+
+    let found = subdomain_of(host, "eXample.com")
+
+    assert found == .Some("demo")
+}
+
+test "a trailing dot on the host is ignored" {
+    let hosts = ["demo.example.com.", "demo.example.com.:443"]
+
+    let found = [subdomain_of(host, "example.com") for host in hosts]
+
+    assert found == [.Some("demo"), .Some("demo")]
+}
+
+test "a label with dots is returned whole" {
+    let host = "a.b.example.com"
+
+    let found = subdomain_of(host, "example.com")
+
+    assert found == .Some("a.b")
+}
+
+test "an empty label before the domain stays in the label" {
+    let host = "demo..example.com"
+
+    let found = subdomain_of(host, "example.com")
+
+    assert found == .Some("demo.")
+}
+
+test "two leading dots give a label of one dot" {
+    let host = "..example.com"
+
+    let found = subdomain_of(host, "example.com")
+
+    assert found == .Some(".")
+}
+
+test "a host that names no tunnel gives nothing" {
+    let hosts = [
+        "example.com", "example.com.", "EXAMPLE.com:80", ".example.com", ".example.com:80",
+        "demo.example.org", "demoexample.com", "demo.example.com.evil.org", "demo.example.com..",
+        "", ":80", ".", "[::1]", "[::1]:8080", "::1", "[2001:db8::1]:443",
+    ]
+
+    for host in hosts {
+        let found = subdomain_of(host, "example.com")
+
+        assert found is .None
+    }
+}

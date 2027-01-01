@@ -1,0 +1,25 @@
+namespace server
+
+priv fn queue_outputs(mut server: Server, move outputs: Vec<engine.Output>) {
+    for output in move outputs {
+        server.outputs.push_back(move output)
+    }
+}
+
+priv fn apply_outputs(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        match server.outputs.pop_front() {
+            .Some(output) => match move output {
+                .Send { to, bytes } => queue_send(mut server, to.serial, move bytes),
+                .Finish { connection } => begin_finish(mut server, connection.serial),
+                .Log { entry } => log_entry(mut server.log, entry),
+                .Proven { connection } => server.probation.leave(connection.serial),
+                .Registered { connection } => mark_tunnel(mut server, connection.serial),
+                .Idle { connection } => mark_between_requests(mut server, connection.serial),
+                .Resume { connection } => hold(mut server, connection.serial),
+                .Upgraded { connection } => mark_upgraded(mut server, connection.serial),
+            },
+            .None => break,
+        }
+    }
+}

@@ -1,0 +1,87 @@
+namespace protocol
+
+test "port zero is refused and port one is accepted" {
+    let below = 0u16
+    let first = 1u16
+
+    let refused = Port.check(below)
+    let accepted = Port.check(first)
+
+    assert refused is .None
+    assert accepted is .Some(_)
+}
+
+test "a body length is accepted at the limit and refused one byte past it" {
+    let limit = MAX_HTTP_BODY_BYTES
+
+    let at_limit = BodyLength.check(limit)
+    let past_limit = BodyLength.check(limit + 1u64)
+
+    assert at_limit is .Some(_)
+    assert past_limit is .None
+}
+
+test "an HTTP status is accepted only from 100 to 599" {
+    let below = 99u16
+    let above = 600u16
+
+    let refused_below = HttpStatus.check(below)
+    let refused_above = HttpStatus.check(above)
+    let first = HttpStatus.check(100u16)
+    let last = HttpStatus.check(599u16)
+
+    assert refused_below is .None
+    assert refused_above is .None
+    assert first is .Some(_)
+    assert last is .Some(_)
+}
+
+test "an empty request id is refused and one character is accepted" {
+    let empty = ""
+
+    let refused = parse_request_id(empty)
+    let accepted = parse_request_id("a")
+
+    assert refused is .None
+    assert accepted is .Some(_)
+}
+
+test "a requested name has from 3 to 63 characters" {
+    let sixty_three = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let sixty_four = "${sixty_three}a"
+
+    let shortest = parse_requested_name("abc")
+    let too_short = parse_requested_name("ab")
+    let longest = parse_requested_name(sixty_three)
+    let too_long = parse_requested_name(sixty_four)
+
+    assert shortest is .Some(_)
+    assert too_short is .None
+    assert longest is .Some(_)
+    assert too_long is .None
+}
+
+test "a requested name refuses uppercase, dots and edge hyphens with the reason" {
+    let characters = NameRefusal.Characters
+    let hyphen = NameRefusal.EdgeHyphen
+
+    let uppercase = name_refusal("Abc")
+    let dotted = name_refusal("a.c")
+    let leading = name_refusal("-ab")
+    let trailing = name_refusal("ab-")
+
+    assert uppercase == .Some(characters)
+    assert dotted == .Some(characters)
+    assert leading == .Some(hyphen)
+    assert trailing == .Some(hyphen)
+}
+
+test "a name refusal is worded as the Bun server words it" {
+    let refusals = [NameRefusal.Length, NameRefusal.Characters, NameRefusal.EdgeHyphen]
+
+    let texts = [refusal.text() for refusal in refusals]
+
+    assert texts[0] == "--name must be between 3 and 63 characters"
+    assert texts[1] == "--name must contain only lowercase letters, numbers, and hyphens"
+    assert texts[2] == "--name cannot start or end with a hyphen"
+}

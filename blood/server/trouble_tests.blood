@@ -1,0 +1,92 @@
+namespace server
+
+test "a failed poll registration is reported once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Faults.refuse_registrations(2u64)
+        let first = dial(server)?
+        defer std.sys.Net.close_quiet(move first)
+        let second = dial(server)?
+        defer std.sys.Net.close_quiet(move second)
+
+        turns(mut server, 1u64)?
+
+        let lines = std.text.split_views(Logged.text(), "cannot poll a new connection")
+        assert lines.len() == 2u64
+        assert hear(first).closed
+        assert hear(second).closed
+    }
+}
+
+test "lines that wait for the log are tried again soon" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Logged.block(true)
+        log_entry(mut server.log, saying("waiting"))
+        let before = std.sys.Clock.now()
+
+        turns(mut server, 5u64)?
+
+        assert std.sys.Clock.now() - before == 5u64 * LOG_RETRY_NS
+    }
+}
+
+test "a log that takes nothing does not hold up the server" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Logged.block(true)
+        say(client, "log:kept for later")?
+        turns(mut server, 1u64)?
+        say(client, "send:still served")?
+        turns(mut server, 1u64)?
+        let served = heard_text(hear(client))
+        let early = Logged.text().contains("kept for later")
+
+        Logged.block(false)
+        turns(mut server, 1u64)?
+
+        assert served == "still served"
+        assert !early
+        assert Logged.text().contains("\"msg\":\"kept for later\"}\n")
+    }
+}
+
+test "lines that the log refuses are counted and do not hold up the server" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        Logged.cut(true)
+        log_entry(mut server.log, saying("lost"))
+        turns(mut server, 1u64)?
+        Logged.cut(false)
+        log_entry(mut server.log, saying("next"))
+
+        turns(mut server, 1u64)?
+
+        let after = std.text.split_views(Logged.text(), "\"event\":\"log_lines_dropped\",\"count\":1,\"msg\":\"Log lines dropped\"}\n")
+        assert after.len() == 2u64
+        assert after[1u64].ends_with("\"msg\":\"next\"}\n")
+    }
+}
+
+test "the level of the settings leaves out the lines below it" {
+    provide { Simulated } {
+        let listening = listen_on(0u16)?
+        let server = open_server(move listening, Limits.standard(), "share.test", .From { lowest: .Warn })?
+        defer close_server(move server)
+
+        log_entry(mut server.log, saying("ordinary"))
+        log_entry(mut server.log, activity.entry(.ConnectionLimitReached { limit: 2u64 }))
+        turns(mut server, 1u64)?
+
+        assert !Logged.text().contains("server_started")
+        assert !Logged.text().contains("ordinary")
+        assert Logged.text().contains("\"event\":\"connection_limit_reached\"")
+    }
+}

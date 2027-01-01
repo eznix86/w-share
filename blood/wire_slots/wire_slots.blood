@@ -1,0 +1,72 @@
+namespace wire_slots
+
+pub const FIRST_TOKEN: u64 = 0x1_0000_0000u64
+pub const MOST_SLOTS: u64 = 65_536u64
+
+priv const SLOT_SHIFT: u64 = 16u64
+priv const NUMBER_SHIFT: u64 = 32u64
+priv const FIELD: u64 = 0xffffu64
+
+pub struct Slots {
+    priv numbers: Vec<u64>,
+    priv free: Vec<u64>,
+    priv capacity: u64,
+    priv number: u64,
+    priv live: u64,
+}
+
+pub fn Slots.new(capacity: u64) -> Slots requires capacity <= MOST_SLOTS {
+    Slots { numbers: [], free: [], capacity, number: 0u64, live: 0u64 }
+}
+
+pub fn Slots.reserve(mut slots: Slots) -> Option<u64> {
+    let slot: u64 = match try slots.free.pop() {
+        .Ok(free) => free
+        .Err(_) => {
+            if slots.numbers.len() >= slots.capacity { return .None }
+            slots.numbers.push(0u64)
+            slots.numbers.len() - 1u64
+        }
+    }
+    slots.number = if slots.number >= 0xffff_ffffu64 { 1u64 } else { slots.number + 1u64 }
+    slots.numbers[slot] = slots.number
+    slots.live += 1u64
+    .Some((slots.number << NUMBER_SHIFT) | (slot << SLOT_SHIFT))
+}
+
+pub fn Slots.release(mut slots: Slots, key: u64) requires slots.holds(key) {
+    let slot = slot_of(key)
+    slots.numbers[slot] = 0u64
+    slots.free.push(slot)
+    slots.live -= 1u64
+}
+
+pub fn Slots.holds(slots: Slots, key: u64) -> bool {
+    let slot = slot_of(key)
+    slot < slots.numbers.len() && slots.numbers[slot] != 0u64 && slots.numbers[slot] == (key >> NUMBER_SHIFT)
+}
+
+pub fn Slots.len(slots: Slots) -> u64 {
+    slots.live
+}
+
+pub fn Slots.keys(slots: Slots) -> Vec<u64> {
+    let keys: std.BTreeSet<u64> = std.BTreeSet.new()
+    for slot in 0u64..slots.numbers.len() {
+        let number = slots.numbers[slot]
+        if number != 0u64 { let _ = keys.insert((number << NUMBER_SHIFT) | (slot << SLOT_SHIFT)) }
+    }
+    keys.to_vec_cloned()
+}
+
+pub fn token(key: u64, attempt: u64) -> u64 {
+    key | (attempt & FIELD)
+}
+
+pub fn attempt_of(attempt: u64) -> u64 {
+    attempt & FIELD
+}
+
+pub fn slot_of(key: u64) -> u64 {
+    (key >> SLOT_SHIFT) & FIELD
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "qr.mask"
+    caps: []
+    deps: [
+        Dep { name: "qr.matrix", caps: [] }
+        Dep { name: "qr.layout", caps: [] }
+    ]
+    test_deps: [Dep { name: "qr.version", caps: [] }]
+}

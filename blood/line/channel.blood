@@ -1,0 +1,25 @@
+namespace line
+
+@derive(Copy)
+priv struct Queued {
+    priv plain: u64,
+    priv mark: u64,
+}
+
+priv enum Channel {
+    Connecting { fd: std.os.Fd, rule: Rule, wall: std.time.Timestamp }
+    Handshake { wire: tls.io.Wire, conn: tls.Conn, local: bool }
+    Plain { fd: std.os.Fd, broken: Option<line_failure.Failure> }
+    Encrypted { stream: tls.io.Stream, local: bool, queued: Queued }
+    Finishing { wire: tls.io.Wire, queued: Queued, peer_gone: bool }
+    Finished { wire: tls.io.Wire }
+    Failed { wire: tls.io.Wire, failure: line_failure.Failure, lost: u64 }
+}
+
+priv fn nothing_queued() -> Queued {
+    Queued { plain: 0u64, mark: 0u64 }
+}
+
+priv fn still_queued(queued: Queued, sent: u64, pending: u64) -> Queued {
+    if pending > 0u64 && sent < queued.mark { queued } else { nothing_queued() }
+}

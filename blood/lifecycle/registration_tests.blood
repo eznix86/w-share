@@ -1,0 +1,98 @@
+namespace lifecycle
+
+test "a requested name is trimmed and lowercased before it is registered" {
+    let state = empty_server()
+
+    let enrollment = register(mut state, 1u64, .Some("  My-App \n"), "gen")
+
+    assert enrollment == registered("my-app")
+    assert state.route("my-app") is .Some(_)
+}
+
+test "without a requested name the generated one is used" {
+    let state = empty_server()
+
+    let enrollment = register(mut state, 1u64, .None, "k3j9x")
+
+    assert enrollment == registered("k3j9x")
+}
+
+test "a requested name that is only spaces counts as no name" {
+    let state = empty_server()
+
+    let enrollment = register(mut state, 1u64, .Some("   "), "k3j9x")
+
+    assert enrollment == registered("k3j9x")
+}
+
+test "an invalid name is refused with the text of the name rule" {
+    let state = empty_server()
+
+    let enrollment = register(mut state, 1u64, .Some("-abc"), "gen")
+
+    assert enrollment == failed(.RegisterFailed { reason: "--name cannot start or end with a hyphen" })
+    assert state.route("-abc") is .None
+}
+
+test "a name in use is refused and stays with its owner" {
+    let state = server_with_tunnel()
+
+    let enrollment = register(mut state, 2u64, .Some("ALPHA"), "gen")
+
+    assert enrollment == failed(.RegisterFailed { reason: "Requested name is already in use" })
+    assert state.route("alpha") is .Some(route) && route.tunnel == tunnel_id(1u64)
+}
+
+test "a generated name that is taken is refused" {
+    let state = server_with_tunnel()
+
+    let enrollment = register(mut state, 2u64, .None, "alpha")
+
+    assert enrollment == failed(.RegisterFailed { reason: "Unable to register tunnel" })
+    assert state.route("alpha") is .Some(route) && route.tunnel == tunnel_id(1u64)
+}
+
+test "a second registration on one tunnel is refused" {
+    let state = server_with_tunnel()
+
+    let enrollment = register(mut state, 1u64, .Some("beta"), "gen")
+
+    assert enrollment == failed(.AlreadyRegistered)
+    assert state.route("beta") is .None
+    assert state.route("alpha") is .Some(_)
+}
+
+test "a route carries the credentials given at registration" {
+    let state = empty_server()
+
+    let _ = state.register(tunnel_id(1u64), Registration {
+        requested: .Some("alpha"),
+        auth: .Some(protocol.Credentials { username: "u", password: "p" }),
+        generated: .Some(protocol.RequestedName("gen")),
+    })
+
+    assert state.route("alpha") is .Some(route) && route.auth is .Some(auth) && auth.username == "u" && auth.password == "p"
+}
+
+test "a tunnel that leaves frees its name for the next one" {
+    let state = server_with_tunnel()
+
+    let _ = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
+    let routed_after_leaving = state.route("alpha") is .Some(_)
+    let enrollment = register(mut state, 2u64, .Some("alpha"), "gen")
+
+    assert !routed_after_leaving
+    assert enrollment == registered("alpha")
+}
+
+test "each refusal maps to its status and text" {
+    let busy: Refusal = .Busy
+    let late: Refusal = .TimedOut
+    let gone: Refusal = .TunnelDisconnected
+
+    let statuses: Vec<u16> = [busy.status(), late.status(), gone.status()]
+    let texts = [busy.text(), late.text(), gone.text()]
+
+    assert statuses == [503u16, 504u16, 502u16]
+    assert texts == ["Server is busy", "Upstream timeout", "Tunnel disconnected"]
+}

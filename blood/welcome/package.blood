@@ -1,0 +1,11 @@
+Package {
+    name: "welcome"
+    caps: []
+    deps: [
+        Dep { name: "qr", caps: [] }
+        Dep { name: "qr.draw", caps: [] }
+        Dep { name: "style", caps: [] }
+        Dep { name: "visible", caps: [] }
+    ]
+    test_caps: [.Fs]
+}

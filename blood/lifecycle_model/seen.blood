@@ -1,0 +1,59 @@
+namespace lifecycle_model
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Denial {
+    Busy,
+    TimedOut,
+    TunnelDisconnected,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Notice {
+    Nothing,
+    Answer { request: u64 },
+    Refused { refusal: Denial },
+    Data,
+    Closed { code: u16 },
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Heard {
+    Nothing,
+    Request { request: u64 },
+    Open { request: u64 },
+    Data { request: u64 },
+    Close { request: u64 },
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Reply {
+    Quiet,
+    Enrolled,
+    AlreadyRegistered,
+    NameRefused,
+    Sent { request: u64 },
+    Refused { refusal: Denial },
+    Ignored,
+    NotRegistered,
+    Delivered,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct Seen {
+    pub visitors: [Notice; 2],
+    pub tunnels: [Heard; 2],
+    pub reply: Reply,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct Queries {
+    pub room: [u64; 2],
+    pub socket_room: [u64; 2],
+    pub pending: u64,
+    pub routes: [Option<Peer>; 2],
+    pub owners: [Option<Peer>; 2],
+}
+
+pub fn silence() -> Seen {
+    Seen { visitors: [.Nothing, .Nothing], tunnels: [.Nothing, .Nothing], reply: .Quiet }
+}

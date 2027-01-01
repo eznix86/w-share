@@ -1,0 +1,51 @@
+namespace websocket
+
+priv const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+
+priv fn connection() -> Connection {
+    Connection.new(Limits { max_frame_bytes: 1_048_576, max_message_bytes: 4_194_304 })
+}
+
+priv fn limited(max_frame_bytes: u64, max_message_bytes: u64) -> Connection {
+    Connection.new(Limits { max_frame_bytes, max_message_bytes })
+}
+
+priv fn filled(count: u64) -> Vec<u8> { Vec.filled(count, 0x61u8) }
+
+priv fn client_header(first: u8, len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(first)
+    if len < 126 {
+        out.push_byte(0x80 | len.to_u8())
+    } else if len <= 0xffff {
+        out.push_byte(0xfe)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0xff)
+        out.push_u64_be(len)
+    }
+    out.push_bytes(MASK)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn client_frame(first: u8, payload: [u8]) -> Vec<u8> {
+    let out = client_header(first, payload.len)
+    for i in 0..payload.len { out.push(payload[i] ^ MASK[i & 3]) }
+    out
+}
+
+priv fn close_payload(code: u16, reason: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [(code >> 8).to_u8(), (code & 0xff).to_u8()]
+    for byte in reason { out.push(byte) }
+    out
+}
+
+priv fn stream(frames: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for frame in frames {
+        for byte in frame { out.push(byte) }
+    }
+    out
+}
+
+priv fn failure(code: u16) -> Vec<Event> { [Event.Failure { code }] }

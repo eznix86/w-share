@@ -1,0 +1,9 @@
+Package {
+    name: "uninstall"
+    caps: [.Env, .Fs, .Process]
+    deps: [
+        Dep { name: "places", caps: [] }
+        Dep { name: "removal_plan", caps: [] }
+        Dep { name: "zsh_setup", caps: [] }
+    ]
+}

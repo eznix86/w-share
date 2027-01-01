@@ -1,0 +1,530 @@
+namespace http1.client
+
+priv fn wide() -> http1.Limits { http1.Limits { max_head: 1024, max_body: 64 } }
+
+priv fn collect(mut reader: ResponseReader, mut events: Vec<ResponseEvent>) {
+    while reader.next() is .Some(event) {
+        events.push(event.clone())
+    }
+}
+
+priv fn answered(mut reader: ResponseReader, wire: str) -> Vec<ResponseEvent> {
+    reader.push(std.bytes.of_str(wire))
+    let events: Vec<ResponseEvent> = []
+    collect(mut reader, mut events)
+    events
+}
+
+priv fn closed_after(mut reader: ResponseReader, wire: str) -> Vec<ResponseEvent> {
+    reader.push(std.bytes.of_str(wire))
+    reader.ended()
+    let events: Vec<ResponseEvent> = []
+    collect(mut reader, mut events)
+    events
+}
+
+priv fn get_answer(wire: str) -> Vec<ResponseEvent> {
+    let reader = ResponseReader.new("GET", wide())
+    answered(mut reader, wire)
+}
+
+priv fn body_of(events: Vec<ResponseEvent>) -> str {
+    for event in events {
+        if event is .Complete { response } { return response.body.to_str() ?? "not text" }
+    }
+    "no response"
+}
+
+priv fn error_of(events: Vec<ResponseEvent>) -> Option<ResponseError> {
+    for event in events {
+        if event is .Failed { error } { return .Some(error) }
+    }
+    .None
+}
+
+priv const ACCEPT: str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+priv const SWITCH: str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+priv fn upgrading() -> ResponseReader { ResponseReader.upgrading(ACCEPT, ["chat", "v2.json"], wide()) }
+
+priv fn switch_error(fields: str) -> Option<ResponseError> {
+    let reader = upgrading()
+    error_of(answered(mut reader, "HTTP/1.1 101 \r\n$fields\r\n\r\n"))
+}
+
+priv fn reply(status: u16, move headers: Vec<http1.Header>, body: str, content_length: Option<u64>) -> ResponseEvent {
+    .Complete {
+        response: Received { status, version: .Http11, headers, body: std.bytes.of_str(body), content_length },
+    }
+}
+
+test "a response reports its status, version, headers in order with repeats, length and body" {
+    let wire = "HTTP/1.1 201 Created\r\nSet-Cookie: a=1\r\nX-B:  two \r\nSet-Cookie: b=2\r\nContent-Length: 3\r\n\r\nabc"
+
+    let events = get_answer(wire)
+
+    let headers: Vec<http1.Header> = [
+        http1.Header { name: "Set-Cookie", value: "a=1" },
+        http1.Header { name: "X-B", value: "two" },
+        http1.Header { name: "Set-Cookie", value: "b=2" },
+        http1.Header { name: "Content-Length", value: "3" },
+    ]
+    assert events == [reply(201, headers, "abc", .Some(3))]
+}
+
+test "a status line without a reason phrase is accepted, with or without the space" {
+    for line in ["HTTP/1.1 200", "HTTP/1.1 200 ", "HTTP/1.1 200 OK really\t!"] {
+        let wire = "$line\r\nContent-Length: 0\r\n\r\n"
+
+        let events = get_answer(wire)
+
+        assert events[0] is .Complete { response: Received { status: 200, .. } }
+    }
+}
+
+test "an HTTP/1.0 response is accepted and reports its version" {
+    let events = get_answer("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+
+    assert events[0] is .Complete { response: Received { version: .Http10, .. } }
+}
+
+test "every status from 200 to 599 is read" {
+    for status in 200..600 {
+        let events = get_answer("HTTP/1.1 $status \r\nContent-Length: 0\r\n\r\n")
+
+        assert events.len() == 1
+        assert events[0] is .Complete { response } && response.status.to_u64() == status
+    }
+}
+
+test "a status code that is not a number from 100 to 599 is refused" {
+    for status in ["099", "600", "999", "2x0"] {
+        let events = get_answer("HTTP/1.1 $status \r\nContent-Length: 0\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.BadStatusLine)
+    }
+}
+
+test "a status line that is not HTTP is refused" {
+    let lines = ["", "HTTP/1.1", "HTTP/2 200 OK", "HTTP/1.2 200 OK", "http/1.1 200 OK", "HTTP/1.1  200", "HTTP/1.1 2000", "HTTP/1.1 200OK", "HTTP/1.1 200 a\u{7f}", "ICY 200 OK 0123", "SSH-2.0-OpenSSH_9.6"]
+    for line in lines {
+        let events = get_answer("$line\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.BadStatusLine)
+    }
+}
+
+test "a response may end its head lines with a bare line feed, alone or mixed" {
+    let wires = [
+        "HTTP/1.1 200 OK\nA: 1\nContent-Length: 2\n\nhi",
+        "HTTP/1.1 200 OK\r\nA: 1\nContent-Length: 2\r\n\nhi",
+        "HTTP/1.1 200 OK\nA: 1\r\nContent-Length: 2\n\r\nhi",
+    ]
+    for wire in wires {
+        let events = get_answer(wire)
+
+        let fields: Vec<http1.Header> = [http1.Header { name: "A", value: "1" }, http1.Header { name: "Content-Length", value: "2" }]
+        assert events == [reply(200, fields, "hi", .Some(2))]
+    }
+}
+
+test "a response may end its chunk lines with a bare line feed, alone or mixed" {
+    let bodies = [
+        "2\nhi\n0\nT: 1\n\n",
+        "2\r\nhi\n0\r\n\n",
+        "2\nhi\r\n0\nT: 1\r\n\r\n",
+    ]
+    for body in bodies {
+        let events = get_answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$body")
+
+        assert events == [reply(200, [], "hi", .None)]
+    }
+}
+
+test "a lone carriage return in a head is refused" {
+    for wire in ["HTTP/1.1 200 OK\rX", "HTTP/1.1 200 OK\nA: 1\rB", "HTTP/1.1 200 OK\r\nA: 1\r\r\n"] {
+        let events = get_answer(wire)
+
+        assert error_of(events) == .Some(ResponseError.BadHeader)
+    }
+}
+
+test "a header that is malformed or holds a control character is refused" {
+    let lines = ["no colon", ": empty", "Na me: 1", "Name : 1", " folded: 1", "A: x\0y", "A: x\u{7f}", "A: x\u{1}"]
+    for line in lines {
+        let events = get_answer("HTTP/1.1 200 OK\r\n$line\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.BadHeader)
+    }
+}
+
+test "a length that cannot be trusted is refused" {
+    let headers = [
+        "Content-Length: 1\r\nContent-Length: 2",
+        "Content-Length: 1, 1",
+        "Content-Length: -1",
+        "Content-Length: ",
+        "Content-Length: 0x1",
+        "Content-Length: 1\r\nTransfer-Encoding: chunked",
+        "Transfer-Encoding: chunked\r\nContent-Length: 1",
+        "Transfer-Encoding: chunked, chunked",
+        "Transfer-Encoding: ",
+    ]
+    for header in headers {
+        let events = get_answer("HTTP/1.1 200 OK\r\n$header\r\n\r\n0\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.BadFraming)
+    }
+}
+
+test "Content-Length repeated with the same value is one length" {
+    let events = get_answer("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nhi")
+
+    assert body_of(events) == "hi"
+}
+
+test "Transfer-Encoding on HTTP/1.0 is refused" {
+    let events = get_answer("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+
+    assert error_of(events) == .Some(ResponseError.BadFraming)
+}
+
+test "a transfer coding other than chunked is refused" {
+    for coding in ["gzip", "gzip, chunked", "identity"] {
+        let events = get_answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: $coding\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.UnsupportedCoding)
+    }
+}
+
+test "a chunked body is joined, its extensions and trailers are dropped and the coding header goes" {
+    let wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\nX-A: 1\r\n\r\n3;n=v\r\nabc\r\nA\r\n0123456789\r\n0\r\nX-Sum: 1\r\n\r\n"
+
+    let events = get_answer(wire)
+
+    assert events == [reply(200, [http1.Header { name: "X-A", value: "1" }], "abc0123456789", .None)]
+}
+
+test "a bad chunk is refused" {
+    let bodies = ["\r\n", "g\r\n", "1\r\naX\r\n", "1 \r\na\r\n", "-1\r\n", "1\ra", "1\r\na\rX", "0\r\n\rX", "0\r\nbad trailer\r\n\r\n"]
+    for body in bodies {
+        let events = get_answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$body")
+
+        assert error_of(events) == .Some(ResponseError.BadChunk)
+    }
+}
+
+test "the body stays as it came, encoded or not" {
+    let events = get_answer("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 5\r\n\r\n\u{1f}abcd")
+
+    assert body_of(events) == "\u{1f}abcd"
+}
+
+test "a response without a length runs until the connection ends" {
+    let reader = ResponseReader.new("GET", wide())
+    let early = answered(mut reader, "HTTP/1.1 200 OK\r\n\r\nall of ")
+    let later = answered(mut reader, "it")
+
+    let events = closed_after(mut reader, "")
+
+    assert early.len() == 0
+    assert later.len() == 0
+    assert events == [reply(200, [], "all of it", .None)]
+}
+
+test "a body that runs until the end may be empty" {
+    let reader = ResponseReader.new("GET", wide())
+
+    let events = closed_after(mut reader, "HTTP/1.0 200 OK\r\n\r\n")
+
+    assert body_of(events) == ""
+}
+
+test "a connection that ends before the body does is an error" {
+    let wires = [
+        "Content-Length: 5\r\n\r\n",
+        "Content-Length: 5\r\n\r\nabcd",
+        "Transfer-Encoding: chunked\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nab",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nabc",
+        "Transfer-Encoding: chunked\r\n\r\n0\r\n",
+    ]
+    for wire in wires {
+        let reader = ResponseReader.new("GET", wide())
+
+        let events = closed_after(mut reader, "HTTP/1.1 200 OK\r\n$wire")
+
+        assert events == [ResponseEvent.Failed { error: .Cut { part: .Body } }]
+    }
+}
+
+test "a connection that ends inside the head is an error" {
+    for wire in ["H", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nA: 1\r\n\r", "HTTP/1.1 100 \r\n\r\n"] {
+        let reader = ResponseReader.new("GET", wide())
+
+        let events = closed_after(mut reader, wire)
+
+        assert events == [ResponseEvent.Failed { error: .Cut { part: .Head } }]
+    }
+}
+
+test "a connection that ends without a byte is reported as no response" {
+    let reader = ResponseReader.new("GET", wide())
+
+    let events = closed_after(mut reader, "")
+
+    assert events == [ResponseEvent.Failed { error: .NoResponse }]
+}
+
+test "nothing more comes after the end of the connection is reported" {
+    let reader = ResponseReader.new("GET", wide())
+    let _ = closed_after(mut reader, "")
+
+    let events = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    assert events.len() == 0
+}
+
+test "HEAD, 204 and 304 have no body, whatever the headers say" {
+    let cases: [(str, u16); 3] = [("HEAD", 200), ("GET", 204), ("GET", 304)]
+    for (method, status) in cases {
+        for framing in ["Content-Length: 1000000", "Transfer-Encoding: chunked", "Transfer-Encoding: gzip", "X-None: 1"] {
+            let reader = ResponseReader.new(method, wide())
+
+            let events = answered(mut reader, "HTTP/1.1 $status \r\n$framing\r\n\r\n")
+
+            assert events.len() == 1
+            assert events[0] is .Complete { response } && response.body.len() == 0 && response.headers.len() == 1
+        }
+    }
+}
+
+test "a response without a body still reports its content length" {
+    let cases: [(str, u16); 2] = [("HEAD", 200), ("GET", 304)]
+    for (method, status) in cases {
+        let reader = ResponseReader.new(method, wide())
+
+        let events = answered(mut reader, "HTTP/1.1 $status \r\nContent-Length: 1000000\r\n\r\n")
+
+        assert events[0] is .Complete { response: Received { content_length: .Some(1_000_000), .. } }
+    }
+}
+
+test "interim answers are skipped" {
+    let wire = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: a\r\nContent-Length: 9\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+
+    let events = get_answer(wire)
+
+    assert events == [reply(200, [http1.Header { name: "Content-Length", value: "2" }], "hi", .Some(2))]
+}
+
+test "an upgrade gives the response and the bytes behind it" {
+    let reader = upgrading()
+
+    let events = answered(mut reader, "HTTP/1.1 101 Switching Protocols\r\n$SWITCH\r\n\r\nraw")
+
+    assert events.len() == 1
+    assert events[0] is .Upgrade { response, rest } && rest == std.bytes.of_str("raw") && response.status == 101
+        && response.headers.len() == 3
+}
+
+test "a switch in HTTP/1.0 is an error" {
+    let reader = upgrading()
+
+    let events = answered(mut reader, "HTTP/1.0 101 Switching Protocols\r\n$SWITCH\r\n\r\n")
+
+    assert error_of(events) == .Some(ResponseError.UnexpectedUpgrade)
+}
+
+test "an upgrade answer ends the reader" {
+    let reader = upgrading()
+    let _ = answered(mut reader, "HTTP/1.1 101 \r\n$SWITCH\r\n\r\n")
+
+    let events = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    assert events.len() == 0
+    assert !reader.reusable()
+}
+
+test "a switch is accepted whatever the case of its tokens, with the upgrade anywhere in the Connection list" {
+    let fields = "upgrade: WebSocket\r\nCONNECTION: keep-alive, uPGRADE\r\nsec-websocket-accept: $ACCEPT"
+
+    let error = switch_error(fields)
+
+    assert error == .None
+}
+
+test "a switch may name one of the offered subprotocols" {
+    let error = switch_error("$SWITCH\r\nSec-WebSocket-Protocol: v2.json")
+
+    assert error == .None
+}
+
+test "a 101 that does not prove the asked upgrade is an error that says why" {
+    let accept = "Sec-WebSocket-Accept: $ACCEPT"
+    let cases: [(str, UpgradeFault)] = [
+        ("Connection: Upgrade\r\n$accept", .NotWebsocket),
+        ("Upgrade: h2c\r\nConnection: Upgrade\r\n$accept", .NotWebsocket),
+        ("Upgrade: websocket, h2c\r\nConnection: Upgrade\r\n$accept", .NotWebsocket),
+        ("Upgrade: websocket\r\n$accept", .NotUpgradeConnection),
+        ("Upgrade: websocket\r\nConnection: keep-alive\r\n$accept", .NotUpgradeConnection),
+        ("Upgrade: websocket\r\nConnection: Upgrade", .WrongAccept),
+        ("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xoo=", .WrongAccept),
+        ("$SWITCH\r\n$accept", .WrongAccept),
+        ("$SWITCH\r\nSec-WebSocket-Extensions: permessage-deflate", .Extension),
+        ("$SWITCH\r\nSec-WebSocket-Protocol: other", .Subprotocol),
+        ("$SWITCH\r\nSec-WebSocket-Protocol: Chat", .Subprotocol),
+        ("$SWITCH\r\nSec-WebSocket-Protocol: chat, v2.json", .Subprotocol),
+        ("$SWITCH\r\nSec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: chat", .Subprotocol),
+    ]
+    for (fields, fault) in cases {
+        let error = switch_error(fields)
+
+        assert error == .Some(ResponseError.BadUpgrade { fault })
+    }
+}
+
+test "a refused upgrade is an ordinary response" {
+    let reader = upgrading()
+
+    let events = answered(mut reader, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno")
+
+    assert body_of(events) == "no"
+}
+
+test "a 101 to a request that asked for no upgrade is an error" {
+    let events = get_answer("HTTP/1.1 101 \r\n\r\n")
+
+    assert error_of(events) == .Some(ResponseError.UnexpectedUpgrade)
+}
+
+test "whether the connection can be used again follows the version and the headers" {
+    let cases: [(str, bool); 7] = [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", true),
+        ("HTTP/1.1 204 \r\n\r\n", true),
+        ("HTTP/1.1 200 OK\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n", false),
+        ("HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n", false),
+        ("HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n", true),
+        ("HTTP/1.0 200 OK\r\nConnection: keep-alive, close\r\nContent-Length: 0\r\n\r\n", false),
+    ]
+    for (wire, expected) in cases {
+        let reader = ResponseReader.new("GET", wide())
+
+        let events = answered(mut reader, wire)
+
+        assert events.len() == 1
+        assert reader.reusable() == expected
+    }
+}
+
+test "a connection is not used again after a body that ran until the end" {
+    let reader = ResponseReader.new("GET", wide())
+
+    let events = closed_after(mut reader, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\nx")
+
+    assert body_of(events) == "x"
+    assert !reader.reusable()
+}
+
+test "a connection that closed after a full response is not used again" {
+    let reader = ResponseReader.new("GET", wide())
+    let _ = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    reader.ended()
+
+    assert !reader.reusable()
+}
+
+test "a connection with bytes behind the response is not used again" {
+    let reader = ResponseReader.new("GET", wide())
+
+    let events = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab")
+
+    assert body_of(events) == "a"
+    assert !reader.reusable()
+}
+
+test "a connection that sends bytes after the response is not used again" {
+    let reader = ResponseReader.new("GET", wide())
+    let _ = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    let events = answered(mut reader, "x")
+
+    assert events.len() == 0
+    assert !reader.reusable()
+}
+
+test "a connection is not reusable before the response is complete" {
+    let reader = ResponseReader.new("GET", wide())
+
+    let _ = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+
+    assert !reader.reusable()
+}
+
+test "a head of exactly max head bytes is accepted and one more byte is too large" {
+    let wire = "HTTP/1.1 200 \r\nContent-Length: 0\r\n\r\n"
+    let cases: [(u64, Option<ResponseError>); 2] = [(wire.len(), .None), (wire.len() - 1, .Some(.HeadTooLarge { max: wire.len() - 1 }))]
+    for (max_head, expected) in cases {
+        let reader = ResponseReader.new("GET", http1.Limits { max_head, max_body: 0 })
+
+        let events = answered(mut reader, wire)
+
+        assert error_of(events) == expected
+    }
+}
+
+test "interim answers count towards the head limit" {
+    let interim = "HTTP/1.1 100 \r\n\r\n"
+    let reader = ResponseReader.new("GET", http1.Limits { max_head: interim.len() * 2, max_body: 0 })
+
+    let events = answered(mut reader, "$interim$interim$interim")
+
+    assert error_of(events) == .Some(ResponseError.HeadTooLarge { max: interim.len() * 2 })
+}
+
+test "trailers have the head limit of their own" {
+    let reader = ResponseReader.new("GET", http1.Limits { max_head: 48, max_body: 8 })
+
+    let events = answered(mut reader, "HTTP/1.1 200 \r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Long: 0123456789012345678901234567890123456789012345678\r\n")
+
+    assert error_of(events) == .Some(ResponseError.HeadTooLarge { max: 48 })
+}
+
+test "a body up to the limit is accepted and one more byte is too large" {
+    let wires = [
+        "Content-Length: 4\r\n\r\nabcd",
+        "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n",
+        "\r\nabcd",
+    ]
+    for wire in wires {
+        let cases: [(u64, Option<ResponseError>); 2] = [(4, .None), (3, .Some(.BodyTooLarge { max: 3 }))]
+        for (max_body, expected) in cases {
+            let reader = ResponseReader.new("GET", http1.Limits { max_head: 256, max_body })
+
+            let events = closed_after(mut reader, "HTTP/1.1 200 OK\r\n$wire")
+
+            assert error_of(events) == expected
+        }
+    }
+}
+
+test "a length too large to count is a body too large" {
+    for header in ["Content-Length: 99999999999999999999", "Transfer-Encoding: chunked\r\n\r\nffffffffffffffffff"] {
+        let events = get_answer("HTTP/1.1 200 OK\r\n$header\r\n\r\n")
+
+        assert error_of(events) == .Some(ResponseError.BodyTooLarge { max: 64 })
+    }
+}
+
+test "a failure is reported once" {
+    let reader = ResponseReader.new("GET", wide())
+    let first = answered(mut reader, "nonsense\r\n\r\n")
+
+    let second = answered(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    assert first.len() == 1
+    assert second.len() == 0
+}

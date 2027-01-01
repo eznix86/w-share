@@ -1,0 +1,211 @@
+namespace server_wire
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const TOKEN: str = "fixture-token"
+
+priv fn four() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(8000u16) }
+
+priv fn six() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost_v6(8000u16) }
+
+priv fn listener(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 4i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    std.sys.Net.set_nonblocking(server, true)?
+    move server
+}
+
+priv fn accepted(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(server)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.set_nonblocking(peer, true)?
+    move peer
+}
+
+priv fn pending(server: std.os.Fd) -> bool needs { std.sys.Net } {
+    let found = try std.sys.Net.accept(server)
+    match move found {
+        .Ok(peer) => {
+            std.sys.Net.close_quiet(move peer)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn arrived(peer: std.os.Fd) -> Vec<u8> needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break }
+            .Err(_) => break
+        }
+    }
+    got.view_of().to_vec()
+}
+
+priv fn send(peer: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
+    std.sys.Net.send(peer, bytes) ?? ()
+}
+
+priv fn login() -> server_link.Login {
+    server_link.Login.Tunnel { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
+}
+
+priv fn started(server: str, move with: server_link.Login) -> ServerWire
+    needs { std.sys.Net, tls.Tls }
+    fails { addresses.AddressError }
+{
+    let parsed = addresses.parse_server(server)?
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+    let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
+    ServerWire.start(move parsed, move with, server_link.Limits {}, Limits {}, move roots, moment, socket_watch.LastAttempt.none())
+}
+
+priv fn everything() -> std.sys.PollEvent {
+    std.sys.PollEvent { token: std.sys.Token { raw: 1u64 }, readable: true, writable: true, hangup: false, error: false }
+}
+
+priv fn attempt_of(step: socket_watch.Step, before: u64) -> u64 {
+    match step {
+        .Register { attempt, .. } => attempt
+        .Modify { attempt, .. } => attempt
+        .Deregister { .. } | .Keep => before
+    }
+}
+
+priv fn turn(mut wire: ServerWire, mut attempt: u64, now_ns: u64) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    attempt = attempt_of(wire.watch(), attempt)
+    wire.ready(attempt, everything(), now_ns)
+}
+
+priv fn switch_for(request: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(request)
+    let marker = "Sec-WebSocket-Key: "
+    let from = (std.text.find(text, marker) ?? 0u64) + marker.len()
+    let key = text[from..from + 24u64].clone()
+    let accept: str = try { websocket.accept_key(key)? } catch {
+        websocket.InvalidKey { .. } => {
+            assert false
+            "no key"
+        }
+    }
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+}
+
+priv fn frame(message: protocol.ServerMessage) -> Vec<u8> {
+    websocket.encode_server_text(protocol.encode_server_message(message))
+}
+
+priv fn welcome() -> protocol.ServerMessage {
+    .Registered { subdomain: "amber", url: "https://amber.share.test" }
+}
+
+priv fn refusal(code: str, message: str) -> protocol.ServerMessage {
+    .Failure { code: .Some(code.clone()), message: message.clone() }
+}
+
+priv fn seen_by_server(bytes: [u8]) -> Vec<websocket.Event> {
+    let reader = websocket.Connection.new(websocket.Limits { max_frame_bytes: 20_000_000u64, max_message_bytes: 20_000_000u64 })
+    reader.receive(bytes)
+}
+
+priv fn register_text() -> websocket.Event {
+    .Text(r#"{"type":"register","token":"fixture-token"}"#)
+}
+
+priv fn upgraded(server: std.os.Fd, mut wire: ServerWire, mut attempt: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let peer = accepted(server)?
+    turn(mut wire, mut attempt, SECOND)
+    let request = arrived(peer)
+    send(peer, std.bytes.of_str(switch_for(request.view_of())).view_of())
+    turn(mut wire, mut attempt, SECOND)
+    move peer
+}
+
+priv fn registered(server: std.os.Fd, mut wire: ServerWire, mut attempt: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let peer = upgraded(server, mut wire, mut attempt)?
+    let _ = arrived(peer)
+    send(peer, frame(welcome()).view_of())
+    turn(mut wire, mut attempt, SECOND)
+    let _ = wire.take_events()
+    move peer
+}
+
+priv fn failed(outcome: reconnect.Outcome) -> Option<server_link.End> {
+    .Some(.Failed { outcome })
+}
+
+priv fn address(text: str) -> std.sys.IpAddr fails { std.Malformed } {
+    std.sys.IpAddr.parse(text)?
+}
+
+priv fn both_addresses() -> lookup.Outcome fails { std.Malformed } {
+    .Found { addresses: [address("127.0.0.1")?, address("::1")?] }
+}
+
+priv fn looked_up(mut wire: ServerWire, move outcome: lookup.Outcome, now_ns: u64) needs { std.sys.Net, tls.Tls } {
+    if wire.take_question() is .Some(question) { wire.answered(move question, move outcome, now_ns) }
+}
+
+priv fn numbered(count: u64) -> Vec<std.sys.IpAddr> {
+    [.V4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + i.to_u32())) for i in 1u64..=count]
+}
+
+priv fn listeners(count: u64) -> Vec<std.os.Fd> needs { std.sys.Net } fails { std.sys.IoError } {
+    let found: Vec<std.os.Fd> = []
+    errdefer close_all(move found)
+    for i in 1u64..=count {
+        found.push(listener(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + i.to_u32()), 8000u16))?)
+    }
+    move found
+}
+
+priv fn close_all(move servers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for server in move servers { std.sys.Net.close_quiet(move server) }
+}
+
+priv fn lasting(mut wire: ServerWire) -> (u64, u64) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    let attempt = 0u64
+    for second in 0u64..=120u64 {
+        turn(mut wire, mut attempt, second * SECOND)
+        wire.time_passed(second * SECOND)
+        if wire.take_end() is .Some(end) {
+            assert end == .Failed { outcome: .CouldNotConnect }
+            return (second, attempt)
+        }
+    }
+    (121u64, attempt)
+}
+
+priv fn with_limits(move link_limits: server_link.Limits) -> ServerWire
+    needs { std.sys.Net, tls.Tls }
+    fails { addresses.AddressError }
+{
+    let parsed = addresses.parse_server("ws://127.0.0.1:8000")?
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+    let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
+    ServerWire.start(move parsed, login(), move link_limits, Limits {}, move roots, moment, socket_watch.LastAttempt.none())
+}
+
+priv layer CutInTheLogin: std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, head: [u8], tail: [u8]) -> u64 fails { std.sys.IoError } {
+        if head.len() > 0u64 && head[0u64] == 0x47u8 { return std.sys.Net.send_vectored2(fd, head, tail)? }
+        if head.len() > 0u64 && head[0u64] == 0x81u8 { return std.sys.Net.send_vectored2(fd, head[0u64..5u64], "")? }
+        fail std.sys.io_of(std.os.ECONNRESET, "cut")
+    }
+    ..
+}
+
+priv layer NoLoginTaken: std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, head: [u8], tail: [u8]) -> u64 fails { std.sys.IoError } {
+        if head.len() > 0u64 && head[0u64] == 0x81u8 { fail std.sys.io_of(std.os.EAGAIN, "full") }
+        std.sys.Net.send_vectored2(fd, head, tail)?
+    }
+    ..
+}

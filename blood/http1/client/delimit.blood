@@ -1,0 +1,64 @@
+namespace http1.client
+
+priv enum Asked {
+    Head,
+    Other,
+    Upgrade { accept: str, protocols: Vec<str> },
+}
+
+priv struct Delimited {
+    body: Option<http1.BodyDecoder>,
+    persistence: http1.Persistence,
+}
+
+priv fn delimit(asked: Asked, mut response: Received, limits: http1.Limits) -> Delimited fails { ResponseError } {
+    let max_body = limits.max_body
+    let connection = http1.Connection.new()
+    let codings: Vec<str> = []
+    let transfer_encoded = false
+    for header in response.headers {
+        if headers.same_name(header.name, "content-length") {
+            response.content_length = .Some(declared_length(response.content_length, header.value, max_body)?)
+        } else if headers.same_name(header.name, "transfer-encoding") {
+            transfer_encoded = true
+            for item in move headers.list_items(header.value) {
+                codings.push(move item)
+            }
+        } else if headers.same_name(header.name, "connection") {
+            connection.note(header.value)
+        }
+    }
+    if transfer_encoded && (response.version is .Http10 || response.content_length is .Some { .. }) {
+        fail ResponseError.BadFraming
+    }
+    let persistence: http1.Persistence = if connection.persists(response.version) { .KeepAlive } else { .Close }
+    let status = response.status
+    if asked is .Head || status < 200 || status == 204 || status == 304 {
+        return Delimited { body: .None, persistence }
+    }
+    if transfer_encoded {
+        try { http1.check_chunked(codings)? } catch {
+            http1.CodingError.Unsupported => fail ResponseError.UnsupportedCoding,
+            http1.CodingError.Malformed => fail ResponseError.BadFraming,
+        }
+        response.headers.retain { header => !headers.same_name(header.name, "transfer-encoding") }
+        return Delimited { body: .Some(http1.BodyDecoder.chunked(limits, .CrlfOrLf)), persistence }
+    }
+    match response.content_length {
+        .Some(length) => {
+            if length == 0 { return Delimited { body: .None, persistence } }
+            let decoder = try { http1.BodyDecoder.sized(length, limits)? } catch {
+                error => fail response_error(error, limits),
+            }
+            Delimited { body: .Some(decoder), persistence }
+        },
+        .None => Delimited { body: .Some(http1.BodyDecoder.until_close(limits)), persistence: .Close },
+    }
+}
+
+priv fn declared_length(seen: Option<u64>, value: str, max_body: u64) -> u64 fails { ResponseError } {
+    try { http1.agreed_length(seen, value)? } catch {
+        http1.LengthError.TooLarge => fail ResponseError.BodyTooLarge { max: max_body },
+        http1.LengthError.Malformed => fail ResponseError.BadFraming,
+    }
+}

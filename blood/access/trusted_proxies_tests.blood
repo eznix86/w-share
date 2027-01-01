@@ -1,0 +1,72 @@
+namespace access
+
+priv fn peer(text: str) -> Option<std.sys.IpAddr> {
+    parse_address(text)
+}
+
+priv fn seen(list: str, from: str, forwarded: str) -> str {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: forwarded.clone() }]
+    match TrustedProxies.parse(list) {
+        .Ok(rule) => client_ip(peer(from), headers, ClientIpSource.ForwardedFor, rule)
+        .Err(_) => "refused"
+    }
+}
+
+priv fn mistake(list: str) -> Option<ProxyListMistake> {
+    match TrustedProxies.parse(list) {
+        .Ok(_) => .None
+        .Err(found) => .Some(found)
+    }
+}
+
+test "a listed proxy is believed" {
+    let client = seen("10.0.0.0/8,2001:db8::/48,172.17.0.1", "172.17.0.1", "198.51.100.9")
+
+    assert client == "198.51.100.9"
+}
+
+test "loopback and private peers are not believed when not listed" {
+    let peers: Vec<str> = ["127.0.0.1", "::1", "192.168.0.1", "172.17.0.2"]
+
+    for from in peers {
+        assert seen("172.17.0.1", from, "198.51.100.9") == from
+    }
+}
+
+test "the walk over the forwarded list stops at a hop that is not listed" {
+    let client = seen("172.17.0.1,203.0.113.0/24", "172.17.0.1", "198.51.100.9, 10.0.0.1, 203.0.113.5")
+
+    assert client == "10.0.0.1"
+}
+
+test "none believes no header, from loopback either" {
+    let peers: Vec<str> = ["127.0.0.1", "::1", "10.0.0.1"]
+
+    for from in peers {
+        assert seen("none", from, "198.51.100.9") == from
+    }
+}
+
+test "a NAT64 address is not trusted for the IPv4 network inside it" {
+    let client = seen("10.0.0.0/8", "64:ff9b::10.0.0.1", "198.51.100.9")
+
+    assert client == "64:ff9b::a00:1"
+}
+
+test "a wrong part of the list is named" {
+    assert mistake("10.0.0.1,proxy") == .Some(.NotANetwork { part: "proxy" })
+    assert mistake("10.0.0.1, 10.0.0.2") == .Some(.NotANetwork { part: " 10.0.0.2" })
+    assert mistake("10.0.0.1/8") == .Some(.BitsAfterPrefix { part: "10.0.0.1/8" })
+}
+
+test "an empty part is named by its position" {
+    assert mistake("10.0.0.1,") == .Some(.EmptyPart { position: 2u64 })
+    assert mistake(",10.0.0.1") == .Some(.EmptyPart { position: 1u64 })
+    assert mistake("") == .Some(.EmptyPart { position: 1u64 })
+}
+
+test "none beside other values is refused" {
+    assert mistake("none,10.0.0.1") == .Some(.NoneWithOthers)
+    assert mistake("10.0.0.1,none") == .Some(.NoneWithOthers)
+    assert mistake("none,none") == .Some(.NoneWithOthers)
+}

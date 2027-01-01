@@ -1,0 +1,21 @@
+namespace client
+
+pub struct Login {
+    pub username: str,
+    pub password: std.Redacted<str>,
+}
+
+pub struct Settings {
+    pub server: addresses.Server,
+    pub token: std.Redacted<str>,
+    pub target: addresses.Target,
+    pub host_mode: host_header.HostMode,
+    pub login: Option<Login>,
+    pub name: Option<protocol.RequestedName>,
+    pub qr: welcome.QrChoice,
+    pub palette: style.Palette,
+}
+
+pub service Client {
+    fn run(settings: Settings) -> u8;
+}

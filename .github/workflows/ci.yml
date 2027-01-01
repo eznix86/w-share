@@ -6,15 +6,21 @@ on:
     branches:
       - main
 
+permissions: {}
+
 jobs:
   test:
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
 
@@ -32,3 +38,53 @@ jobs:
 
       - name: Smoke test binary
         run: dist/w --help
+
+  binaries:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-binaries.yml
+
+  checks:
+    needs: binaries
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
+  image:
+    name: image ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64/v8
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image without pushing it
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: w-share:check
+
+      - name: The image starts and reports the version of the source
+        run: |
+          expected=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' blood/cli/version.blood)
+          reported=$(docker run --rm w-share:check version --text)
+          echo "source: $expected, image: $reported"
+          [ -n "$expected" ] && [ "$reported" = "$expected" ]

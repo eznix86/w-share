@@ -1,0 +1,129 @@
+namespace address_order
+
+pub const TOTAL_LIMIT_NS: u64 = 10_000_000_000u64
+pub const ADDRESS_LIMIT_NS: u64 = 3_000_000_000u64
+pub const SERVER_ADDRESSES: u64 = 8u64
+
+@derive(Copy)
+pub enum Asking {
+    Once
+    Repeatedly
+}
+
+@derive(Copy, std.Eq)
+priv enum Blame {
+    Strongest
+    Shared
+}
+
+pub struct Order {
+    priv addresses: Vec<std.sys.SocketAddr>,
+    priv next: u64,
+    priv end_ns: u64,
+    priv worst: line_failure.Failure,
+    priv blame: Blame,
+}
+
+@derive(std.Eq, std.Show)
+pub enum Step {
+    Try { address: std.sys.SocketAddr, until_ns: u64 }
+    GiveUp { failure: line_failure.Failure }
+}
+
+pub fn Order.new(found: [std.sys.SocketAddr], now_ns: u64) -> Order {
+    ordered(found, 18_446_744_073_709_551_615u64, .Strongest, now_ns)
+}
+
+pub fn Order.for_server(found: [std.sys.SocketAddr], asking: Asking, now_ns: u64) -> Order {
+    let blame: Blame = match asking {
+        .Once => .Strongest
+        .Repeatedly => .Shared
+    }
+    ordered(families_in_turn(found).view_of(), SERVER_ADDRESSES, blame, now_ns)
+}
+
+priv fn families_in_turn(found: [std.sys.SocketAddr]) -> Vec<std.sys.SocketAddr> {
+    let leading: Vec<std.sys.SocketAddr> = []
+    let following: Vec<std.sys.SocketAddr> = []
+    for address in found {
+        if holds(leading, address) || holds(following, address) { continue }
+        if leading.len() == 0u64 || (address is .V6 { .. }) == (leading[0u64] is .V6 { .. }) {
+            leading.push(address)
+        } else {
+            following.push(address)
+        }
+    }
+    let turns: Vec<std.sys.SocketAddr> = []
+    for at in 0u64..std.num.max(leading.len(), following.len()) {
+        if at < leading.len() { turns.push(leading[at]) }
+        if at < following.len() { turns.push(following[at]) }
+    }
+    turns
+}
+
+priv fn ordered(found: [std.sys.SocketAddr], most: u64, blame: Blame, now_ns: u64) -> Order {
+    let addresses: Vec<std.sys.SocketAddr> = []
+    for address in found {
+        if addresses.len() < most && !holds(addresses, address) { addresses.push(address) }
+    }
+    let end_ns = now_ns.saturating_add(TOTAL_LIMIT_NS)
+    Order { addresses, next: 0u64, end_ns, worst: .Unreachable { reason: "no address" }, blame }
+}
+
+pub fn Order.first(mut order: Order, now_ns: u64) -> Step
+    requires order.next == 0u64
+{
+    advance(mut order, now_ns)
+}
+
+pub fn Order.after(mut order: Order, failure: line_failure.Failure, now_ns: u64) -> Step
+    requires order.next > 0u64
+{
+    if order.next == 1u64 || weight(order.blame, failure) > weight(order.blame, order.worst) { order.worst = failure.clone() }
+    advance(mut order, now_ns)
+}
+
+priv fn advance(mut order: Order, now_ns: u64) -> Step {
+    if order.next >= order.addresses.len() || now_ns >= order.end_ns {
+        let untried = order.next < order.addresses.len()
+        if untried && order.blame == .Shared && refuses_security(order.worst) { return .GiveUp { failure: .TimedOut } }
+        return .GiveUp { failure: order.worst.clone() }
+    }
+    let address = order.addresses[order.next]
+    order.next += 1u64
+    let others_left = order.next < order.addresses.len()
+    let until_ns = if others_left { std.num.min(order.end_ns, now_ns.saturating_add(ADDRESS_LIMIT_NS)) } else { order.end_ns }
+    .Try { address, until_ns }
+}
+
+priv fn holds(addresses: Vec<std.sys.SocketAddr>, wanted: std.sys.SocketAddr) -> bool {
+    for address in addresses {
+        if address == wanted { return true }
+    }
+    false
+}
+
+priv fn weight(blame: Blame, failure: line_failure.Failure) -> u8 {
+    if blame == .Shared && may_pass(failure) { return 10u8 + usefulness(failure) }
+    usefulness(failure)
+}
+
+priv fn may_pass(failure: line_failure.Failure) -> bool {
+    failure is .TimedOut | .Refused | .Reset
+}
+
+priv fn refuses_security(failure: line_failure.Failure) -> bool {
+    failure is .Tls { .. } | .Version { .. } | .Certificate { .. }
+}
+
+priv fn usefulness(failure: line_failure.Failure) -> u8 {
+    match failure {
+        .Unreachable { .. } => 0u8
+        .TimedOut => 1u8
+        .Refused => 2u8
+        .Reset => 3u8
+        .Tls { .. } => 4u8
+        .Version { .. } => 5u8
+        .Certificate { .. } => 6u8
+    }
+}

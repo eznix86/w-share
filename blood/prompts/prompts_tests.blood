@@ -1,0 +1,41 @@
+namespace prompts
+
+test "an empty answer keeps the current value" {
+    let typed = ""
+
+    let kept = or_current(typed, .Some("https://old"))
+
+    assert kept == "https://old"
+}
+
+test "a typed answer replaces the current value" {
+    let typed = "https://new"
+
+    let kept = or_current(typed, .Some("https://old"))
+
+    assert kept == "https://new"
+}
+
+test "the question shows the current value with its control characters made visible" {
+    let current: Option<str> = .Some("https://a\u{1b}[2J")
+
+    let question = shown_question("Your w-share server URL", "https://share.domain.tld", current)
+
+    assert question.starts_with("Your w-share server URL [https://a") && !question.contains("\u{1b}")
+}
+
+test "the question shows the placeholder when nothing is saved" {
+    let current: Option<str> = .None
+
+    let question = shown_question("Your w-share server URL", "https://share.domain.tld", current)
+
+    assert question == "Your w-share server URL (https://share.domain.tld): "
+}
+
+test "a secret read that Ctrl-C or Ctrl-D ends is a cancel" {
+    let interrupted: std.sys.IoKind = .Other { code: std.os.EINTR }
+
+    let answers = [secret_failure(interrupted), secret_failure(.UnexpectedEof)]
+
+    for answer in answers { assert answer is .Cancelled }
+}

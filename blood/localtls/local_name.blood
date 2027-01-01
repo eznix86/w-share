@@ -1,0 +1,34 @@
+namespace localtls
+
+pub struct LocalName { priv host: str }
+
+pub fn parse_local_name(host: str) -> Option<LocalName> {
+    if host.ends_with(".") { return .None }
+    let parsed = try {
+        tls.ServerName.parse(host)?
+    } catch {
+        tls.BadServerName {} => return .None
+    }
+    match parsed {
+        .Dns { name } => if is_local_dev_host(name) { .Some(LocalName { host: name }) } else { .None }
+        .Ip4 { .. } | .Ip6 { .. } => .None
+    }
+}
+
+priv fn is_local_dev_host(host: str) -> bool {
+    host == "localhost" || host.ends_with(".localhost") || host.ends_with(".test") || host.ends_with(".local")
+}
+
+pub fn LocalName.host(local: LocalName) -> str {
+    local.host.clone()
+}
+
+pub fn LocalName.server_name(local: LocalName) -> tls.ServerName {
+    tls.ServerName.Dns { name: local.host.clone() }
+}
+
+priv fn require_name(local: LocalName, asked: tls.ServerName) fails { tls.Error } {
+    if asked != local.server_name() {
+        fail .Cert { fault: .NameMismatch, depth: 0 }
+    }
+}

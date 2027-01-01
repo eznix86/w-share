@@ -1,0 +1,41 @@
+namespace http1.server
+
+@derive(Copy)
+priv struct Refusal {
+    status: u16,
+}
+
+priv fn parse_head(head: http1.HeadBlock) -> Head fails { Refusal } {
+    let request = parse_request_line(head.first.view_of())?
+    for line in head.fields {
+        let .Some(header) = http1.parse_header(line.view_of()) else { fail Refusal { status: 400 } }
+        request.headers.push(move header)
+    }
+    classify(move request)?
+}
+
+priv fn parse_request_line(line: [u8]) -> Request fails { Refusal } {
+    let .Some(method_end) = std.bytes.find_byte_opt(line, ' ') else { fail Refusal { status: 400 } }
+    let after_method = line[method_end + 1..line.len]
+    let .Some(target_end) = std.bytes.find_byte_opt(after_method, ' ') else { fail Refusal { status: 400 } }
+    let method = line[0..method_end]
+    let target = after_method[0..target_end]
+    if !headers.is_token(method) || !http1.is_target(target) { fail Refusal { status: 400 } }
+    let protocol = after_method[target_end + 1..after_method.len]
+    let .Some(version) = http1.parse_version(protocol) else { fail Refusal { status: 400 } }
+    if method.len == 7 && text(method)? == "CONNECT" { fail Refusal { status: 501 } }
+    Request {
+        method: text(method)?,
+        target: text(target)?,
+        version,
+        headers: [],
+        body: [],
+        keep_alive: false,
+    }
+}
+
+priv fn text(bytes: [u8]) -> str fails { Refusal } {
+    try { std.bytes.to_str(bytes)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 400 },
+    }
+}

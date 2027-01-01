@@ -1,0 +1,26 @@
+namespace interruptible_releases
+
+priv layer Recording: std.sys.Process needs { std.sys.Stdio } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Stdio.eprintln("${cmd.program} budget=${cmd.timeout_ns} max-time=${cmd.args.contains("--max-time")}")
+        fail std.sys.io(.NotFound, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+test "curl runs with no budget of the parent, so it stays in the terminal's process group" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Clock.Test } {
+        provide { Recording, InterruptibleReleases } {
+            let _latest: Result<versions.Version, releases.Failure> = try releases.Releases.latest()
+            let _script: Result<str, releases.Failure> = try releases.Releases.installer()
+        }
+
+        let ran = std.sys.Stdio.Capture.stderr_text()?
+
+        assert ran == "curl budget=0 max-time=true\ncurl budget=0 max-time=true\n"
+    }
+}

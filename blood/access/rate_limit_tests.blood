@@ -1,0 +1,206 @@
+namespace access
+
+priv fn limiter_of(limit: u64, window_ns: u64) -> RateLimiter {
+    RateLimiter.new(std.crypto.SipKey.from_bytes([7u8; 16]), limit, window_ns)
+}
+
+priv fn fill(mut limiter: RateLimiter, clients: u64, now_ns: u64) {
+    for index in 0u64..clients {
+        let _ = limiter.allow(ClientKey.of("client-$index"), now_ns)
+    }
+}
+
+test "the request that reaches the limit is allowed" {
+    let limiter = limiter_of(3u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+    let _ = limiter.allow(ClientKey.of("a"), 1u64)
+
+    let third = limiter.allow(ClientKey.of("a"), 2u64)
+
+    assert third
+}
+
+test "the request past the limit is refused" {
+    let limiter = limiter_of(3u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+    let _ = limiter.allow(ClientKey.of("a"), 1u64)
+    let _ = limiter.allow(ClientKey.of("a"), 2u64)
+
+    let fourth = limiter.allow(ClientKey.of("a"), 3u64)
+
+    assert !fourth
+}
+
+test "each client has its own limit" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+
+    let other = limiter.allow(ClientKey.of("b"), 0u64)
+
+    assert other
+}
+
+test "a client is still refused just before its window ends" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 50u64)
+
+    let early = limiter.allow(ClientKey.of("a"), 149u64)
+
+    assert !early
+}
+
+test "a client is allowed again when its window ends" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 50u64)
+
+    let at_end = limiter.allow(ClientKey.of("a"), 150u64)
+
+    assert at_end
+}
+
+test "a new window counts from its own start" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+    let _ = limiter.allow(ClientKey.of("a"), 100u64)
+
+    let again = limiter.allow(ClientKey.of("a"), 199u64)
+
+    assert !again
+}
+
+test "refused requests do not push the window further" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+    let _ = limiter.allow(ClientKey.of("a"), 99u64)
+
+    let at_end = limiter.allow(ClientKey.of("a"), 100u64)
+
+    assert at_end
+}
+
+test "a clock that goes backwards keeps the window" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 1_000u64)
+
+    let earlier = limiter.allow(ClientKey.of("a"), 0u64)
+
+    assert !earlier
+}
+
+test "the limit holds at the end of the clock range" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), std.u64.MAX - 1u64)
+
+    let again = limiter.allow(ClientKey.of("a"), std.u64.MAX)
+
+    assert !again
+}
+
+test "the longest window never ends early" {
+    let limiter = limiter_of(1u64, std.u64.MAX)
+    let _ = limiter.allow(ClientKey.of("a"), 1u64)
+
+    let again = limiter.allow(ClientKey.of("a"), std.u64.MAX)
+
+    assert !again
+}
+
+test "a reset client is allowed at once" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("a"), 0u64)
+    limiter.reset(ClientKey.of("a"))
+
+    let again = limiter.allow(ClientKey.of("a"), 1u64)
+
+    assert again
+}
+
+test "the ten thousandth client is tracked" {
+    let limiter = limiter_of(1u64, 100u64)
+    fill(mut limiter, 9_999u64, 0u64)
+
+    let last = limiter.allow(ClientKey.of("last"), 0u64)
+
+    assert last
+}
+
+test "a full limiter gives up its oldest client for a new one" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("oldest"), 0u64)
+    fill(mut limiter, 9_999u64, 1u64)
+
+    let extra = limiter.allow(ClientKey.of("extra"), 2u64)
+    let forgotten = limiter.allow(ClientKey.of("oldest"), 3u64)
+
+    assert extra && forgotten
+    assert limiter.tracked() == 10_000u64
+}
+
+test "a full limiter keeps the clients that are not the oldest" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("oldest"), 0u64)
+    let _ = limiter.allow(ClientKey.of("second"), 1u64)
+    fill(mut limiter, 9_998u64, 2u64)
+
+    let _ = limiter.allow(ClientKey.of("extra"), 3u64)
+
+    assert !limiter.allow(ClientKey.of("second"), 4u64)
+}
+
+test "a tracked client is still served when the limiter is full" {
+    let limiter = limiter_of(2u64, 100u64)
+    fill(mut limiter, 10_000u64, 0u64)
+
+    let known = limiter.allow(ClientKey.of("client-0"), 1u64)
+
+    assert known
+}
+
+test "a window opened again counts as new when the limiter is full" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("first"), 0u64)
+    let _ = limiter.allow(ClientKey.of("second"), 50u64)
+    let _ = limiter.allow(ClientKey.of("first"), 100u64)
+    fill(mut limiter, 9_998u64, 110u64)
+
+    let _ = limiter.allow(ClientKey.of("extra"), 120u64)
+
+    assert !limiter.allow(ClientKey.of("first"), 121u64)
+}
+
+test "addresses in one ipv6 network share a limit" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("2001:db8:0:1::1"), 0u64)
+
+    let neighbour = limiter.allow(ClientKey.of("2001:db8:0:1:ffff:ffff:ffff:ffff"), 0u64)
+
+    assert !neighbour
+}
+
+test "the next ipv6 network has its own limit" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("2001:db8:0:1::1"), 0u64)
+
+    let other = limiter.allow(ClientKey.of("2001:db8:0:2::1"), 0u64)
+
+    assert other
+}
+
+test "ipv4 neighbours have their own limits" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("203.0.113.1"), 0u64)
+
+    let other = limiter.allow(ClientKey.of("203.0.113.2"), 0u64)
+
+    assert other
+}
+
+test "resetting one ipv6 address frees its network" {
+    let limiter = limiter_of(1u64, 100u64)
+    let _ = limiter.allow(ClientKey.of("2001:db8::1"), 0u64)
+    limiter.reset(ClientKey.of("2001:db8::2"))
+
+    let again = limiter.allow(ClientKey.of("2001:db8::1"), 1u64)
+
+    assert again
+}

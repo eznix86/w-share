@@ -1,0 +1,24 @@
+Package {
+    name: "session"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_answer", caps: [] }
+        Dep { name: "local_call", caps: [] }
+        Dep { name: "local_frames", caps: [] }
+        Dep { name: "local_request", caps: [] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "request_line", caps: [] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "style", caps: [] }
+        Dep { name: "welcome", caps: [] }
+    ]
+    test_deps: [
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+    test_caps: [.Fs]
+}

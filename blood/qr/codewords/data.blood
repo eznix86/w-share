@@ -1,0 +1,27 @@
+namespace qr.codewords
+
+priv const BYTE_MODE: u8 = 4u8
+
+priv const FIRST_PAD: u8 = 236u8
+
+priv const SECOND_PAD: u8 = 17u8
+
+priv fn data_codewords(text: [u8], version: qr.version.Version) -> Vec<u8> {
+    let size = qr.version.data_codewords(version)
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let carried = BYTE_MODE
+    let count = text.len().to_u8()
+    out.push((carried << 4u8) | (count >> 4u8))
+    carried = count & 15u8
+    for byte in text {
+        out.push((carried << 4u8) | (byte >> 4u8))
+        carried = byte & 15u8
+    }
+    out.push(carried << 4u8)
+    let pad = FIRST_PAD
+    while out.len() < size {
+        out.push(pad)
+        pad = if pad == FIRST_PAD { SECOND_PAD } else { FIRST_PAD }
+    }
+    out
+}

@@ -1,0 +1,13 @@
+namespace answers
+
+@derive(Copy)
+pub struct Framing {
+    pub reply: http1.server.Reply,
+    pub persistence: http1.Persistence,
+}
+
+pub fn framing_of(request: http1.server.Request) -> Framing {
+    let reply: http1.server.Reply = if request.method == "HEAD" { .HeadOnly } else { .Full }
+    let persistence: http1.Persistence = if request.version is .Http11 && request.keep_alive { .KeepAlive } else { .Close }
+    Framing { reply, persistence }
+}

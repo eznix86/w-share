@@ -1,0 +1,142 @@
+namespace lifecycle
+
+priv fn server_with_socket() -> Lifecycle {
+    let state = server_with_tunnel()
+    let _ = register(mut state, 2u64, .Some("beta"), "gen")
+    let _ = accept_socket(mut state, 10u64, 1u64)
+    state
+}
+
+priv fn tunnel_data(mut state: Lifecycle, tunnel: u64, id: str) -> Vec<Action> {
+    state.apply(.TunnelProxyData { tunnel: tunnel_id(tunnel), id: protocol.RequestId(id.clone()), kind: .Binary, data: std.bytes.of_str("down") })
+}
+
+priv fn tunnel_close(mut state: Lifecycle, tunnel: u64, id: str) -> Vec<Action> {
+    state.apply(.TunnelProxyClose { tunnel: tunnel_id(tunnel), id: protocol.RequestId(id.clone()), code: .Some(4000i64), reason: .Some("bye") })
+}
+
+priv fn browser_data(mut state: Lifecycle, browser: u64) -> Vec<Action> {
+    state.apply(.BrowserSocketData { browser: browser_id(browser), kind: .Text, data: std.bytes.of_str("up") })
+}
+
+priv fn to_browser() -> Vec<Action> {
+    [Action.SendToBrowser { browser: browser_id(10u64), kind: .Binary, data: std.bytes.of_str("down") }]
+}
+
+test "opening a browser socket tells the tunnel" {
+    let state = server_with_tunnel()
+
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
+
+    assert dispatch == Dispatch.Sent { id: protocol.RequestId("r1"), message: protocol.ServerMessage.ProxyOpen { id: protocol.RequestId("r1"), path: "/live", headers: [] } }
+    assert state.pending_count() == 0u64
+}
+
+test "data from the browser goes to its tunnel" {
+    let state = server_with_socket()
+
+    let actions = browser_data(mut state, 10u64)
+
+    assert actions == [Action.SendToTunnel { tunnel: tunnel_id(1u64), message: protocol.ServerMessage.ProxyData { id: protocol.RequestId("r1"), kind: .Text, data: std.bytes.of_str("up") } }]
+}
+
+test "data from the owning tunnel goes to the browser" {
+    let state = server_with_socket()
+
+    let actions = tunnel_data(mut state, 1u64, "r1")
+
+    assert actions == to_browser()
+}
+
+test "data and close from another tunnel are ignored" {
+    let state = server_with_socket()
+
+    let data = tunnel_data(mut state, 2u64, "r1")
+    let close = tunnel_close(mut state, 2u64, "r1")
+
+    assert data.is_empty()
+    assert close.is_empty()
+    assert tunnel_data(mut state, 1u64, "r1") == to_browser()
+}
+
+test "a close from the owning tunnel closes the browser once" {
+    let state = server_with_socket()
+
+    let actions = tunnel_close(mut state, 1u64, "r1")
+    let after = tunnel_data(mut state, 1u64, "r1")
+    let on_leave = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+
+    assert actions == [closed(10u64, 4000u16, "bye")]
+    assert after.is_empty()
+    assert on_leave.is_empty()
+}
+
+test "a browser that leaves sends a close with only the id" {
+    let state = server_with_socket()
+
+    let actions = state.apply(.BrowserLeft { browser: browser_id(10u64) })
+
+    assert actions == [Action.SendToTunnel { tunnel: tunnel_id(1u64), message: protocol.ServerMessage.ProxyClose { id: protocol.RequestId("r1"), code: .None, reason: .None } }]
+    assert browser_data(mut state, 10u64).is_empty()
+}
+
+test "a tunnel that leaves closes its browser sockets with 1011" {
+    let state = server_with_socket()
+
+    let actions = state.apply(.TunnelLeft { tunnel: tunnel_id(1u64) })
+
+    assert actions == [closed(10u64, 1011u16, "Tunnel disconnected")]
+    assert browser_data(mut state, 10u64).is_empty()
+}
+
+test "a socket for a tunnel that is not registered is refused as disconnected" {
+    let state = empty_server()
+
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
+
+    assert dispatch == turned_away(.TunnelDisconnected)
+    assert !state.is_busy(browser_id(10u64))
+}
+
+test "a refused socket is closed with 1011 and the text of the refusal" {
+    let busy: Refusal = .Busy
+
+    let close = busy.socket_close()
+
+    assert close == BrowserClose.Status { code: CloseCode(1011u16), reason: CloseReason("Server is busy") }
+}
+
+test "a browser with a socket cannot open a second socket or a request" {
+    let state = server_with_socket()
+
+    let second_socket = open_browser_socket(mut state, 10u64, 2u64)
+    let second_request = request(mut state, 10u64, 1u64, "token", 0u64)
+
+    assert second_socket == Dispatch.Ignored
+    assert second_request == Dispatch.Ignored
+    assert tunnel_data(mut state, 1u64, "r1") == to_browser()
+}
+
+test "a browser with a waiting request cannot open a socket" {
+    let state = server_with_tunnel()
+    let id = accept(mut state, 10u64, 1u64, 0u64)
+
+    let dispatch = open_browser_socket(mut state, 10u64, 1u64)
+
+    assert dispatch == Dispatch.Ignored
+    assert respond(mut state, 1u64, id) == delivered(10u64, id)
+}
+
+test "a response or socket data naming the other kind of id is ignored" {
+    let state = server_with_socket()
+    let id = accept(mut state, 11u64, 1u64, 0u64)
+
+    let response = respond(mut state, 1u64, "r1")
+    let data = tunnel_data(mut state, 1u64, id)
+    let close = tunnel_close(mut state, 1u64, id)
+
+    assert response == Answer.Ignored
+    assert data.is_empty()
+    assert close.is_empty()
+    assert state.pending_count() == 1u64
+}

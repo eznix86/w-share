@@ -1,0 +1,10 @@
+namespace interruptible_releases
+
+priv layer SameGroup: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let unbudgeted = cmd.clone()
+        unbudgeted.timeout_ns = 0
+        std.sys.Process.run_status(unbudgeted)?
+    }
+    ..
+}

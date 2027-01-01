@@ -1,0 +1,20 @@
+namespace logline
+
+priv const DAY_MS: u64 = 86_400_000u64
+
+priv fn timestamp(at_ms: u64) -> str {
+    let date = std.time.civil_from_days((at_ms / DAY_MS).to_i64())
+    let of_day = at_ms % DAY_MS
+    let clock = "${padded(of_day / 3_600_000u64, 2u64)}:${padded(of_day / 60_000u64 % 60u64, 2u64)}:${padded(of_day / 1_000u64 % 60u64, 2u64)}"
+    "${std.time.format_date(date)}T$clock.${padded(of_day % 1_000u64, 3u64)}Z"
+}
+
+priv fn padded(number: u64, width: u64) -> str {
+    let digits = "$number"
+    let out = ""
+    for _ in digits.len()..width {
+        out.push("0")
+    }
+    out.push(digits)
+    out
+}

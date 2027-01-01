@@ -1,0 +1,25 @@
+namespace local_wires
+
+@derive(Copy, std.Eq)
+priv enum Registration {
+    Done
+    Refused
+}
+
+priv fn carried_out(mut poller: std.sys.Poller, key: u64, step: socket_watch.Step) -> Registration needs { std.sys.Poll } {
+    try {
+        match step {
+            .Register { attempt, fd, interest } => std.sys.Poll.register(mut poller, fd, token_of(key, attempt), interest)?
+            .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut poller, fd, token_of(key, attempt), interest)?
+            .Deregister { fd } => std.sys.Poll.deregister(mut poller, fd)?
+            .Keep => {}
+        }
+        .Done
+    } catch {
+        std.sys.IoError { .. } => .Refused
+    }
+}
+
+priv fn token_of(key: u64, attempt: u64) -> std.sys.Token {
+    std.sys.Token { raw: wire_slots.token(key, attempt) }
+}

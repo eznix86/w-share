@@ -1,0 +1,31 @@
+namespace reconnect
+
+test "each status of a refused upgrade is read as its outcome" {
+    let statuses: Vec<u16> = [101, 200, 204, 301, 302, 307, 308, 400, 401, 403, 404, 408, 418, 429, 500, 501, 502, 503, 504, 599]
+    let expected: Vec<Outcome> = [
+        .OtherProtocol,
+        .WrongAddress,
+        .WrongAddress,
+        .Redirected,
+        .Redirected,
+        .Redirected,
+        .Redirected,
+        .WrongAddress,
+        .WrongAddress,
+        .OriginRefused,
+        .WrongAddress,
+        .CouldNotConnect,
+        .WrongAddress,
+        .UpgradeRateLimited,
+        .OtherProtocol,
+        .OtherProtocol,
+        .CouldNotConnect,
+        .CouldNotConnect,
+        .CouldNotConnect,
+        .OtherProtocol,
+    ]
+
+    let found = [outcome_of_upgrade_status(status) for status in statuses]
+
+    assert found == expected
+}

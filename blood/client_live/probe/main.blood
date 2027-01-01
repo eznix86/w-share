@@ -1,0 +1,33 @@
+namespace client_live_probe
+
+priv layer Hanging: std.sys.Dns needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        std.sys.Clock.sleep(std.time.seconds(30))
+        ["127.0.0.1"]
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, addresses.AddressError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, localtls.Sys, std.os.Libc, open_files.Sys, open_files.Live } {
+        let args = std.os.args()
+        if args.len() != 4u64 { return 2u8 }
+        let roots = trust_roots.Roots.Pem { pem: std.sys.Fs.read(args[1u64])? }
+        let settings = client.Settings {
+            server: addresses.parse_server(args[2u64])?,
+            token: std.Redacted.new(std.sys.Env.var("PROBE_TOKEN") ?? ""),
+            target: addresses.parse_target(args[3u64])?,
+            host_mode: .Rewrite,
+            login: .None,
+            name: .None,
+            qr: .Hidden,
+            palette: .Plain,
+        }
+        if args[0u64] == "lookup-that-hangs" {
+            provide { Hanging } {
+                provide { client.Client.Live(move roots) } { client.Client.run(settings) }
+            }
+        } else {
+            provide { client.Client.Live(move roots) } { client.Client.run(settings) }
+        }
+    }
+}

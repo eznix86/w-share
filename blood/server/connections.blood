@@ -1,0 +1,112 @@
+namespace server
+
+@derive(Copy, std.Eq)
+pub enum Phase {
+    Open,
+    Flushing,
+    Lingering,
+}
+
+@derive(Copy, std.Eq)
+pub enum Input {
+    Flowing,
+    Paused,
+    Ended,
+}
+
+@derive(Copy, std.Eq)
+pub enum Watching {
+    Nothing,
+    Reads,
+    ReadsAndWrites,
+    Writes,
+}
+
+@derive(Copy, std.Eq)
+pub enum Role {
+    Visitor,
+    Tunnel,
+}
+
+@derive(Copy, std.Eq)
+pub enum Room {
+    Free,
+    Full,
+}
+
+pub struct Connection {
+    pub serial: u64,
+    pub outbox: outbox.Outbox,
+    pub phase: Phase = .Open,
+    pub input: Input = .Flowing,
+    pub watching: Watching = .Reads,
+    pub congestion: watermark.Level = .Low,
+    pub role: Role = .Visitor,
+    pub room: Room = .Free,
+    pub still_since_ns: u64 = 0u64,
+    pub held: bool = false,
+    pub between_requests: bool = false,
+    pub upgraded: bool = false,
+}
+
+pub linear struct Connections {
+    priv sockets: Vec<Option<std.os.Fd>>,
+    priv states: Vec<Connection>,
+    priv free: Vec<u64>,
+    priv slots: Map<u64, u64>,
+}
+
+pub fn Connections.new() -> Connections {
+    Connections { sockets: Vec.new_linear<Option<std.os.Fd>>(), states: [], free: [], slots: Map.new<u64, u64>() }
+}
+
+pub fn Connections.len(table: Connections) -> u64 {
+    table.slots.len()
+}
+
+pub fn Connections.slot_of(table: Connections, serial: u64) -> Option<u64> {
+    table.slots.lookup(serial)
+}
+
+pub fn Connections.serials(table: Connections) -> Vec<u64> {
+    table.slots.keys_view().to_vec()
+}
+
+pub fn Connections.add(mut table: Connections, serial: u64, move socket: std.os.Fd) -> u64 {
+    assert !table.slots.contains(serial)
+    let state = Connection { serial, outbox: outbox.Outbox.new() }
+    let slot = match (try table.free.pop()) {
+        .Ok(reused) => {
+            table.states[reused] = state
+            let previous = std.mem.replace<Option<std.os.Fd>>(mut table.sockets[reused], .Some(move socket))
+            assert_vacant(move previous)
+            reused
+        }
+        .Err(_) => {
+            table.states.push(state)
+            table.sockets.push_linear(.Some(move socket))
+            table.states.len() - 1u64
+        }
+    }
+    table.slots.insert(serial, slot)
+    slot
+}
+
+pub fn Connections.remove(mut table: Connections, serial: u64) -> Option<std.os.Fd> {
+    let .Some(slot) = table.slots.remove(serial) else { return .None }
+    table.states[slot] = Connection { serial, outbox: outbox.Outbox.new() }
+    table.free.push(slot)
+    std.mem.replace<Option<std.os.Fd>>(mut table.sockets[slot], .None)
+}
+
+priv fn assert_vacant(move socket: Option<std.os.Fd>) {
+    if move socket is .Some(open) {
+        let _ = std.os.into_raw(move open)
+        assert false
+    }
+}
+
+pub fn Connections.discard(move table: Connections) {
+    let Connections { sockets, .. } = move table
+    std.Vec.drain_with(move sockets) { move socket => assert_vacant(move socket) }
+}

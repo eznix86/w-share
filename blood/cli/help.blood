@@ -1,0 +1,132 @@
+namespace w
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Topic {
+    Root,
+    Serve,
+    Version,
+    Completion,
+    Uninstall,
+    Update,
+    Config,
+    Http,
+}
+
+pub fn parse_help(words: [str]) -> Command {
+    if words.len() == 0u64 { return .Help { topic: .Root } }
+    let name: str = words[0u64].clone()
+    match name {
+        "serve" => .Help { topic: .Serve },
+        "version" => .Help { topic: .Version },
+        "completion" => .Help { topic: .Completion },
+        "uninstall" => .Help { topic: .Uninstall },
+        "update" => .Help { topic: .Update },
+        "config" => .Help { topic: .Config },
+        "http" | "share" => .Help { topic: .Http },
+        "-h" | "--help" => .Help { topic: .Root },
+        _ => .Refused { refusal: .NoCommand },
+    }
+}
+
+pub fn help_text(topic: Topic) -> str {
+    match topic {
+        .Root => """
+            Usage: w-share [options] [command]
+
+            Lightweight HTTP tunnel for local sites
+
+            Options:
+              -h, --help                     display help for command
+
+            Commands:
+              version [options]              Show the installed w-share version
+              serve [options]                Start the public tunnel server
+              http|share [options] <target>  Expose a local HTTP target
+              config [options]               Configure the saved client server URL and token
+              update [options] [tag]         Update w-share using the release installer
+              uninstall [options]            Uninstall w-share from this machine
+              completion <shell>             Generate shell completion script
+              help [command]                 display help for command
+            """,
+        .Serve => """
+            Usage: w-share serve [options]
+
+            Start the public tunnel server
+
+            Options:
+              --domain <domain>          Public wildcard domain, e.g. share.example.com
+              --port <port>              Local listen port (default: "${protocol.DEFAULT_SERVER_PORT}")
+              --client-ip-header <name>  Header with the client IP, set by a trusted proxy (default: X-Forwarded-For)
+              --trusted-proxy <list>     Proxies whose header counts: addresses and networks
+                                         separated by commas, or none
+                                         (default: loopback and private networks)
+              -h, --help                 display help for command
+            """,
+        .Version => """
+            Usage: w-share version [options]
+
+            Show the installed w-share version
+
+            Options:
+              --json      Print version information as JSON
+              --text      Print only the version number
+              -h, --help  display help for command
+            """,
+        .Completion => """
+            Usage: w-share completion [options] <shell>
+
+            Generate shell completion script
+
+            Arguments:
+              shell       Shell to generate completions for: bash, zsh, or fish
+
+            Options:
+              -h, --help  display help for command
+            """,
+        .Uninstall => """
+            Usage: w-share uninstall [options]
+
+            Uninstall w-share from this machine
+
+            Options:
+              --purge     Also remove saved client configuration
+              -h, --help  display help for command
+            """,
+        .Update => """
+            Usage: w-share update [options] [tag]
+
+            Update w-share using the release installer
+
+            Arguments:
+              tag         Release tag to install, e.g. v1.0.4
+
+            Options:
+              -h, --help  display help for command
+            """,
+        .Config => """
+            Usage: w-share config [options]
+
+            Configure the saved client server URL and token
+
+            Options:
+              -h, --help  display help for command
+            """,
+        .Http => """
+            Usage: w-share http|share [options] <target>
+
+            Expose a local HTTP target
+
+            Arguments:
+              target                Local target, e.g. :8000 or https://whatever.test
+
+            Options:
+              --auth [credentials]  Protect the public URL with Basic Auth
+              --host-header <mode>  Host sent to the target: rewrite, preserve or a literal
+                                    host (default: "rewrite")
+              --name <name>         Request a custom public name, e.g. docs
+              --qr                  Show a terminal QR code for the public URL
+              --server <server>     Server URL, e.g. https://share.example.com
+              -h, --help            display help for command
+            """,
+    }
+}

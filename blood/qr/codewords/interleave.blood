@@ -1,0 +1,27 @@
+namespace qr.codewords
+
+pub fn of_bytes(text: [u8], version: qr.version.Version) -> Vec<u8>
+    requires text.len() <= qr.version.byte_capacity(version)
+{
+    let data = data_codewords(text, version)
+    let blocks = qr.version.block_count(version)
+    let length = data.len() / blocks
+    let correction_length = qr.version.correction_per_block(version)
+    let corrections: Vec<Vec<u8>> = []
+    for block in 0u64..blocks {
+        let part = data.view_of()[block * length..(block + 1u64) * length]
+        corrections.push(reed_solomon.remainder(part, correction_length))
+    }
+    let out: Vec<u8> = Vec.with_capacity(qr.version.total_codewords(version))
+    for column in 0u64..length {
+        for block in 0u64..blocks {
+            out.push(data[block * length + column])
+        }
+    }
+    for column in 0u64..correction_length {
+        for block in 0u64..blocks {
+            out.push(corrections[block][column])
+        }
+    }
+    out
+}

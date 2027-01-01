@@ -1,0 +1,21 @@
+namespace lifecycle_model.bodies
+
+priv struct Real {
+    run: Run,
+}
+
+priv fn real_code(budget: Budget) -> Real {
+    Real { run: new_run(budget) }
+}
+
+impl verify.Sut<State, Act> for Real {
+    fn reset(mut sut: Self) {
+        sut.run = new_run(sut.run.budget)
+    }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        play(mut sut.run, a)
+    }
+    fn observe(sut: Self) -> State {
+        State { world: sut.run.world.clone(), broken: if sut.run.differs { .Some(.CodeDiffers) } else { .None } }
+    }
+}

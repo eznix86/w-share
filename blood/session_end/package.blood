@@ -1,0 +1,5 @@
+Package {
+    name: "session_end"
+    caps: []
+    deps: [Dep { name: "reconnect", caps: [] }]
+}

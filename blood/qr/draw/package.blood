@@ -1,0 +1,7 @@
+Package {
+    name: "qr.draw"
+    caps: []
+    deps: [
+        Dep { name: "qr.matrix", caps: [] }
+    ]
+}

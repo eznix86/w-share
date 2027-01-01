@@ -1,0 +1,35 @@
+namespace server
+
+priv const SPARE_FILES: u64 = 64u64
+
+@derive(Copy)
+pub struct Limits {
+    pub connections: u64,
+    pub waiting_per_visitor: u64,
+    pub waiting_per_tunnel: u64,
+    pub waiting_total: u64,
+    pub catch_up_batches: u64,
+    priv short_of_files: Option<u64> = .None,
+}
+
+pub fn Limits.standard() -> Limits {
+    Limits {
+        connections: 10_000u64,
+        waiting_per_visitor: 16_777_216u64,
+        waiting_per_tunnel: 67_108_864u64,
+        waiting_total: 536_870_912u64,
+        catch_up_batches: 200u64,
+    }
+}
+
+pub fn Limits.wanted_open_files() -> u64 {
+    Limits.standard().connections + SPARE_FILES
+}
+
+pub fn Limits.fitting(open_files: u64) -> Limits {
+    let limits = Limits.standard()
+    if open_files >= Limits.wanted_open_files() { return limits }
+    limits.connections = std.num.max<u64>(open_files, SPARE_FILES + 1u64) - SPARE_FILES
+    limits.short_of_files = .Some(open_files)
+    limits
+}

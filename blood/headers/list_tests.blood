@@ -1,0 +1,37 @@
+namespace headers
+
+test "list items are split at commas and trimmed of spaces and tabs" {
+    let value = " close,\tkeep-alive\t , upgrade"
+
+    let items = list_items(value)
+
+    let expected: Vec<str> = ["close", "keep-alive", "upgrade"]
+    assert items == expected
+}
+
+test "empty list items are kept" {
+    let value = ",a, ,"
+
+    let items = list_items(value)
+
+    let expected: Vec<str> = ["", "a", "", ""]
+    assert items == expected
+}
+
+test "an empty value is one empty item" {
+    let value = ""
+
+    let items = list_items(value)
+
+    let expected: Vec<str> = [""]
+    assert items == expected
+}
+
+test "a line break is not trimmed from a list item" {
+    let value = "a\r\n,b"
+
+    let items = list_items(value)
+
+    let expected: Vec<str> = ["a\r\n", "b"]
+    assert items == expected
+}

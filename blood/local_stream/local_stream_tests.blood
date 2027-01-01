@@ -1,0 +1,328 @@
+namespace local_stream
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const SWITCH: str = "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn id() -> protocol.RequestId { protocol.RequestId("7") }
+
+priv fn request() -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: "GET",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Websocket { key: "dGhlIHNhbXBsZSBub25jZQ==", protocols: [] },
+    }
+}
+
+priv fn started() -> LocalStream {
+    LocalStream.new(id(), request(), 0u64, Limits {})
+}
+
+priv fn text(value: str) -> local_frames.FromVisitor {
+    .Data { kind: .Text, data: std.bytes.of_str(value) }
+}
+
+priv fn empty() -> local_frames.FromVisitor { text("") }
+
+priv fn close_message(code: Option<i64>, reason: Option<str>) -> protocol.ClientMessage {
+    .ProxyClose { id: id(), code, reason: reason.clone() }
+}
+
+priv fn text_message(value: str) -> protocol.ClientMessage {
+    .ProxyData { id: id(), kind: .Text, data: std.bytes.of_str(value) }
+}
+
+priv fn drained(mut stream: LocalStream) -> Vec<u8> {
+    let bytes = stream.unsent().to_vec()
+    stream.sent(bytes.len())
+    bytes
+}
+
+priv fn seen_by_local(wire: [u8]) -> Vec<websocket.Event> {
+    let site = websocket.Connection.new(websocket.Limits { max_frame_bytes: 2_000_000u64, max_message_bytes: 2_000_000u64 })
+    site.receive(wire)
+}
+
+test "messages of the visitor wait for the switch and then go out in order" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.from_visitor(text("one"), SECOND)
+        stream.from_visitor(text("two"), SECOND)
+        let head = drained(mut stream)
+
+        stream.received(SWITCH, SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text("one"), .Text("two")]
+        assert std.text.from_utf8_lossy(head.view_of()).starts_with("GET / HTTP/1.1\r\n")
+        assert seen_by_local(stream.unsent()) == expected
+    }
+}
+
+test "a close of the visitor during the opening follows the messages before it" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.from_visitor(text("one"), SECOND)
+        stream.from_visitor(.Close { code: .Some(4000i64), reason: .Some("go") }, SECOND)
+        let _ = drained(mut stream)
+
+        stream.received(SWITCH, SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text("one"), .Close(.Status { code: 4000u16, reason: "go" })]
+        assert seen_by_local(stream.unsent()) == expected
+        assert stream.take_messages() == [close_message(.Some(4000i64), .Some("go"))]
+    }
+}
+
+test "frames behind the switch are read, in any two pieces of the whole" {
+    provide { masks.Masks.Counting } {
+        let wire = std.bytes.of_str(SWITCH)
+        wire.append_move(websocket.encode_server_text("hello"))
+        for cut in 0u64..=wire.len() {
+            let stream = started()
+
+            stream.received(wire.view_range(0u64, cut), SECOND)
+            stream.received(wire.view_range(cut, wire.len()), SECOND)
+
+            assert stream.take_messages() == [text_message("hello")]
+        }
+        let single = started()
+        for at in 0u64..wire.len() {
+            single.received(wire.view_range(at, at + 1u64), SECOND)
+        }
+        assert single.take_messages() == [text_message("hello")]
+    }
+}
+
+test "up to one mebibyte waits for the switch and one byte more closes with 1009" {
+    provide { masks.Masks.Counting } {
+        let fits = started()
+        let over = started()
+
+        fits.from_visitor(.Data { kind: .Binary, data: Vec.filled(1_048_562u64, 1u8) }, SECOND)
+        over.from_visitor(.Data { kind: .Binary, data: Vec.filled(1_048_563u64, 1u8) }, SECOND)
+
+        assert !fits.is_over()
+        assert fits.take_messages() == []
+        assert over.take_messages() == [close_message(.Some(1009i64), .Some(""))]
+        assert over.is_over()
+        assert over.unsent().len == 0u64
+    }
+}
+
+test "empty messages that wait are limited too" {
+    provide { masks.Masks.Counting } {
+        let stream = LocalStream.new(id(), request(), 0u64, Limits { waiting_bytes: 140u64 })
+        for _ in 0u64..10u64 {
+            stream.from_visitor(empty(), SECOND)
+        }
+        let full = stream.take_messages()
+
+        stream.from_visitor(empty(), SECOND)
+
+        assert full == []
+        assert stream.take_messages() == [close_message(.Some(1009i64), .Some(""))]
+        assert stream.is_over()
+    }
+}
+
+test "a local site that refuses, goes away or stays silent is told to the tunnel once, without a code" {
+    provide { masks.Masks.Counting } {
+        let refused = started()
+        let lost = started()
+        let silent = started()
+
+        refused.received("HTTP/1.1 404 \r\nContent-Length: 0\r\n\r\n", SECOND)
+        lost.connection_lost()
+        silent.time_passed(10u64 * SECOND)
+
+        let streams: Vec<LocalStream> = [move refused, move lost, move silent]
+        for stream in mut streams {
+            stream.connection_lost()
+            stream.time_passed(60u64 * SECOND)
+            stream.received(SWITCH, SECOND)
+            stream.from_visitor(text("late"), SECOND)
+            assert stream.take_messages() == [close_message(.None, .None)]
+            assert stream.is_over()
+            assert stream.unsent().len == 0u64
+            assert stream.due_ns() == .None
+        }
+    }
+}
+
+test "the loop is told to come back ten seconds after the start while it opens" {
+    let stream = LocalStream.new(id(), request(), SECOND, Limits {})
+
+    assert stream.due_ns() == .Some(11u64 * SECOND)
+    assert !stream.is_over()
+}
+
+test "a request that cannot be written ends at once" {
+    let ordinary = http1.client.ClientRequest { method: "GET", target: "/", headers: [], form: .Ordinary { body: [] } }
+
+    let stream = LocalStream.new(id(), move ordinary, 0u64, Limits {})
+
+    assert stream.take_messages() == [close_message(.None, .None)]
+    assert stream.is_over()
+}
+
+test "an open stream that loses its connection ends once" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, SECOND)
+
+        stream.connection_lost()
+        stream.connection_lost()
+
+        assert stream.take_messages() == [close_message(.None, .None)]
+        assert stream.is_over()
+    }
+}
+
+test "a close of the local site ends the stream when the echo is written" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, SECOND)
+        let _ = drained(mut stream)
+        stream.received(websocket.encode_server_close(.NoStatus)?.view_of(), SECOND)
+        let before = stream.is_over()
+
+        let echo = drained(mut stream)
+
+        assert !before
+        assert echo.len() == 6u64
+        assert stream.take_messages() == [close_message(.None, .None)]
+        assert stream.is_over()
+    }
+}
+
+test "the largest message of the local site still fits the tunnel limit" {
+    let tunnel_bytes = protocol.MAX_WS_MESSAGE_BYTES
+    let largest = largest_message(id(), tunnel_bytes)
+
+    let encoded = protocol.encode_client_message(.ProxyData { id: id(), kind: .Text, data: Vec.filled(largest, 255u8) })
+    let next = protocol.encode_client_message(.ProxyData { id: id(), kind: .Text, data: Vec.filled(largest + 4u64, 255u8) })
+
+    assert encoded.len() <= tunnel_bytes
+    assert next.len() > tunnel_bytes
+}
+
+test "a message of the local site too large for the tunnel closes this stream with 1009" {
+    provide { masks.Masks.Counting } {
+        let tunnel_bytes: u64 = 200u64
+        let largest = largest_message(id(), tunnel_bytes)
+        let stream = LocalStream.new(id(), request(), 0u64, Limits { tunnel_bytes })
+        stream.received(SWITCH, SECOND)
+
+        stream.received(websocket.encode_server_binary(Vec.filled(largest, 1u8).view_of()).view_of(), SECOND)
+        let fitting = stream.take_messages().len()
+        stream.received(websocket.encode_server_binary(Vec.filled(largest + 1u64, 1u8).view_of()).view_of(), SECOND)
+
+        assert fitting == 1u64
+        assert stream.take_messages() == [close_message(.Some(1009i64), .Some(""))]
+    }
+}
+
+test "a stream is over only when its last message is taken, and asks to come back now until then" {
+    let ordinary = http1.client.ClientRequest { method: "GET", target: "/", headers: [], form: .Ordinary { body: [] } }
+    let stream = LocalStream.new(id(), move ordinary, 7u64 * SECOND, Limits {})
+    let before = stream.is_over()
+    let waiting = stream.due_ns()
+
+    let _ = stream.take_messages()
+
+    assert !before
+    assert waiting == .Some(0u64)
+    assert stream.is_over()
+    assert stream.due_ns() == .None
+}
+
+test "after a failed write a close that already arrived still reaches the visitor" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, SECOND)
+        stream.from_visitor(text("unsent"), SECOND)
+
+        stream.write_failed()
+        stream.received(websocket.encode_server_close(.Status { code: 4003u16, reason: "bye" })?.view_of(), SECOND)
+
+        assert stream.unsent().len == 0u64
+        assert stream.take_messages() == [close_message(.Some(4003i64), .Some("bye"))]
+        assert stream.is_over()
+    }
+}
+
+test "after a failed write during the opening nothing more is sent" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.from_visitor(text("early"), SECOND)
+
+        stream.write_failed()
+        stream.received(SWITCH, SECOND)
+
+        assert stream.unsent().len == 0u64
+        assert !stream.is_over()
+    }
+}
+
+test "the bytes held are those waiting for the switch and then those not yet written" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        let _ = drained(mut stream)
+        stream.from_visitor(text("one"), SECOND)
+        let waiting = stream.held()
+
+        stream.received(SWITCH, SECOND)
+        let queued = stream.held()
+        let _ = drained(mut stream)
+
+        assert waiting == 17u64
+        assert queued == 9u64
+        assert stream.held() == 0u64
+    }
+}
+
+test "a local site that does not read gets at most 16 mebibytes queued, then 1009" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, SECOND)
+        let _ = drained(mut stream)
+        let five_mebibytes: u64 = 5_242_880u64
+        for _ in 0u64..3u64 {
+            stream.from_visitor(.Data { kind: .Binary, data: Vec.filled(five_mebibytes, 1u8) }, SECOND)
+        }
+        let held = stream.held()
+
+        stream.from_visitor(.Data { kind: .Binary, data: Vec.filled(five_mebibytes, 1u8) }, SECOND)
+
+        assert held > 15_000_000u64 && held <= 16_777_216u64
+        assert stream.take_messages() == [close_message(.Some(1009i64), .Some(""))]
+        assert stream.held() == 0u64
+    }
+}
+
+test "a visitor message of exactly 16 mebibytes still goes to the local site" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, 0u64)
+        let _ = drained(mut stream)
+
+        stream.from_visitor(text("a".repeat(16_777_216u64)), 0u64)
+
+        assert stream.unsent().len == 16_777_230u64
+    }
+}
+
+test "empty messages pass in both directions" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.from_visitor(empty(), SECOND)
+        let _ = drained(mut stream)
+
+        stream.received(SWITCH, SECOND)
+        stream.received(websocket.encode_server_text("").view_of(), SECOND)
+
+        let expected: Vec<websocket.Event> = [.Text("")]
+        assert seen_by_local(stream.unsent()) == expected
+        assert stream.take_messages() == [text_message("")]
+    }
+}

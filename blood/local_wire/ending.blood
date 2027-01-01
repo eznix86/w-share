@@ -1,0 +1,41 @@
+namespace local_wire
+
+fn LocalWire.settle(
+    mut wire: LocalWire,
+    progress: local_work.Progress,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    if progress == .Running { return }
+    match move std.mem.replace(mut wire.link, .Closed) {
+        .Trying { line, dial, .. } => {
+            dial.release()
+            wire.shut(move line)
+        }
+        .Committed { line } => {
+            if progress == .EndedWell && line.phase() is .Open {
+                wire.end_on(line.finish(), now_ns.saturating_add(wire.limits.finish_ns), now_ns)
+            } else {
+                wire.shut(move line)
+            }
+        }
+        .Ending { line, until_ns } => wire.become(.Ending { line: move line, until_ns })
+        .Closed => {}
+    }
+}
+
+fn LocalWire.end_on(
+    mut wire: LocalWire,
+    move line: line.Line,
+    until_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    if still_finishing(line.phase(), now_ns, until_ns) {
+        wire.become(.Ending { line: move line, until_ns })
+    } else {
+        wire.shut(move line)
+    }
+}
+
+priv fn still_finishing(phase: line.Phase, now_ns: u64, until_ns: u64) -> bool {
+    phase is .Finishing && now_ns < until_ns
+}

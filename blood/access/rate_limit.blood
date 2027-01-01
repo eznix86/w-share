@@ -1,0 +1,34 @@
+namespace access
+
+priv const MAX_TRACKED_CLIENTS: u64 = 10_000u64
+
+pub struct RateLimiter {
+    priv addresses: Tally,
+    priv networks: Tally,
+    priv limit: u64,
+}
+
+pub fn RateLimiter.new(move key: std.crypto.SipKey, limit: u64, window_ns: u64) -> RateLimiter requires limit > 0u64 && window_ns > 0u64 {
+    RateLimiter {
+        addresses: Tally.new(key, window_ns, MAX_TRACKED_CLIENTS),
+        networks: Tally.new(key, window_ns, MAX_TRACKED_CLIENTS),
+        limit,
+    }
+}
+
+pub fn RateLimiter.allow(mut limiter: RateLimiter, client: ClientKey, now_ns: u64) -> bool {
+    if limiter.addresses.count(client.address, now_ns) >= limiter.limit { return false }
+    if client.network is .Some(network) && limiter.networks.count(network, now_ns) >= limiter.limit.saturating_mul(NETWORK_FACTOR) { return false }
+    limiter.addresses.add(client.address, now_ns)
+    if client.network is .Some(network) { limiter.networks.add(network, now_ns) }
+    true
+}
+
+pub fn RateLimiter.reset(mut limiter: RateLimiter, client: ClientKey) {
+    limiter.addresses.forget(client.address)
+    if client.network is .Some(network) { limiter.networks.give_back(network) }
+}
+
+pub fn RateLimiter.tracked(limiter: RateLimiter) -> u64 {
+    limiter.addresses.windows.len()
+}

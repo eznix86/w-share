@@ -1,0 +1,21 @@
+namespace releases
+
+test "a fixed newer release gives a notice without a network" {
+    provide { Releases.Fixed("v9.0.0", SCRIPT) } {
+        let latest = Releases.latest()?
+
+        let announced = versions.notice("1.5.8", .Some(latest))
+
+        assert announced == versions.parse_version("v9.0.0")
+    }
+}
+
+test "fixed failing releases fail both questions with the chosen reason" {
+    provide { Releases.Failing(.NameNotFound) } {
+        let latest: Result<versions.Version, Failure> = try Releases.latest()
+        let installer: Result<str, Failure> = try Releases.installer()
+
+        assert latest == .Err(.NameNotFound)
+        assert installer == .Err(.NameNotFound)
+    }
+}

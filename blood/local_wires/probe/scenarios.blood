@@ -1,0 +1,174 @@
+namespace local_wires_probe
+
+priv const STREAMS: u64 = 1_000u64
+priv const CALLS: u64 = 250u64
+priv const DEAF_STREAMS: u64 = 100u64
+priv const BURST: u64 = 20u64
+priv const PAUSED_NS: u64 = 500_000_000u64
+priv const AT_ONCE: u64 = 50u64
+priv const SECOND: u64 = 1_000_000_000u64
+priv const SHORT_NS: u64 = 10_000_000u64
+
+priv fn id_of(number: u64) -> protocol.RequestId {
+    protocol.RequestId("$number")
+}
+
+priv fn request(path: str) -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: "GET",
+        target: path.clone(),
+        headers: [http1.Header { name: "Host", value: "probe.test" }],
+        form: .Ordinary { body: [] },
+    }
+}
+
+priv fn open_streams(mut probe: Probe, count: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let next: u64 = 0u64
+    while probe.hellos < count && !probe.is_out_of_time() {
+        let started = next
+        while next < count && next < started + AT_ONCE && next < probe.hellos + 2u64 * AT_ONCE {
+            let path = if next == 0u64 && count == STREAMS { "/flood" } else { "/live" }
+            probe.said.append_move(probe.wires.start_stream(mut probe.poller, id_of(next), path, [], moment()))
+            next += 1u64
+        }
+        probe.round(SHORT_NS)?
+    }
+}
+
+priv fn open_calls(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    say("opening calls")
+    let next: u64 = 0u64
+    while next < CALLS {
+        let started = next
+        while next < CALLS && next < started + AT_ONCE {
+            probe.said.append_move(probe.wires.start_call(mut probe.poller, id_of(STREAMS + next), request("/held"), moment()))
+            next += 1u64
+        }
+        while probe.taken < next && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    }
+}
+
+priv fn to_every_stream(mut probe: Probe, count: u64, text: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    for number in 0u64..count {
+        probe.said.append_move(probe.wires.to_stream(mut probe.poller, id_of(number), .Data { kind: .Text, data: std.bytes.of_str(text) }, std.sys.Clock.now()))
+    }
+}
+
+priv fn idle_cost(mut probe: Probe) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    let none: Vec<std.sys.PollEvent> = []
+    let from = std.sys.Clock.now()
+    for _ in 0u64..1_000u64 {
+        probe.said.append_move(probe.wires.ready(mut probe.poller, none.view_of(), from))
+    }
+    say("idle thousand_rounds_us=${(std.sys.Clock.now() - from) / 1_000u64}")
+    probe.read_said()
+}
+
+priv fn all(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    open_streams(mut probe, STREAMS)?
+    open_calls(mut probe)?
+    probe.report("opened")
+    idle_cost(mut probe)
+    probe.times = Times {}
+    to_every_stream(mut probe, STREAMS, "ping")
+    while probe.echoes < STREAMS && !probe.is_out_of_time() { probe.round(SECOND)? }
+    probe.report("echo")
+    say("streams hellos=${probe.hellos} echoes=${probe.echoes} flood=${probe.flood > 0u64}")
+    say("release")
+    while probe.calls_answered + probe.calls_failed < CALLS && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    say("calls answered=${probe.calls_answered} failed=${probe.calls_failed}")
+    for number in 0u64..STREAMS {
+        probe.said.append_move(probe.wires.to_stream(mut probe.poller, id_of(number), .Close { code: .Some(1000i64), reason: .None }, std.sys.Clock.now()))
+    }
+    probe.read_said()
+    while probe.wires.open_count() > 0u64 && !probe.is_out_of_time() { probe.round(SECOND)? }
+    say("done ended=${probe.ended} open=${probe.wires.open_count()} waiting=${probe.wires.waiting_bytes()}")
+}
+
+priv fn deaf(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    open_streams(mut probe, DEAF_STREAMS)?
+    let text: str = ""
+    for _ in 0u64..65_536u64 { text.push_byte('x') }
+    for turn in 0u64..400u64 {
+        if probe.shed > 0u64 && turn >= 30u64 { break }
+        to_every_stream(mut probe, DEAF_STREAMS, text)
+        probe.read_said()
+        probe.most_waiting = std.num.max(probe.most_waiting, probe.wires.waiting_bytes())
+        probe.round(0u64)?
+    }
+    say("deaf shed=${probe.shed} ended=${probe.ended} most_waiting=${probe.most_waiting} open=${probe.wires.open_count()}")
+    let from = std.sys.Clock.now()
+    probe.wires.end_all(mut probe.poller, from)
+    while probe.wires.open_count() > 0u64 && !probe.is_out_of_time() { probe.round(SECOND)? }
+    say("ended_all ms=${(std.sys.Clock.now() - from) / 1_000_000u64} open=${probe.wires.open_count()} waiting=${probe.wires.waiting_bytes()}")
+}
+
+priv fn gone(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    open_streams(mut probe, STREAMS)?
+    open_calls(mut probe)?
+    for _ in 0u64..50u64 { probe.round(SHORT_NS)? }
+    say("opened open=${probe.wires.open_count()}")
+    say("release")
+    while probe.wires.open_count() > 0u64 && !probe.is_out_of_time() { probe.round(SECOND)? }
+    say("done ended=${probe.ended} calls answered=${probe.calls_answered} failed=${probe.calls_failed} open=${probe.wires.open_count()}")
+}
+
+priv fn https(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    probe.said.append_move(probe.wires.start_stream(mut probe.poller, id_of(0u64), "/", [], moment()))
+    probe.read_said()
+    if probe.asked > 0u64 {
+        let loopback: lookup.Outcome = .Found { addresses: [std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]))] }
+        probe.said.append_move(probe.wires.addresses_answered(mut probe.poller, loopback, moment()))
+    }
+    while probe.flood == 0u64 && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    probe.said.append_move(probe.wires.pause(mut probe.poller, std.sys.Clock.now()))
+    probe.read_said()
+    let before = probe.flood
+    let until = std.sys.Clock.now() + PAUSED_NS
+    let rounds: u64 = 0u64
+    while std.sys.Clock.now() < until {
+        probe.round(SHORT_NS)?
+        rounds += 1u64
+    }
+    say("paused first=${before < BURST} added=${probe.flood - before} busy=${rounds > 200u64}")
+    probe.said.append_move(probe.wires.go_on(mut probe.poller, std.sys.Clock.now()))
+    while probe.flood < BURST && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    say("messages ${probe.flood}")
+    probe.said.append_move(probe.wires.to_stream(mut probe.poller, id_of(0u64), .Close { code: .Some(1000i64), reason: .None }, std.sys.Clock.now()))
+    probe.read_said()
+    while probe.wires.open_count() > 0u64 && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    say("done ended=${probe.ended} open=${probe.wires.open_count()}")
+}
+
+fn scenario_run(mut probe: Probe, scenario: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    match scenario {
+        "all" => all(mut probe)?
+        "deaf" => deaf(mut probe)?
+        "gone" => gone(mut probe)?
+        "https" => https(mut probe)?
+        _ => say("unknown scenario")
+    }
+}

@@ -1,0 +1,28 @@
+namespace lookup.system
+
+priv fn work(desk: Desk, waker: std.sys.Waker) needs { std.sys.Dns } {
+    loop {
+        let job = try { desk.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let outcome = resolve(job.host)
+        let _ = desk.busy.fetch_sub(1u64, std.sync.Ordering.SeqCst)
+        let _ = desk.answers.try_send(lookup.Answer { ticket: job.ticket, outcome: move outcome })
+        waker.wake()
+    }
+}
+
+priv fn resolve(host: str) -> lookup.Outcome needs { std.sys.Dns } {
+    let texts = try { std.sys.Dns.resolve(host)? } catch {
+        std.sys.DnsError.NotFound { .. } => return .NotFound
+        std.sys.DnsError.InvalidHost { .. }
+        | std.sys.DnsError.TemporaryFailure { .. }
+        | std.sys.DnsError.ServerFailure { .. }
+        | std.sys.DnsError.OutOfMemory { .. }
+        | std.sys.DnsError.Platform { .. } => return .Other
+    }
+    let addresses: Vec<std.sys.IpAddr> = []
+    for text in texts {
+        try { addresses.push(std.sys.IpAddr.parse(text)?) } catch { std.Malformed { .. } => return .Other }
+    }
+    if addresses.len() == 0u64 { return .Other }
+    .Found { addresses: move addresses }
+}

@@ -1,0 +1,82 @@
+namespace completion
+
+priv enum Value {
+    Flag,
+    Text { label: str },
+    OneOf { label: str, choices: str },
+}
+
+priv struct Choice {
+    name: str,
+    summary: str,
+    value: Value,
+}
+
+@derive(Copy)
+priv enum Operand {
+    Nothing,
+    Targets,
+    Shells,
+}
+
+priv struct Entry {
+    names: Vec<str>,
+    summary: str,
+    choices: Vec<Choice> = [],
+    operand: Operand = .Nothing,
+}
+
+priv const HELP_SUMMARY: str = "Display help for command"
+priv const SHELLS: str = "bash zsh fish"
+
+priv fn flag(name: str, summary: str) -> Choice {
+    Choice { name: name.clone(), summary: summary.clone(), value: .Flag }
+}
+
+priv fn valued(name: str, label: str, summary: str) -> Choice {
+    Choice { name: name.clone(), summary: summary.clone(), value: .Text { label: label.clone() } }
+}
+
+priv fn table() -> Vec<Entry> {
+    [
+        Entry {
+            names: ["version"],
+            summary: "Show the installed w-share version",
+            choices: [flag("json", "Print version information as JSON"), flag("text", "Print only the version number")],
+        },
+        Entry {
+            names: ["serve"],
+            summary: "Start the public tunnel server",
+            choices: [
+                valued("domain", "domain", "Public wildcard domain"),
+                valued("port", "port", "Local listen port"),
+                valued("client-ip-header", "name", "Header with the client IP, set by a trusted proxy"),
+                valued("trusted-proxy", "list", "Proxies whose header counts, or none"),
+            ],
+        },
+        Entry {
+            names: ["http", "share"],
+            summary: "Expose a local HTTP target",
+            choices: [
+                valued("auth", "credentials", "Protect the public URL with Basic Auth"),
+                Choice { name: "host-header", summary: "Host sent to the target", value: .OneOf { label: "mode", choices: "rewrite preserve" } },
+                valued("name", "name", "Request a custom public name"),
+                flag("qr", "Show a terminal QR code"),
+                valued("server", "server", "Server URL"),
+            ],
+            operand: .Targets,
+        },
+        Entry { names: ["config"], summary: "Configure the saved client server URL and token" },
+        Entry { names: ["update"], summary: "Update w-share using the release installer" },
+        Entry {
+            names: ["uninstall"],
+            summary: "Uninstall w-share from this machine",
+            choices: [flag("purge", "Also remove saved client configuration")],
+        },
+        Entry { names: ["completion"], summary: "Generate shell completion script", operand: .Shells },
+    ]
+}
+
+priv fn completes_something(entry: Entry) -> bool {
+    !entry.choices.is_empty() || entry.operand is .Shells
+}

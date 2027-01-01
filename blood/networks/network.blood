@@ -1,0 +1,78 @@
+namespace networks
+
+@derive(std.Eq, std.Show)
+pub struct Network {
+    priv base: Vec<u8>,
+    priv prefix: u64,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum NetworkMistake {
+    NotANetwork,
+    BitsAfterPrefix,
+}
+
+pub fn Network.parse(text: str) -> Result<Network, NetworkMistake> {
+    let parts = std.text.split(text, "/")
+    if parts.len() > 2u64 { return .Err(.NotANetwork) }
+    let .Some(written) = literal(parts[0u64]) else { return .Err(.NotANetwork) }
+    let prefix = bits_of(written)
+    if parts.len() == 2u64 {
+        let .Some(given) = prefix_of(parts[1u64], prefix) else { return .Err(.NotANetwork) }
+        prefix = given
+    }
+    let base = octets_of(written)
+    if masked(base, prefix) != base { return .Err(.BitsAfterPrefix) }
+    let address = unmapped(written)
+    let mapped_bits = bits_of(written) - bits_of(address)
+    .Ok(Network { base: octets_of(address), prefix: prefix - mapped_bits })
+}
+
+pub fn Network.contains(network: Network, address: std.sys.IpAddr) -> bool {
+    let octets = octets_of(unmapped(address))
+    octets.len() == network.base.len() && masked(octets, network.prefix) == network.base
+}
+
+priv fn literal(text: str) -> Option<std.sys.IpAddr> {
+    try { .Some(std.sys.IpAddr.parse(text)?) } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+priv fn prefix_of(text: str, most: u64) -> Option<u64> {
+    if text.is_empty() || text.len() > 3u64 { return .None }
+    let number: u64 = 0u64
+    for index in 0u64..text.len() {
+        let byte = text.byte(index)
+        if byte < 48u8 || byte > 57u8 { return .None }
+        number = number * 10u64 + (byte - 48u8).to_u64()
+    }
+    if number > most { return .None }
+    .Some(number)
+}
+
+priv fn bits_of(address: std.sys.IpAddr) -> u64 {
+    octets_of(address).len() * 8u64
+}
+
+priv fn octets_of(address: std.sys.IpAddr) -> Vec<u8> {
+    match address {
+        .V4(v4) => {
+            let octets = v4.octets()
+            [octets[index] for index in 0u64..4u64]
+        }
+        .V6(v6) => {
+            let octets = v6.octets()
+            [octets[index] for index in 0u64..16u64]
+        }
+    }
+}
+
+priv fn masked(octets: Vec<u8>, prefix: u64) -> Vec<u8> {
+    [octets[index] & mask_at(index, prefix) for index in 0u64..octets.len()]
+}
+
+priv fn mask_at(index: u64, prefix: u64) -> u8 {
+    let kept = std.num.min<u64>(prefix.saturating_sub(index * 8u64), 8u64)
+    ((0xff00u64 >> kept) & 0xffu64).to_u8()
+}

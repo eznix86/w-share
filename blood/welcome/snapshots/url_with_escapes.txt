@@ -1,0 +1,2 @@
+Assigned URL https://a\x1b[2J\x0d\x0a.example.com
+Forwarding to http://127.0.0.1:8000/

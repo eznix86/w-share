@@ -1,0 +1,63 @@
+namespace w
+
+priv const PROBE_LIMIT_NS: u64 = 10_000_000_000
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers, std.sys.Tty, std.os.Libc, std.sys.Dns, std.sys.TlsRoots } {
+    provide { interruptible_releases.InterruptibleReleases, installed_version.InstalledVersion.OnPath(PROBE_LIMIT_NS), installer.Installer.Shell(0), prompts.Prompts.Terminal, saved_settings.FolderRights.Live } {
+        provide { std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Random, localtls.Sys, open_files.Sys, open_files.Live } {
+            provide { server_check_live.ServerCheck.Live(trust_roots.Roots.System), client.Client.Live(trust_roots.Roots.System) } {
+                let words = std.os.args()
+                if words.len() == 0u64 || words[0u64] != "serve" { return run(words) }
+                let allowed = open_files.raise(server.Limits.wanted_open_files())
+                run_within(words, allowed)
+            }
+        }
+    }
+}
+
+pub fn run(words: Vec<str>) -> u8 needs { client.Client, prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
+    run_within(words, server.Limits.wanted_open_files())
+}
+
+priv fn run_within(words: Vec<str>, open_files_allowed: u64) -> u8 needs { client.Client, prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
+    let command = parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE), std.sys.Env.var(LOG_LEVEL_VARIABLE))
+    if command is .Serve { .. } || command is .Http { .. } { std.sys.Process.ignore_sigpipe() }
+    match move command {
+        .Help { topic } => print(help_text(topic)),
+        .Version { format } => print(version_text(format)),
+        .Completion { shell } => print_exact(completion.script(shell)),
+        .Uninstall { purge } => run_uninstall(purge),
+        .Update { tag } => run_update(tag),
+        .Config => run_config(),
+        .Http { request } => tunnel_start.run(VERSION, move request, palette()),
+        .Serve { settings } => try {
+            server.serve(move settings, server.Limits.fitting(open_files_allowed))?
+            0u8
+        } catch {
+            server.ServeError { message } => fail_with("error: $message"),
+        },
+        .Refused { refusal } => fail_with(refusal.message()),
+    }
+}
+
+priv fn palette() -> style.Palette needs { std.sys.Env, std.sys.Stdio } {
+    style.palette_for(std.sys.Env.var("NO_COLOR"), std.sys.Stdio.is_tty(1))
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    print_exact("$text\n")
+}
+
+priv fn print_exact(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+priv fn fail_with(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1u8
+}

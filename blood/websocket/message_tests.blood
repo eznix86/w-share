@@ -1,0 +1,152 @@
+namespace websocket
+
+test "the masked Hello frame from RFC 6455 arrives as a text message" {
+    let c = connection()
+    let bytes: [u8; 11] = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+
+    let events = c.receive(bytes)
+
+    assert events == [Event.Text("Hello")]
+}
+
+test "a binary frame arrives as a binary message" {
+    let c = connection()
+    let frame = client_frame(0x82, b"\x00\xff\x10")
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Binary([0x00u8, 0xff, 0x10])]
+}
+
+test "an empty text frame arrives without waiting for more input" {
+    let c = connection()
+    let frame = client_frame(0x81, b"")
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Text("")]
+}
+
+test "a frame fed one byte at a time yields its message on the last byte" {
+    let c = connection()
+    let frame = client_frame(0x81, b"Hello")
+    let early: Vec<Event> = []
+    for i in 0..frame.len() - 1 {
+        for event in move c.receive(frame[i..i + 1]) { early.push(move event) }
+    }
+
+    let last = c.receive(frame[frame.len() - 1..frame.len()])
+
+    assert early.len() == 0
+    assert last == [Event.Text("Hello")]
+}
+
+test "two frames in one input yield two messages in order" {
+    let c = connection()
+    let input = stream([client_frame(0x81, b"one"), client_frame(0x81, b"two")])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Text("one"), Event.Text("two")]
+}
+
+test "fragments are joined into one message" {
+    let c = connection()
+    let input = stream([
+        client_frame(0x02, b"ab"),
+        client_frame(0x00, b"cd"),
+        client_frame(0x80, b"ef"),
+    ])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Binary([0x61u8, 0x62, 0x63, 0x64, 0x65, 0x66])]
+}
+
+test "a character split across two text fragments is accepted" {
+    let c = connection()
+    let input = stream([client_frame(0x01, b"\xe2\x82"), client_frame(0x80, b"\xac")])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Text("€")]
+}
+
+test "a new message can start after a fragmented one ends" {
+    let c = connection()
+    let input = stream([
+        client_frame(0x01, b"a"),
+        client_frame(0x80, b"b"),
+        client_frame(0x82, b"c"),
+    ])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Text("ab"), Event.Binary([0x63u8])]
+}
+
+test "a ping between fragments is answered and the message still completes" {
+    let c = connection()
+    let input = stream([
+        client_frame(0x01, b"he"),
+        client_frame(0x89, b"hi"),
+        client_frame(0x80, b"llo"),
+    ])
+
+    let events = c.receive(input)
+
+    assert events == [
+        Event.Ping([0x68u8, 0x69]),
+        Event.Text("hello"),
+    ]
+}
+
+test "a pong reports its payload" {
+    let c = connection()
+    let frame = client_frame(0x8a, b"ok")
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Pong([0x6fu8, 0x6b])]
+}
+
+test "a ping reports its payload" {
+    let c = connection()
+    let frame = client_frame(0x89, b"ok")
+
+    let events = c.receive(frame)
+
+    assert events == [Event.Ping([0x6fu8, 0x6b])]
+}
+
+test "empty first and middle fragments do not change the message" {
+    let c = connection()
+    let input = stream([
+        client_frame(0x01, b""),
+        client_frame(0x00, b""),
+        client_frame(0x80, b"a"),
+    ])
+
+    let events = c.receive(input)
+
+    assert events == [Event.Text("a")]
+}
+
+test "a data frame after an empty first fragment is a protocol error" {
+    let c = connection()
+    let input = stream([client_frame(0x01, b""), client_frame(0x81, b"a")])
+
+    let events = c.receive(input)
+
+    assert events == failure(1002)
+}
+
+test "a fragment longer than one mask block is unmasked from any offset" {
+    let c = connection()
+    let frame = client_frame(0x82, filled(600))
+    let _ = c.receive(frame[0..9])
+
+    let events = c.receive(frame[9..frame.len()])
+
+    assert events == [Event.Binary(filled(600))]
+}

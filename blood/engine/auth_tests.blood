@@ -1,0 +1,85 @@
+namespace engine
+
+priv const WRONG: str = "secret-tokeX"
+
+priv fn auth_check(mut d: Driver, serial: u64, token: str) -> Vec<Output> {
+    say(mut d, serial, .AuthCheck { token: token.clone() })
+}
+
+priv fn fail_auth(mut d: Driver, times: u64) {
+    for index in 0u64..times {
+        let serial = 100u64 + index
+        open_tunnel(mut d, serial)
+        let _ = auth_check(mut d, serial, WRONG)
+    }
+}
+
+test "a wrong token is answered with AUTH_FAILED and a close" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, WRONG)
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"error\",\"code\":\"AUTH_FAILED\",\"message\":\"Invalid token\"}\n"
+    assert close_code_to(outputs, 1u64) == .Some(1000u16)
+}
+
+test "a token that only starts like the token is refused" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, "secret-token-and-more")
+
+    assert messages_to(outputs, 1u64).contains("AUTH_FAILED")
+}
+
+test "a token that is only the beginning of the token is refused" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, "secret-tok")
+
+    assert messages_to(outputs, 1u64).contains("AUTH_FAILED")
+}
+
+test "a failed authentication never logs the token" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, WRONG)
+
+    assert logs(outputs) == "{\"level\":40,\"event\":\"ws_auth_failed\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket auth failed\"}\n{\"level\":30,\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"msg\":\"Tunnel disconnected\"}\n"
+}
+
+test "after ten failures even the right token is rate limited" {
+    let d = driver()
+    fail_auth(mut d, 10u64)
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, SECRET)
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"error\",\"code\":\"RATE_LIMITED\",\"message\":\"Too many authentication failures\"}\n"
+    assert close_code_to(outputs, 1u64) == .Some(1000u16)
+}
+
+test "a successful authentication clears the failures" {
+    let d = driver()
+    fail_auth(mut d, 9u64)
+    open_tunnel(mut d, 1u64)
+    let _ = auth_check(mut d, 1u64, SECRET)
+    open_tunnel(mut d, 2u64)
+
+    let outputs = auth_check(mut d, 2u64, WRONG)
+
+    assert messages_to(outputs, 2u64).contains("AUTH_FAILED")
+}
+
+test "an auth-check with the right token is confirmed and closed" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = auth_check(mut d, 1u64, SECRET)
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"auth-ok\"}\n"
+    assert close_code_to(outputs, 1u64) == .Some(1000u16)
+}

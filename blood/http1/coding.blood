@@ -1,0 +1,14 @@
+namespace http1
+
+@derive(Copy, Eq, Show)
+pub enum CodingError { Malformed, Unsupported }
+
+pub fn check_chunked(codings: Vec<str>) fails { CodingError } {
+    let unknown = false
+    for coding in codings {
+        if coding.len == 0 { fail CodingError.Malformed }
+        if !std.text.eq_ignore_ascii_case(coding, "chunked") { unknown = true }
+    }
+    if unknown { fail CodingError.Unsupported }
+    if codings.len() != 1 { fail CodingError.Malformed }
+}

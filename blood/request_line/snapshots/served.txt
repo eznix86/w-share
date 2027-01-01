@@ -1,0 +1,2 @@
+14:37:03 GET    /index.html                                      200   12ms 1.5kb
+\e[2m14:37:03\e[22m \e[36mGET   \e[39m /index.html                                      \e[32m200\e[39m \e[90m  12ms\e[39m \e[90m1.5kb\e[39m

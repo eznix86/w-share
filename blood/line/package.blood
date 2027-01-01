@@ -1,0 +1,11 @@
+Package {
+    name: "line"
+    caps: [.Fs, .Net, .Random, .Clock]
+    deps: [
+        Dep { name: "line_failure", caps: [] }
+        Dep { name: "local_address", caps: [] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

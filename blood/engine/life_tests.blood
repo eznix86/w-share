@@ -1,0 +1,71 @@
+namespace engine
+
+priv fn proven(outputs: Vec<Output>, serial: u64) -> bool {
+    outputs.contains(Output.Proven { connection: ConnectionId { serial } })
+}
+
+priv fn registered(outputs: Vec<Output>, serial: u64) -> bool {
+    outputs.contains(Output.Registered { connection: ConnectionId { serial } })
+}
+
+test "a registration is announced once it is accepted" {
+    let d = driver()
+    open_tunnel(mut d, 1u64)
+
+    let outputs = register_as(mut d, 1u64, "alpha")
+
+    assert registered(outputs, 1u64)
+    assert proven(outputs, 1u64)
+}
+
+test "a tunnel that has only opened its socket has proven nothing" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, upgrade("share.test", "/ws"))
+
+    assert !proven(outputs, 1u64)
+    assert !registered(outputs, 1u64)
+}
+
+test "an answered request proves the connection and a half one does not" {
+    let d = driver()
+    connect(mut d, 1u64)
+    let half = feed(mut d, 1u64, "GET / HTTP/1.1\r\n")
+
+    let whole = feed(mut d, 1u64, "Host: share.test\r\n\r\n")
+
+    assert !proven(half, 1u64)
+    assert proven(whole, 1u64)
+}
+
+test "bytes that a tunnel takes start its silence again" {
+    let d = with_tunnel("alpha")
+    let _ = pass(mut d, 30u64)
+    let _ = pass(mut d, 80u64)
+    d.engine.took_bytes(ConnectionId { serial: 1u64 }, d.now_ns)
+
+    let outputs = pass(mut d, 20u64)
+
+    assert !finished(outputs, 1u64)
+}
+
+test "a visitor socket with too much waiting is closed with 1013" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+
+    let outputs = d.engine.overflowed(ConnectionId { serial: 2u64 }, d.now_ns)
+
+    assert close_code_to(outputs, 2u64) == .Some(1013u16)
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}
+
+test "a plain connection with too much waiting is left to the caller" {
+    let d = driver()
+    connect(mut d, 2u64)
+
+    let outputs = d.engine.overflowed(ConnectionId { serial: 2u64 }, d.now_ns)
+
+    assert outputs.len() == 0u64
+}

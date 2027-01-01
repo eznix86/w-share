@@ -1,0 +1,177 @@
+namespace local_work
+
+pub enum Work {
+    Call { call: local_call.LocalCall }
+    Stream { stream: local_stream.LocalStream }
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Progress {
+    Running
+    EndedWell
+    EndedBadly
+}
+
+pub struct Results {
+    pub outcome: Option<local_call.Outcome>,
+    pub messages: Vec<protocol.ClientMessage>,
+}
+
+pub fn Results.new() -> Results {
+    Results { outcome: .None, messages: [] }
+}
+
+pub fn Results.is_empty(results: Results) -> bool {
+    results.outcome is .None && results.messages.len() == 0u64
+}
+
+pub fn Work.unsent_len(work: Work) -> u64 {
+    match work {
+        .Call { call } => call.unsent().len
+        .Stream { stream } => stream.unsent().len
+    }
+}
+
+pub fn Work.next_bytes(work: Work, max: u64) -> Vec<u8> {
+    match work {
+        .Call { call } => call.unsent()[0u64..std.num.min(max, call.unsent().len)].to_vec()
+        .Stream { stream } => stream.unsent()[0u64..std.num.min(max, stream.unsent().len)].to_vec()
+    }
+}
+
+pub fn Work.held(work: Work) -> u64 {
+    match work {
+        .Call { call } => call.unsent().len
+        .Stream { stream } => stream.held()
+    }
+}
+
+pub fn Work.received_held(work: Work) -> u64 {
+    match work {
+        .Call { call } => call.received_held()
+        .Stream { stream } => stream.received_held()
+    }
+}
+
+pub fn Work.sent(mut work: Work, count: u64) requires count <= work.unsent_len() {
+    match move work {
+        .Call { call } => {
+            call.sent(count)
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.sent(count)
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.write_failed(mut work: Work) {
+    match move work {
+        .Call { call } => {
+            call.write_failed()
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.write_failed()
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.received(mut work: Work, bytes: [u8], now_ns: u64) needs { masks.Masks } {
+    match move work {
+        .Call { call } => {
+            call.received(bytes)
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.received(bytes, now_ns)
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.input_ended(mut work: Work, end: local_call.InputEnd) {
+    match move work {
+        .Call { call } => {
+            call.input_ended(end)
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.connection_lost()
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.connection_failed(mut work: Work, failure: line_failure.Failure) {
+    match move work {
+        .Call { call } => {
+            call.connection_failed(fault_of(failure))
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.connection_lost()
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.from_visitor(mut work: Work, move message: local_frames.FromVisitor, now_ns: u64) needs { masks.Masks } {
+    match move work {
+        .Call { call } => {
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.from_visitor(move message, now_ns)
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.time_passed(mut work: Work, now_ns: u64) {
+    match move work {
+        .Call { call } => {
+            call.time_passed(now_ns)
+            work = .Call { call: move call }
+        }
+        .Stream { stream } => {
+            stream.time_passed(now_ns)
+            work = .Stream { stream: move stream }
+        }
+    }
+}
+
+pub fn Work.due_ns(work: Work) -> Option<u64> {
+    match work {
+        .Call { call } => call.due_ns()
+        .Stream { stream } => stream.due_ns()
+    }
+}
+
+pub fn Work.collect(mut work: Work, mut results: Results) -> Progress {
+    match move work {
+        .Call { call } => {
+            let taken = call.take_outcome()
+            work = .Call { call: move call }
+            let .Some(outcome) = taken else { return .Running }
+            let progress: Progress = if outcome is .Received { .. } { .EndedWell } else { .EndedBadly }
+            results.outcome = .Some(move outcome)
+            progress
+        }
+        .Stream { stream } => {
+            results.messages.append_move(stream.take_messages())
+            let progress: Progress = if stream.is_over() { .EndedWell } else { .Running }
+            work = .Stream { stream: move stream }
+            progress
+        }
+    }
+}
+
+priv fn fault_of(failure: line_failure.Failure) -> local_call.ConnectionFault {
+    match failure {
+        .Certificate { .. } => .CertificateRefused
+        .Refused | .Unreachable { .. } | .TimedOut | .Version { .. } | .Tls { .. } | .Reset => .Unreachable
+    }
+}

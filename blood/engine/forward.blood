@@ -1,0 +1,116 @@
+namespace engine
+
+priv struct Exchange {
+    framing: answers.Framing,
+    request: activity.Request,
+    started_ns: u64,
+}
+
+priv fn forward(mut engine: Engine, mut turn: Turn, serial: u64, move visit: Visit, tunnel: lifecycle.TunnelId, move subdomain: str, move host: str) {
+    let Visit { request, headers: _, client_ip, path, framing } = move visit
+    let http1.server.Request { method, target, version: _, headers: raw, body, keep_alive: _ } = move request
+    let received = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in raw]
+    let headers = routing.request_headers_for_tunnel(received)
+    routing.append_forwarded_headers(mut headers, host)
+    let summary = activity.Request { client_ip, subdomain, request_id: "", method: method.clone(), path }
+    let exchange = Exchange { framing, request: move summary, started_ns: turn.now_ns }
+    if turned_away(engine, tunnel) is .Some(refusal) {
+        complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
+        return
+    }
+    let sent = lifecycle.Request { method: move method, path: move target, headers: move headers, body: move body, now_ns: turn.now_ns }
+    match move engine.lifecycle.forward(lifecycle.BrowserId { serial }, tunnel, move sent) {
+        .Sent { id, message } => {
+            let request_id: str = id.clone()
+            exchange.request.request_id = request_id
+            note(mut turn, .RequestForwarded { request: exchange.request.clone() })
+            wait_for_answer(mut engine, serial, move exchange)
+            send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+        }
+        .Refused { refusal } => complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
+        .Ignored => wait_for_answer(mut engine, serial, move exchange)
+    }
+}
+
+priv fn turned_away(engine: Engine, tunnel: lifecycle.TunnelId) -> Option<lifecycle.Refusal> {
+    if is_congested(engine, tunnel.serial) { return .Some(.Busy) }
+    engine.lifecycle.forward_refusal(tunnel)
+}
+
+priv fn busy() -> http1.server.Response {
+    answers.plain(503u16, "Server is busy")
+}
+
+priv fn on_response(mut engine: Engine, mut turn: Turn, serial: u64, move response: protocol.TunnelResponse) {
+    match move engine.lifecycle.respond(lifecycle.TunnelId { serial }, move response) {
+        .Delivered { browser, response: answer } => deliver(mut engine, mut turn, browser.serial, move answer)
+        .NotRegistered => {
+            note(mut turn, .UnregisteredResponse { client_ip: client_ip_of(engine, serial) })
+            refuse_tunnel(mut engine, mut turn, serial, .NotRegistered)
+        }
+        .Ignored => {}
+    }
+}
+
+priv fn wait_for_answer(mut engine: Engine, serial: u64, move exchange: Exchange) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let waiting: State = match move state {
+        .Http { http } => {
+            http.stage = .Waiting { exchange: move exchange }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move waiting)
+}
+
+priv fn take_exchange(mut engine: Engine, serial: u64) -> Option<Exchange> {
+    let .Some(state) = engine.connections.remove(serial) else { return .None }
+    let exchange: Option<Exchange> = .None
+    let reading: State = match move state {
+        .Http { http } => {
+            match move std.mem.replace(mut http.stage, .Reading) {
+                .Waiting { exchange: waiting } => exchange = .Some(move waiting)
+                .Reading | .Receiving { .. } => {}
+            }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move reading)
+    exchange
+}
+
+priv fn deliver(mut engine: Engine, mut turn: Turn, serial: u64, move response: protocol.TunnelResponse) {
+    let .Some(exchange) = take_exchange(mut engine, serial) else { return }
+    let answer = answer_of(exchange.framing, move response)
+    complete(mut engine, mut turn, serial, move exchange, answer)
+}
+
+priv fn refuse(mut engine: Engine, mut turn: Turn, serial: u64, refusal: lifecycle.Refusal) {
+    let .Some(exchange) = take_exchange(mut engine, serial) else { return }
+    complete(mut engine, mut turn, serial, move exchange, answers.plain(refusal.status(), refusal.text()))
+}
+
+priv fn answer_of(framing: answers.Framing, move response: protocol.TunnelResponse) -> http1.server.Response {
+    let protocol.TunnelResponse { id: _, status, headers, body, content_length } = move response
+    let .Some(cleaned) = routing.response_headers_for_browser(headers) else { return answers.plain(502u16, "Bad gateway") }
+    let outgoing = [http1.Header { name: header.name.clone(), value: header.value.clone() } for header in cleaned]
+    if framing.reply is .HeadOnly && content_length is .Some(length) {
+        outgoing.push(http1.Header { name: "content-length", value: "$length" })
+    }
+    let sent: Vec<u8> = []
+    if framing.reply is .Full { sent = move body }
+    http1.server.Response { status, headers: outgoing, body: move sent }
+}
+
+priv fn complete(mut engine: Engine, mut turn: Turn, serial: u64, move exchange: Exchange, move response: http1.server.Response) {
+    let status = respond(mut engine, mut turn, serial, exchange.framing, move response)
+    let duration_ms = (turn.now_ns - std.num.min<u64>(turn.now_ns, exchange.started_ns)) / 1_000_000u64
+    note(mut turn, .RequestCompleted { request: exchange.request.clone(), status, duration_ms })
+    if has_more(engine, serial) {
+        turn.outputs.push(Output.Resume { connection: ConnectionId { serial } })
+    } else {
+        turn.resume.push(serial)
+    }
+}

@@ -1,0 +1,104 @@
+namespace server
+
+priv fn said(mut server: Server, text: str) -> std.os.Fd needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    Faults.stall_sends(true)
+    say(client, text)?
+    turns(mut server, 2u64)?
+    client
+}
+
+priv fn trickle_until(mut server: Server, until_ns: u64) needs { Sessions, Faults, std.sim.ClockCtrl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    while std.sys.Clock.now() < until_ns {
+        std.sim.ClockCtrl.advance(std.num.min<u64>(29u64 * SECOND, until_ns - std.sys.Clock.now()))
+        drain_by(mut server, 1u64)?
+    }
+    turns(mut server, 1u64)?
+}
+
+test "a queue that is never empty for ten minutes closes the connection" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let start = std.sys.Clock.now()
+        let client = said(mut server, "flood:1000")?
+        defer std.sys.Net.close_quiet(move client)
+        trickle_until(mut server, start + deadlines.ANSWER_NS - SECOND)?
+        let before = server.table.len()
+
+        trickle_until(mut server, start + deadlines.ANSWER_NS + SECOND)?
+
+        assert before == 1u64
+        assert server.table.len() == 0u64
+    }
+}
+
+test "a queue that was empty once has ten minutes again" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let start = std.sys.Clock.now()
+        let client = said(mut server, "flood:1000")?
+        defer std.sys.Net.close_quiet(move client)
+        trickle_until(mut server, start + deadlines.ANSWER_NS - 60u64 * SECOND)?
+        drain_by(mut server, 1_000u64)?
+        say(client, "flood:1000")?
+        turns(mut server, 2u64)?
+
+        trickle_until(mut server, start + deadlines.ANSWER_NS + 60u64 * SECOND)?
+
+        assert server.table.len() == 1u64
+    }
+}
+
+test "a visitor that takes 20 KB each second gets all of 10 MB" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = said(mut server, "flood:10485760")?
+        defer std.sys.Net.close_quiet(move client)
+        let received: u64 = 0u64
+
+        for _ in 0u64..24u64 {
+            std.sim.ClockCtrl.advance(25u64 * SECOND)
+            drain_by(mut server, 500_000u64)?
+            received += hear(client).bytes.len()
+        }
+
+        assert received == 10_485_760u64
+        assert server.table.len() == 1u64
+    }
+}
+
+test "a WebSocket may keep its queue for longer than ten minutes" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let start = std.sys.Clock.now()
+        let client = said(mut server, "switch:1000")?
+        defer std.sys.Net.close_quiet(move client)
+
+        trickle_until(mut server, start + deadlines.ANSWER_NS + 60u64 * SECOND)?
+
+        assert server.table.len() == 1u64
+    }
+}
+
+test "finishing a connection does not give its queue a new ten minutes" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let start = std.sys.Clock.now()
+        let client = said(mut server, "flood:1000")?
+        defer std.sys.Net.close_quiet(move client)
+        trickle_until(mut server, start + deadlines.ANSWER_NS - 60u64 * SECOND)?
+        say(client, "finish:bye")?
+        turns(mut server, 2u64)?
+
+        trickle_until(mut server, start + deadlines.ANSWER_NS + SECOND)?
+
+        assert server.table.len() == 0u64
+    }
+}

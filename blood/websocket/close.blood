@@ -1,0 +1,20 @@
+namespace websocket
+
+pub const CLOSE_PROTOCOL_ERROR: u16 = 1002
+pub const CLOSE_INVALID_PAYLOAD: u16 = 1007
+pub const CLOSE_TOO_BIG: u16 = 1009
+
+@derive(std.Eq, std.Show)
+pub enum CloseStatus {
+    NoStatus,
+    Status { code: u16, reason: str },
+}
+
+priv const CLOSE_CLIENT_ONLY_EXTENSION: u16 = 1010
+
+priv fn may_send(code: u16, sender: Role) -> bool {
+    let registered = (code >= 1000 && code <= 1003)
+        || (code >= 1007 && code <= 1014)
+        || (code >= 3000 && code <= 4999)
+    registered && (code != CLOSE_CLIENT_ONLY_EXTENSION || sender == .Client)
+}

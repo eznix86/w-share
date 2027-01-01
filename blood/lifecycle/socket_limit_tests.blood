@@ -1,0 +1,63 @@
+namespace lifecycle
+
+priv fn with_three_sockets_allowed() -> Lifecycle {
+    let limits = Limits { pending_requests: 1u64, pending_per_tunnel: 1u64, sockets_per_tunnel: 3u64 }
+    let state = Lifecycle.new(std.crypto.SipKey.from_bytes([0u8; 16]), "share.test", limits)
+    let _ = register(mut state, 1u64, .Some("alpha"), "gen")
+    state
+}
+
+test "a tunnel holds as many browser sockets as its limit" {
+    let state = with_three_sockets_allowed()
+    let _ = accept_socket(mut state, 2u64, 1u64)
+    let _ = accept_socket(mut state, 3u64, 1u64)
+
+    let last = accept_socket(mut state, 4u64, 1u64)
+
+    assert !last.is_empty()
+}
+
+test "one browser socket above the limit is refused as busy" {
+    let state = with_three_sockets_allowed()
+    let _ = accept_socket(mut state, 2u64, 1u64)
+    let _ = accept_socket(mut state, 3u64, 1u64)
+    let _ = accept_socket(mut state, 4u64, 1u64)
+
+    let dispatch = open_browser_socket(mut state, 5u64, 1u64)
+
+    assert dispatch == turned_away(.Busy)
+}
+
+test "a socket that leaves or is closed by the tunnel gives its place back" {
+    let state = with_three_sockets_allowed()
+    let _ = accept_socket(mut state, 2u64, 1u64)
+    let second = accept_socket(mut state, 3u64, 1u64)
+    let _ = accept_socket(mut state, 4u64, 1u64)
+    let _ = state.apply(.BrowserLeft { browser: browser_id(2u64) })
+    let _ = state.apply(.TunnelProxyClose { tunnel: tunnel_id(1u64), id: protocol.RequestId(second.clone()), code: .None, reason: .None })
+
+    let _ = accept_socket(mut state, 5u64, 1u64)
+    let _ = accept_socket(mut state, 6u64, 1u64)
+    let third = open_browser_socket(mut state, 7u64, 1u64)
+
+    assert third == turned_away(.Busy)
+}
+
+test "the tunnel of a browser is known while its exchange lives" {
+    let state = server_with_tunnel()
+    let _ = accept_socket(mut state, 2u64, 1u64)
+    let during = state.tunnel_of(browser_id(2u64))
+
+    let _ = state.apply(.BrowserLeft { browser: browser_id(2u64) })
+
+    assert during == .Some(tunnel_id(1u64))
+    assert state.tunnel_of(browser_id(2u64)) == .None
+}
+
+test "without a generated name a tunnel that asks for none is refused" {
+    let state = empty_server()
+
+    let enrollment = state.register(tunnel_id(1u64), Registration { requested: .None, auth: .None, generated: .None })
+
+    assert enrollment == failed(.RegisterFailed { reason: "Unable to register tunnel" })
+}

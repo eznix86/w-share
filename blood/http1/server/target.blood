@@ -1,0 +1,33 @@
+namespace http1.server
+
+priv fn origin_target(method: str, target: str, host: Option<http1.Authority>) -> str fails { Refusal } {
+    let bytes = std.bytes.of_str(target)
+    let view = bytes.view_of()
+    if std.bytes.find_byte_opt(view, '#') is .Some { .. } { fail Refusal { status: 400 } }
+    if view[0] == '/' { return target.clone() }
+    if target == "*" && method == "OPTIONS" { return target.clone() }
+    let (start, default_port): (u64, u64) = if has_scheme(target, "http://") {
+        (7, 80)
+    } else if has_scheme(target, "https://") {
+        (8, 443)
+    } else {
+        fail Refusal { status: 400 }
+    }
+    let end = start
+    while end < view.len && view[end] != '/' && view[end] != '?' {
+        end += 1
+    }
+    let authority = authority_of(target[start..end])?
+    let .Some(expected) = host else { fail Refusal { status: 400 } }
+    if !std.text.eq_ignore_ascii_case(authority.name, expected.name)
+        || (authority.port ?? default_port) != (expected.port ?? default_port) {
+        fail Refusal { status: 400 }
+    }
+    let rest = target[end..view.len]
+    if end < view.len && view[end] == '/' { rest.clone() } else { "/$rest" }
+}
+
+priv fn has_scheme(target: str, scheme: str) -> bool {
+    target.len() >= scheme.len() && target.is_char_boundary(scheme.len())
+        && std.text.eq_ignore_ascii_case(target[0..scheme.len()], scheme)
+}

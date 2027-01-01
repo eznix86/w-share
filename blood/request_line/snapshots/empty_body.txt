@@ -1,0 +1,2 @@
+00:00:00 DELETE /items/7                                         204    0ms 0b
+\e[2m00:00:00\e[22m \e[36mDELETE\e[39m /items/7                                         \e[32m204\e[39m \e[90m   0ms\e[39m \e[90m0b\e[39m

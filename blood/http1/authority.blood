@@ -1,0 +1,63 @@
+namespace http1
+
+pub struct Authority {
+    pub name: str,
+    pub port: Option<u64>,
+}
+
+pub fn parse_authority(text: str) -> Option<Authority> {
+    let bytes = std.bytes.of_str(text)
+    let view = bytes.view_of()
+    let end: Option<u64> = if view.len > 0 && view[0] == '[' { literal_end(view) } else { registered_end(view) }
+    let .Some(name_end) = end else { return .None }
+    let port: Option<u64> = if name_end == view.len {
+        .None
+    } else {
+        if view[name_end] != ':' { return .None }
+        let .Some(port) = parse_port(view[name_end + 1..view.len]) else { return .None }
+        .Some(port)
+    }
+    .Some(Authority { name: text[0..name_end].clone(), port })
+}
+
+priv fn literal_end(bytes: [u8]) -> Option<u64> {
+    let .Some(close) = std.bytes.find_byte_opt(bytes, ']') else { return .None }
+    if !((try std.sys.Ipv6Addr.parse_bytes(bytes[1..close])) is .Ok { .. }) { return .None }
+    .Some(close + 1)
+}
+
+priv fn registered_end(bytes: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at < bytes.len && bytes[at] != ':' {
+        if bytes[at] == '%' {
+            if bytes.len - at < 3 || !is_hex(bytes[at + 1]) || !is_hex(bytes[at + 2]) { return .None }
+            at += 3
+        } else {
+            if !is_name_byte(bytes[at]) { return .None }
+            at += 1
+        }
+    }
+    if at == 0 { return .None }
+    .Some(at)
+}
+
+priv fn is_hex(byte: u8) -> bool { std.enc.HEX_VALUES[byte.to_u64()] < 16u8 }
+
+priv fn is_name_byte(byte: u8) -> bool {
+    let folded = byte | 32u8
+    std.text.is_ascii_digit(byte) || (folded >= 'a' && folded <= 'z')
+        || byte == '-' || byte == '.' || byte == '_' || byte == '~' || byte == '!' || byte == '$'
+        || byte == '&' || byte == '\'' || byte == '(' || byte == ')' || byte == '*' || byte == '+'
+        || byte == ';' || byte == '='
+}
+
+priv fn parse_port(digits: [u8]) -> Option<u64> {
+    let port: u64 = 0
+    for i in 0..digits.len {
+        if !std.text.is_ascii_digit(digits[i]) { return .None }
+        port = port * 10 + (digits[i] - '0').to_u64()
+        if port > 65535 { return .None }
+    }
+    if port == 0 { return .None }
+    .Some(port)
+}

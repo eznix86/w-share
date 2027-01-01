@@ -1,0 +1,37 @@
+namespace tunnel_client
+
+priv const STOPPED_LINE: str = "Disconnected"
+
+pub service Sessions {
+    fn run() -> session_end.Report;
+    fn forget_name();
+    fn say(line: str);
+}
+
+pub service Pause {
+    fn wait(ns: u64) -> Option<session_end.StopSignal>;
+}
+
+pub fn run(name: reconnect.NameSource, limits: reconnect.Limits) -> u8 needs { Sessions, Pause } {
+    let backoff = reconnect.Reconnect.new(limits, name)
+    loop {
+        let report = Sessions.run()
+        if report.registered { backoff.registered() }
+        let outcome: reconnect.Outcome = match report.ended {
+            .Stopped { by } => return stopped(by)
+            .Failed { outcome } => outcome
+        }
+        let next = backoff.after(outcome, report.ended_ns)
+        Sessions.say(reconnect.messages.message(next))
+        match next {
+            .Again { after_ns, .. } => if Pause.wait(after_ns) is .Some(by) { return stopped(by) }
+            .NewName => Sessions.forget_name()
+            .Stop { .. } => return 1u8
+        }
+    }
+}
+
+priv fn stopped(by: session_end.StopSignal) -> u8 needs { Sessions } {
+    Sessions.say(STOPPED_LINE)
+    by.exit_code()
+}

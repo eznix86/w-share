@@ -1,0 +1,71 @@
+namespace screen
+
+pub const CAPACITY: u64 = 1_048_576u64
+
+@derive(Copy)
+priv enum Terminal {
+    Reading,
+    Gone,
+}
+
+pub struct Screen {
+    priv queued: outbox.Outbox,
+    priv capacity: u64,
+    priv dropped: u64,
+    priv terminal: Terminal,
+}
+
+pub fn Screen.holding(capacity: u64) -> Screen {
+    Screen { queued: outbox.Outbox.new(), capacity, dropped: 0u64, terminal: .Reading }
+}
+
+pub fn Screen.push(mut screen: Screen, text: str)
+    ensures { _ => screen.queued.queued() <= screen.capacity }
+{
+    if screen.terminal is .Gone { return }
+    screen.report_dropped()
+    if screen.dropped > 0u64 || !screen.append(text) { screen.dropped += lines_in(text) }
+}
+
+pub fn Screen.has_pending(screen: Screen) -> bool {
+    !screen.queued.is_empty()
+}
+
+pub fn Screen.front(screen: Screen, most: u64) -> Vec<u8> {
+    screen.queued.front(most)
+}
+
+pub fn Screen.written(mut screen: Screen, count: u64) requires count <= screen.queued.queued() {
+    screen.queued.advance(count)
+    screen.report_dropped()
+}
+
+pub fn Screen.lost(mut screen: Screen) {
+    screen.queued = outbox.Outbox.new()
+    screen.dropped = 0u64
+    screen.terminal = .Gone
+}
+
+priv fn Screen.append(mut screen: Screen, text: str) -> bool {
+    if screen.queued.queued() + text.len() > screen.capacity { return false }
+    screen.queued.push(std.bytes.of_str(text).view_of())
+    true
+}
+
+priv fn Screen.report_dropped(mut screen: Screen) {
+    if screen.dropped == 0u64 { return }
+    if screen.append(dropped_line(screen.dropped)) { screen.dropped = 0u64 }
+}
+
+priv fn dropped_line(count: u64) -> str {
+    let lines = if count == 1u64 { "1 line was" } else { "$count lines were" }
+    "$lines not shown: the terminal did not take the output.\n"
+}
+
+priv fn lines_in(text: str) -> u64 {
+    let count: u64 = 0u64
+    for byte in std.bytes.of_str(text).view_of() {
+        if byte == '\n' { count += 1u64 }
+    }
+    std.num.max(count, 1u64)
+}

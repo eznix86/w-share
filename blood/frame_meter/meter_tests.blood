@@ -1,0 +1,114 @@
+namespace frame_meter
+
+priv fn frame(first: u8, length: u64, payload: u64) -> Vec<u8> {
+    let out: Vec<u8> = [first]
+    if length < 126u64 {
+        out.push(0x80u8 | length.to_u8())
+    } else if length <= 0xffffu64 {
+        out.push(0xfeu8)
+        out.push((length >> 8u64).to_u8())
+        out.push((length & 0xffu64).to_u8())
+    } else {
+        out.push(0xffu8)
+        for index in 0u64..8u64 {
+            out.push(((length >> ((7u64 - index) * 8u64)) & 0xffu64).to_u8())
+        }
+    }
+    for _ in 0u64..4u64 + payload {
+        out.push(0u8)
+    }
+    out
+}
+
+priv fn measured(mut meter: Meter, bytes: Vec<u8>) -> bool {
+    meter.measure(bytes.view_of())
+}
+
+test "a declared message at the cap is within it" {
+    let meter = Meter.new(65_536u64)
+
+    let within = measured(mut meter, frame(0x81u8, 65_536u64, 0u64))
+
+    assert within
+}
+
+test "a declared message one byte above the cap is not" {
+    let meter = Meter.new(65_536u64)
+
+    let within = measured(mut meter, frame(0x81u8, 65_537u64, 0u64))
+
+    assert !within
+}
+
+test "fragments count towards the cap together" {
+    let meter = Meter.new(10u64)
+    let first = measured(mut meter, frame(0x01u8, 6u64, 6u64))
+
+    let second = measured(mut meter, frame(0x80u8, 5u64, 0u64))
+
+    assert first
+    assert !second
+}
+
+test "a lifted cap lets any length through" {
+    let meter = Meter.new(10u64)
+    meter.lift()
+
+    let within = measured(mut meter, frame(0x82u8, 1_000_000u64, 0u64))
+
+    assert within
+}
+
+test "an unfinished message holds its fragments and its partial frame" {
+    let meter = Meter.new(100u64)
+    let _ = measured(mut meter, frame(0x01u8, 6u64, 6u64))
+
+    let _ = measured(mut meter, frame(0x00u8, 200u64, 3u64))
+
+    assert meter.unfinished() == 9u64
+}
+
+test "a finished message holds nothing" {
+    let meter = Meter.new(100u64)
+    let _ = measured(mut meter, frame(0x01u8, 6u64, 6u64))
+
+    let _ = measured(mut meter, frame(0x80u8, 4u64, 4u64))
+
+    assert meter.unfinished() == 0u64
+}
+
+test "a control frame between fragments is not counted" {
+    let meter = Meter.new(100u64)
+    let _ = measured(mut meter, frame(0x01u8, 6u64, 6u64))
+
+    let _ = measured(mut meter, frame(0x89u8, 5u64, 5u64))
+
+    assert meter.unfinished() == 6u64
+}
+
+test "every cut of the input gives the same count" {
+    let stream = frame(0x01u8, 300u64, 300u64)
+    for byte in frame(0x80u8, 9u64, 5u64) {
+        stream.push(byte)
+    }
+    for cut in 0u64..=stream.len() {
+        let meter = Meter.new(1_000u64)
+
+        let first = meter.measure(stream.view_of()[0u64..cut])
+        let second = meter.measure(stream.view_of()[cut..stream.len()])
+
+        assert first && second
+        assert meter.unfinished() == 305u64
+    }
+}
+
+test "a stopped meter holds nothing and refuses nothing" {
+    let meter = Meter.new(10u64)
+    let _ = measured(mut meter, frame(0x01u8, 6u64, 6u64))
+    meter.stop()
+
+    let within = measured(mut meter, frame(0x80u8, 500u64, 500u64))
+
+    assert within
+    assert meter.unfinished() == 0u64
+}

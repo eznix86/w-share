@@ -1,0 +1,32 @@
+namespace signal_pause
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+test "a pause without a poller ends at a signal and not after its time" {
+    provide { std.sys.Clock.Test, std.sys.Signals.Test } {
+        let watched: Vec<std.sys.Signal> = [.Int]
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        std.sys.Signals.Test.inject(.Int)
+        let before = std.sys.Clock.now()
+
+        let found = wait_without_poller(signals, 300u64 * SECOND)
+
+        assert found == .Some(.Interrupt)
+        assert std.sys.Clock.now() - before < SECOND
+    }
+}
+
+test "a pause without a poller and without a signal lasts its whole time" {
+    provide { std.sys.Clock.Test, std.sys.Signals.Test } {
+        let watched: Vec<std.sys.Signal> = [.Int]
+        let signals = std.sys.Signals.open(watched)?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let before = std.sys.Clock.now()
+
+        let found = wait_without_poller(signals, SECOND)
+
+        assert found == .None
+        assert std.sys.Clock.now() - before >= SECOND
+    }
+}

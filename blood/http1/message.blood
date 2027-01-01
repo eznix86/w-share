@@ -1,0 +1,33 @@
+namespace http1
+
+@derive(Copy)
+pub struct Limits {
+    pub max_head: u64,
+    pub max_body: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Version { Http10, Http11 }
+
+@derive(Copy, Eq, Show)
+pub enum LineEnd { Crlf, CrlfOrLf }
+
+@derive(Copy, Eq, Show)
+pub enum Persistence { KeepAlive, Close }
+
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn parse_version(bytes: [u8]) -> Option<Version> {
+    let .Some(text) = ascii_or_utf8(bytes) else { return .None }
+    if text == "HTTP/1.1" {
+        .Some(.Http11)
+    } else if text == "HTTP/1.0" {
+        .Some(.Http10)
+    } else {
+        .None
+    }
+}

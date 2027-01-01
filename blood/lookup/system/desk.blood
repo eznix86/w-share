@@ -1,0 +1,43 @@
+namespace lookup.system
+
+pub struct Desk {
+    priv jobs: std.sync.Channel<lookup.Job>,
+    priv answers: std.sync.Channel<lookup.Answer>,
+    priv busy: std.sync.Atomic<u64>,
+}
+
+pub fn Desk.new() -> std.sync.Shared<Desk> {
+    std.sync.Shared.new(Desk {
+        jobs: std.sync.Channel<lookup.Job>.new(0u64),
+        answers: std.sync.Channel<lookup.Answer>.new(0u64),
+        busy: std.sync.Atomic<u64>.new(0u64),
+    })
+}
+
+priv fn drop_share(move desk: std.sync.Shared<Desk>) {
+    desk.release_with { move held =>
+        let Desk { jobs, answers, .. } = move held
+        jobs.release()
+        answers.release()
+    }
+}
+
+pub layer Queued(move desk: std.sync.Shared<Desk>): lookup.Resolver {
+    defer drop_share(move desk)
+
+    fn start(job: lookup.Job) {
+        desk.with { held =>
+            let _ = held.busy.fetch_add(1u64, std.sync.Ordering.SeqCst)
+            let _ = held.jobs.try_send(lookup.Job { ticket: job.ticket, host: job.host.clone() })
+        }
+    }
+
+    fn finished() -> Option<lookup.Answer> {
+        desk.with { held =>
+            match held.answers.try_recv() {
+                .Ok(answer) => .Some(move answer)
+                .Err(_) => .None
+            }
+        }
+    }
+}

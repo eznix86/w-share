@@ -1,0 +1,204 @@
+namespace w
+
+priv fn accepted(words: Vec<str>) -> server.Settings {
+    match move parse_command(words.view_of(), .Some("secret"), .None) {
+        .Serve { settings } => move settings,
+        _ => server.Settings { port: server.Port(1u16), domain: server.Domain("refused"), client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks, token: server.Token("refused"), log_level: .Silent },
+    }
+}
+
+priv fn refusal(words: Vec<str>, token: Option<str>) -> str {
+    match parse_command(words.view_of(), token, .None) {
+        .Refused { refusal } => refusal.message(),
+        _ => "accepted",
+    }
+}
+
+test "a domain alone gives the default port and the forwarded-for header" {
+    let words: Vec<str> = ["serve", "--domain", "share.example"]
+
+    let settings = accepted(words)
+
+    assert settings.domain == "share.example"
+    assert settings.port == 8080u16
+    assert settings.client_ip == access.ClientIpSource.ForwardedFor
+    assert settings.token == "secret"
+}
+
+test "a value may follow its option after a space or an equals sign" {
+    let spaced: Vec<str> = ["serve", "--domain", "a.example", "--port", "1"]
+    let joined: Vec<str> = ["serve", "--domain=a.example", "--port=1"]
+
+    let from_spaced = accepted(spaced)
+    let from_joined = accepted(joined)
+
+    assert from_spaced.port == 1u16
+    assert from_joined.port == 1u16
+    assert from_joined.domain == "a.example"
+}
+
+test "a client IP header is checked and lowercased" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "CF-Connecting-IP"]
+
+    let settings = accepted(words)
+
+    assert settings.client_ip == access.ClientIpSource.Header { name: "cf-connecting-ip" }
+}
+
+test "a client IP header that is not a header name is refused" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "bad name"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --client-ip-header must be a valid header name"
+}
+
+test "the highest port is accepted" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--port", "65535"]
+
+    let settings = accepted(words)
+
+    assert settings.port == 65535u16
+}
+
+test "a port outside 1 to 65535 or not a number is refused" {
+    let ports: Vec<str> = ["0", "65536", "99999999999999999999", "+80", "8a", "-1"]
+    let reasons: Vec<str> = []
+
+    for port in ports {
+        let words: Vec<str> = ["serve", "--domain", "a", "--port=$port"]
+        reasons.push(refusal(words, .Some("secret")))
+    }
+
+    for reason in reasons {
+        assert reason == "error: --port must be a number from 1 to 65535"
+    }
+    assert reasons.len() == 6u64
+}
+
+test "the domain is required" {
+    let words: Vec<str> = ["serve"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: required option '--domain <domain>' not specified"
+}
+
+test "an option without a value is refused" {
+    let words: Vec<str> = ["serve", "--domain", "--port", "80"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: option '--domain <domain>' argument missing"
+}
+
+test "the last of two values of an option counts" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--domain", "bad host"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --domain must be a host name without '/', ':', spaces or control characters"
+}
+
+test "an unknown argument is refused by position and never repeated" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--token=hunter2"]
+
+    let reason = refusal(words, .Some("hunter2"))
+
+    assert reason == "error: unknown option (argument 3 after 'serve')"
+}
+
+test "a missing token is refused" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let reason = refusal(words, .None)
+
+    assert reason == "error: W_SHARE_TOKEN is required"
+}
+
+test "an empty token is refused" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let reason = refusal(words, .Some(""))
+
+    assert reason == "error: W_SHARE_TOKEN must not be empty"
+}
+
+priv fn threshold(name: Option<str>) -> Option<loglevel.Threshold> {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+    match move parse_command(words.view_of(), .Some("secret"), name) {
+        .Serve { settings } => .Some(settings.log_level),
+        _ => .None,
+    }
+}
+
+test "without a level, or with an empty one, the server logs from info" {
+    assert threshold(.None) == .Some(loglevel.Threshold.From { lowest: .Info })
+    assert threshold(.Some("")) == .Some(loglevel.Threshold.From { lowest: .Info })
+}
+
+test "the level sets the lowest line that is logged" {
+    assert threshold(.Some("warn")) == .Some(loglevel.Threshold.From { lowest: .Warn })
+    assert threshold(.Some("silent")) == .Some(loglevel.Threshold.Silent)
+}
+
+test "an unknown level is refused without repeating it" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let reason = match parse_command(words.view_of(), .Some("secret"), .Some("loud")) {
+        .Refused { refusal } => refusal.message(),
+        _ => "accepted",
+    }
+
+    assert reason == "error: LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal, silent"
+}
+
+test "without the proxy option the private networks are trusted" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let settings = accepted(words)
+
+    assert settings.trusted_proxies == access.TrustedProxies.PrivateNetworks
+}
+
+test "the last proxy list counts" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "bad", "--trusted-proxy", "none"]
+
+    let settings = accepted(words)
+
+    assert settings.trusted_proxies == access.TrustedProxies.Nobody
+}
+
+test "a proxy list goes together with a client IP header" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "x-real-ip", "--trusted-proxy=10.0.0.0/8"]
+
+    let settings = accepted(words)
+
+    assert settings.client_ip == access.ClientIpSource.Header { name: "x-real-ip" }
+    assert access.TrustedProxies.parse("10.0.0.0/8") == .Ok(settings.trusted_proxies)
+}
+
+test "a wrong proxy list is refused and names the wrong part" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "10.0.0.1,10.0.0.1/8"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --trusted-proxy: '10.0.0.1/8' has bits after the prefix that are not 0"
+}
+
+test "a wrong part is shown with its control characters escaped" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "x\u{1b}[2J"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert !reason.contains("\u{1b}")
+    assert reason.ends_with("is not an address, a network or 'none'")
+}
+
+test "none with a client IP header is refused" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "x-forwarded-for", "--trusted-proxy", "none"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --client-ip-header cannot be used with --trusted-proxy none, the header would never be read"
+}

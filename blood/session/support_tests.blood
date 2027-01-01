@@ -1,0 +1,164 @@
+namespace session
+
+priv const MILLI: u64 = 1_000_000u64
+
+priv fn site() -> local_site.LocalSite {
+    local_site.LocalSite {
+        target: addresses.Target { scheme: .Http, host: "127.0.0.1", port: protocol.Port(8000u16), host_header: "127.0.0.1:8000" },
+        host_mode: .Rewrite,
+        tunnel_auth: .Open,
+    }
+}
+
+priv fn settings(limits: Limits) -> Settings {
+    Settings { site: site(), qr: .Hidden, palette: .Plain, name: .None, limits }
+}
+
+priv fn offline(limits: Limits) -> Session {
+    Session.new(settings(limits))
+}
+
+priv fn started(limits: Limits) -> Session {
+    let session = offline(limits)
+    let _ = session.from_link(registered("amber"), moment(0u64))
+    session
+}
+
+priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn linked(move limits: server_link.Limits) -> server_link.ServerLink needs { masks.Masks } {
+    let server = try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        return linked(move limits)
+    } }
+    let sample = std.bytes.of_str("the sample nonce")
+    let nonce: [u8; 16] = [0u8; 16]
+    for index in 0u64..16u64 { nonce[index] = sample[index] }
+    let login = server_link.Login.Tunnel { token: std.Redacted.new("fixture-token"), auth: .None, name: .None }
+    let link = server_link.ServerLink.new(server, move login, nonce, 0u64, move limits)
+    link.sent(link.queued(), .AtOnce, 0u64)
+    let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+    link.sent(link.queued(), .AtOnce, 0u64)
+    let registration = protocol.encode_server_message(.Registered { subdomain: "amber", url: "https://amber.share.example.com" })
+    let _ = link.received(websocket.encode_server_text(registration).view_of(), 0u64)
+    let _ = written(mut link)
+    link
+}
+
+priv fn written(mut link: server_link.ServerLink) -> Vec<websocket.Event> {
+    let bytes = link.unsent().to_vec()
+    link.sent(bytes.len(), .AtOnce, 0u64)
+    let reader = websocket.Connection.new(websocket.Limits { max_frame_bytes: 20_000_000u64, max_message_bytes: 20_000_000u64 })
+    reader.receive(bytes.view_of())
+}
+
+priv fn full_but_reserve() -> server_link.Limits {
+    server_link.Limits { queued_bytes: 2_000u64, reserve_bytes: 1_800u64 }
+}
+
+priv fn delivered(mut session: Session, mut link: server_link.ServerLink, move steps: Vec<Step>) -> Vec<Step> needs { masks.Masks } {
+    let out: Vec<Step> = []
+    for step in move steps {
+        match move step {
+            .Send { outgoing } => out.append_move(session.deliver(mut link, move outgoing))
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+priv fn moment(millis: u64) -> Moment {
+    Moment { now_ns: millis * MILLI, at: request_line.SecondOfDay(3_723u32) }
+}
+
+priv fn id(text: str) -> protocol.RequestId {
+    protocol.parse_request_id(text) ?? protocol.RequestId("x")
+}
+
+priv fn request(named: str, path: str) -> server_link.LinkEvent {
+    .Message { message: .Request { id: id(named), method: "GET", path: path.clone(), headers: [], body: [] } }
+}
+
+priv fn proxy_open(named: str) -> server_link.LinkEvent {
+    .Message { message: .ProxyOpen { id: id(named), path: "/socket", headers: [] } }
+}
+
+priv fn proxy_text(named: str) -> server_link.LinkEvent {
+    .Message { message: .ProxyData { id: id(named), kind: .Text, data: std.bytes.of_str("hi") } }
+}
+
+priv fn proxy_close(named: str) -> server_link.LinkEvent {
+    .Message { message: .ProxyClose { id: id(named), code: .Some(4000i64), reason: .Some("go") } }
+}
+
+priv fn registered(subdomain: str) -> server_link.LinkEvent {
+    .Registered { subdomain: subdomain.clone(), url: "https://$subdomain.share.example.com" }
+}
+
+priv fn received(body: str) -> local_call.Outcome {
+    .Received { response: http1.client.Received { status: 200u16, version: .Http11, headers: [], body: std.bytes.of_str(body), content_length: .None } }
+}
+
+priv fn ended_call(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+    session.call_ended(id, move outcome, moment)
+    session.next_answer()
+}
+
+priv fn kinds(steps: Vec<Step>) -> Vec<str> {
+    [kind(step) for step in steps]
+}
+
+priv fn kind(step: Step) -> str {
+    match step {
+        .StartCall { id, request } => "start call ${text_of(id)} ${request.target}"
+        .StartStream { id, path, .. } => "start stream ${text_of(id)} $path"
+        .ToStream { id, message } => "to stream ${text_of(id)} ${visitor(message)}"
+        .EndCall { id } => "end call ${text_of(id)}"
+        .EndStream { id } => "end stream ${text_of(id)}"
+        .Send { outgoing } => match outgoing {
+            .Answer { answer } => "send ${sent_response(answer.response)}"
+            .Stream { messages, .. } => "send ${std.text.join([sent(message) for message in messages], ", ")}"
+        }
+        .Show { .. } => "show"
+    }
+}
+
+priv fn text_of(id: protocol.RequestId) -> str {
+    let text: str = id.clone()
+    text
+}
+
+priv fn visitor(message: local_frames.FromVisitor) -> str {
+    match message {
+        .Data { data, .. } => "data ${std.text.from_utf8_lossy(data.view_of())}"
+        .Close { code, reason } => "close ${code ?? 0i64} ${reason ?? ""}"
+    }
+}
+
+priv fn sent(message: protocol.ClientMessage) -> str {
+    match message {
+        .Response { response } => sent_response(response)
+        .ProxyClose { id, code, .. } => "close ${text_of(id)} ${code ?? 0i64}"
+        .ProxyData { id, .. } => "data ${text_of(id)}"
+        .Register { .. } => "register"
+        .AuthCheck { .. } => "auth check"
+        .Ping => "ping"
+        .Pong => "pong"
+    }
+}
+
+priv fn sent_response(response: protocol.TunnelResponse) -> str {
+    "response ${text_of(response.id)} ${response.status.to_u64()}"
+}
+
+priv fn shown(steps: Vec<Step>) -> str {
+    let out: str = ""
+    for step in steps {
+        if step is .Show { text } { out.push(text) }
+    }
+    out
+}
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("session/snapshots/$name.txt")?
+}

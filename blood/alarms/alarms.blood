@@ -1,0 +1,39 @@
+namespace alarms
+
+pub struct Alarms {
+    priv ordered: std.BTreeSet<(u64, u64)>,
+    priv times: std.BTreeMap<u64, u64>,
+}
+
+pub fn Alarms.new() -> Alarms {
+    Alarms { ordered: std.BTreeSet.new(), times: std.BTreeMap.new() }
+}
+
+pub fn Alarms.set(mut alarms: Alarms, id: u64, at_ns: u64)
+    ensures { _ => alarms.ordered.len() == alarms.times.len() }
+{
+    alarms.clear(id)
+    let _ = alarms.ordered.insert((at_ns, id))
+    alarms.times.insert(id, at_ns)
+}
+
+pub fn Alarms.clear(mut alarms: Alarms, id: u64) {
+    if alarms.times.remove(id) is .Some(at_ns) { let _ = alarms.ordered.remove((at_ns, id)) }
+}
+
+pub fn Alarms.take_due(mut alarms: Alarms, now_ns: u64) -> Option<u64> {
+    let .Some(at_ns) = alarms.next_due() else { return .None }
+    if at_ns > now_ns { return .None }
+    let .Some(first) = alarms.ordered.pop_first() else { return .None }
+    let _ = alarms.times.remove(first.1)
+    .Some(first.1)
+}
+
+pub fn Alarms.next_due(alarms: Alarms) -> Option<u64> {
+    let .Some(first) = alarms.ordered.first_cloned() else { return .None }
+    .Some(first.0)
+}
+
+pub fn Alarms.len(alarms: Alarms) -> u64 {
+    alarms.ordered.len()
+}

@@ -1,0 +1,37 @@
+namespace websocket
+
+priv fn sendable(codes: [u16], sender: Role) -> u64 {
+    let count: u64 = 0
+    for code in codes {
+        if may_send(code, sender) { count += 1 }
+    }
+    count
+}
+
+test "registered and private codes may be sent by both sides" {
+    let codes: [u16; 8] = [1000, 1003, 1007, 1009, 1011, 1014, 3000, 4999]
+
+    let by_server = sendable(codes, .Server)
+    let by_client = sendable(codes, .Client)
+
+    assert by_server == 8
+    assert by_client == 8
+}
+
+test "local, reserved and unassigned codes are sent by nobody" {
+    let codes: [u16; 10] = [0, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000, 65_535]
+
+    let by_server = sendable(codes, .Server)
+    let by_client = sendable(codes, .Client)
+
+    assert by_server == 0
+    assert by_client == 0
+}
+
+test "only a client sends code 1010" {
+    let by_server = may_send(1010, .Server)
+    let by_client = may_send(1010, .Client)
+
+    assert !by_server
+    assert by_client
+}

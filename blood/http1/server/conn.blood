@@ -1,0 +1,139 @@
+namespace http1.server
+
+priv enum State {
+    Head,
+    Body { request: Request, decoder: http1.BodyDecoder },
+    Closed,
+}
+
+priv enum Step {
+    Wait { state: State },
+    Advance { state: State },
+    Emit { state: State, event: Event },
+}
+
+pub struct Conn {
+    priv limits: http1.Limits,
+    priv state: State,
+    priv inbox: http1.Inbox,
+}
+
+pub fn Conn.new(limits: http1.Limits) -> Conn {
+    Conn { limits, state: .Head, inbox: http1.Inbox.new() }
+}
+
+pub fn Conn.buffered(c: Conn) -> u64 {
+    c.inbox.unread()
+}
+
+pub fn Conn.is_reading_head(c: Conn) -> bool {
+    c.state is .Head && c.buffered() > 0
+}
+
+pub fn Conn.pending_head(c: Conn) -> Option<Request> {
+    match c.state {
+        .Body { request, .. } => .Some(request.clone()),
+        .Head | .Closed => .None,
+    }
+}
+
+pub fn Conn.push(mut c: Conn, bytes: [u8]) {
+    if c.state is .Closed { return }
+    c.inbox.fill(bytes)
+}
+
+pub fn Conn.next(mut c: Conn) -> Option<Event> {
+    while !(c.state is .Closed) {
+        let state = std.mem.replace(mut c.state, .Closed)
+        let step: Step = try { c.step(move state)? } catch {
+            Refusal { status } => Step.Emit { state: .Closed, event: .Refused { status } },
+        }
+        match move step {
+            .Wait { state } => {
+                c.state = state
+                return .None
+            },
+            .Advance { state } => c.state = state,
+            .Emit { state, event } => {
+                c.state = state
+                if c.state is .Closed { c.inbox.clear() }
+                return .Some(event)
+            },
+        }
+    }
+    .None
+}
+
+priv fn Conn.step(mut c: Conn, move state: State) -> Step fails { Refusal } {
+    match move state {
+        .Head => c.read_head()?,
+        .Body { request, decoder } => c.read_body(move request, move decoder)?,
+        .Closed => .Wait { state: .Closed },
+    }
+}
+
+priv fn Conn.read_head(mut c: Conn) -> Step fails { Refusal } {
+    let found = try { c.inbox.next_head(c.limits.max_head, .Crlf)? } catch {
+        http1.HeadError.Broken => fail Refusal { status: 400 },
+        http1.HeadError.TooLong => fail Refusal { status: 431 },
+    }
+    match move found {
+        .None => .Wait { state: .Head },
+        .Some(block) => {
+            let head = parse_head(block)?
+            c.begin_body(move head)?
+        },
+    }
+}
+
+priv fn Conn.begin_body(mut c: Conn, move head: Head) -> Step fails { Refusal } {
+    match move head {
+        .Upgrading { request } => {
+            let rest = c.inbox.rest()
+            .Emit { state: .Closed, event: .Upgrade { request, rest } }
+        },
+        .Ordinary { request, framing, expects_continue } => {
+            let decoder: http1.BodyDecoder = match framing {
+                .Chunked => http1.BodyDecoder.chunked(c.limits, .Crlf),
+                .Sized { length } => {
+                    if length == 0 { return complete(move request) }
+                    try { http1.BodyDecoder.sized(length, c.limits)? } catch {
+                        error => fail refusal_of(error),
+                    }
+                },
+            }
+            let state: State = .Body { request, decoder }
+            if expects_continue {
+                .Emit { state, event: .Continue }
+            } else {
+                .Advance { state }
+            }
+        },
+    }
+}
+
+priv fn complete(move request: Request) -> Step {
+    let state: State = if request.keep_alive { .Head } else { .Closed }
+    .Emit { state, event: .Complete { request } }
+}
+
+priv fn Conn.read_body(mut c: Conn, move request: Request, move decoder: http1.BodyDecoder) -> Step fails { Refusal } {
+    let progress = try { decoder.decode(mut c.inbox)? } catch {
+        error => fail refusal_of(error),
+    }
+    match move progress {
+        .Wait { decoder: after } => .Wait { state: .Body { request, decoder: after } },
+        .Done { body } => {
+            request.body = body
+            complete(move request)
+        },
+    }
+}
+
+priv fn refusal_of(error: http1.BodyError) -> Refusal {
+    match error {
+        .TooLarge => Refusal { status: 413 },
+        .TrailerTooLarge => Refusal { status: 431 },
+        .BadChunk | .Cut => Refusal { status: 400 },
+    }
+}

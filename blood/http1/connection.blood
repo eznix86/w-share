@@ -1,0 +1,22 @@
+namespace http1
+
+@derive(Copy)
+pub struct Connection {
+    pub close: bool,
+    priv keep_alive: bool,
+    pub upgrade: bool,
+}
+
+pub fn Connection.new() -> Connection { Connection { close: false, keep_alive: false, upgrade: false } }
+
+pub fn Connection.note(mut connection: Connection, value: str) {
+    for item in headers.list_items(value) {
+        if std.text.eq_ignore_ascii_case(item, "close") { connection.close = true }
+        if std.text.eq_ignore_ascii_case(item, "keep-alive") { connection.keep_alive = true }
+        if std.text.eq_ignore_ascii_case(item, "upgrade") { connection.upgrade = true }
+    }
+}
+
+pub fn Connection.persists(connection: Connection, version: Version) -> bool {
+    !connection.close && (version is .Http11 || connection.keep_alive)
+}

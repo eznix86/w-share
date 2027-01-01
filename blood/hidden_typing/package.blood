@@ -1,0 +1,5 @@
+Package {
+    name: "hidden_typing"
+    ffi: Ffi {}
+    caps: [.Process]
+}

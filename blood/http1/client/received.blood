@@ -1,0 +1,44 @@
+namespace http1.client
+
+@derive(Eq, Show)
+pub struct Received {
+    pub status: u16,
+    pub version: http1.Version,
+    pub headers: Vec<http1.Header>,
+    pub body: Vec<u8>,
+    pub content_length: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub enum ResponseEvent {
+    Complete { response: Received },
+    Upgrade { response: Received, rest: Vec<u8> },
+    Failed { error: ResponseError },
+}
+
+@derive(Copy, Eq, Show)
+pub enum ResponsePart { Head, Body }
+
+@derive(Copy, Eq, Show)
+pub enum ResponseError {
+    NoResponse,
+    Cut { part: ResponsePart },
+    BadStatusLine,
+    BadHeader,
+    BadFraming,
+    UnsupportedCoding,
+    BadChunk,
+    HeadTooLarge { max: u64 },
+    BodyTooLarge { max: u64 },
+    UnexpectedUpgrade,
+    BadUpgrade { fault: UpgradeFault },
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpgradeFault {
+    NotWebsocket,
+    NotUpgradeConnection,
+    WrongAccept,
+    Extension,
+    Subprotocol,
+}

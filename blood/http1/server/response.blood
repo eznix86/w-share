@@ -1,0 +1,128 @@
+namespace http1.server
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<http1.Header>,
+    pub body: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Reply { Full, HeadOnly }
+
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    BadStatus { status: u16 },
+    BadHeaderName { index: u64 },
+    BadHeaderValue { index: u64 },
+    BadAcceptKey,
+}
+
+@derive(Copy)
+priv enum Payload { Forbidden, NotModified, Allowed }
+
+priv const MAX_CONNECTION_ITEMS: u64 = 16
+
+pub fn encode(response: Response, reply: Reply, persistence: http1.Persistence) -> Vec<u8> fails { EncodeError } {
+    let status = response.status
+    if status < 200 || status > 599 { fail EncodeError.BadStatus { status } }
+    let payload: Payload = if status == 204 {
+        .Forbidden
+    } else if status == 304 {
+        .NotModified
+    } else {
+        .Allowed
+    }
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(status.to_u64())
+    out.push_str(" \r\n")
+    let lengths = push_caller_headers(mut out, response.headers)?
+    if persistence is .Close { out.push_str("Connection: close\r\n") }
+    let declared: Option<u64> = .None
+    if reply is .HeadOnly && payload is .Allowed {
+        for i in lengths {
+            if declared is .Some { .. } || !is_decimal(std.bytes.of_str(response.headers[i].value)) {
+                fail EncodeError.BadHeaderValue { index: i }
+            }
+            declared = .Some(i)
+        }
+    }
+    match (payload, reply) {
+        (.Allowed, .Full) => {
+            out.push_str("Content-Length: ")
+            out.push_u64(response.body.len())
+            out.push_str("\r\n")
+            out.push_str("\r\n")
+            http1.push_bytes(mut out, response.body.view_of())
+        },
+        (.Allowed, .HeadOnly) => {
+            if declared is .Some(i) {
+                let length = http1.Header { name: "Content-Length", value: response.headers[i].value.clone() }
+                field_at(i, length)?.push(mut out)
+            }
+            out.push_str("\r\n")
+        },
+        (.Forbidden | .NotModified, _) => out.push_str("\r\n"),
+    }
+    out
+}
+
+pub fn encode_continue() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 100 \r\n\r\n")
+    out
+}
+
+pub fn encode_upgrade(accept_key: str, fields: Vec<http1.Header>) -> Vec<u8> fails { EncodeError } {
+    let accept = try { http1.Field.new("Sec-WebSocket-Accept", accept_key)? } catch {
+        http1.FieldError.BadName | http1.FieldError.BadValue => fail EncodeError.BadAcceptKey,
+    }
+    let out: Vec<u8> = []
+    out.push_str("HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+    accept.push(mut out)
+    let _ = push_caller_headers(mut out, fields)?
+    out.push_str("\r\n")
+    out
+}
+
+priv fn push_caller_headers(mut out: Vec<u8>, fields: Vec<http1.Header>) -> Vec<u64> fails { EncodeError } {
+    let named = connection_names(fields)?
+    let lengths: Vec<u64> = []
+    for i in 0..fields.len() {
+        let name = fields[i].name
+        let field = field_at(i, fields[i])?
+        if headers.same_name(name, "content-length") {
+            lengths.push(i)
+        } else if !headers.is_hop_by_hop(name) && !named.has(name) {
+            field.push(mut out)
+        }
+    }
+    lengths
+}
+
+priv fn field_at(index: u64, header: http1.Header) -> http1.Field fails { EncodeError } {
+    try { http1.Field.new(header.name, header.value)? } catch {
+        http1.FieldError.BadName => fail EncodeError.BadHeaderName { index },
+        http1.FieldError.BadValue => fail EncodeError.BadHeaderValue { index },
+    }
+}
+
+priv fn connection_names(fields: Vec<http1.Header>) -> headers.ListedNames fails { EncodeError } {
+    let values: Vec<str> = []
+    let items: u64 = 0
+    for i in 0..fields.len() {
+        if headers.same_name(fields[i].name, "connection") {
+            items += headers.list_items(fields[i].value).len()
+            if items > MAX_CONNECTION_ITEMS { fail EncodeError.BadHeaderValue { index: i } }
+            values.push(fields[i].value.clone())
+        }
+    }
+    headers.listed_in(values)
+}
+
+priv fn is_decimal(bytes: [u8]) -> bool {
+    for i in 0..bytes.len {
+        if !std.text.is_ascii_digit(bytes[i]) { return false }
+    }
+    bytes.len > 0
+}

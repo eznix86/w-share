@@ -1,0 +1,45 @@
+namespace wire_turns
+
+priv fn ready(key: u64, attempt: u64, readable: bool, writable: bool) -> Option<wire_slots.Ready> {
+    let event = std.sys.PollEvent { token: std.sys.Token { raw: wire_slots.token(key, attempt) }, readable, writable, hangup: false, error: false }
+    .Some(wire_slots.Ready { key, attempt, event })
+}
+
+priv fn keys(mut turns: Turns) -> Vec<u64> {
+    let found: Vec<u64> = []
+    while turns.next() is .Some(turn) { found.push(turn.key) }
+    found
+}
+
+test "who was added first has the first turn, and nobody has two" {
+    let turns = Turns.new()
+    turns.add(7u64, .None)
+    turns.add(3u64, .None)
+    turns.add(7u64, ready(7u64, 1u64, true, false))
+
+    let order = keys(mut turns)
+
+    assert order == [7u64, 3u64]
+    assert turns.is_empty()
+}
+
+test "the events of one socket are joined in its turn" {
+    let turns = Turns.new()
+    turns.add(1u64, ready(1u64, 2u64, true, false))
+    turns.add(1u64, .None)
+    turns.add(1u64, ready(1u64, 2u64, false, true))
+
+    let turn = turns.next()
+
+    assert turn is .Some(found) && found.ready is .Some(seen) && seen.event.readable && seen.event.writable
+}
+
+test "the event of a newer socket replaces the one of the socket before" {
+    let turns = Turns.new()
+    turns.add(1u64, ready(1u64, 1u64, true, false))
+    turns.add(1u64, ready(1u64, 2u64, false, true))
+
+    let turn = turns.next()
+
+    assert turn is .Some(found) && found.ready is .Some(seen) && seen.attempt == 2u64 && !seen.event.readable
+}

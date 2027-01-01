@@ -1,0 +1,34 @@
+namespace server
+
+test "enough open files keep the standard number of connections" {
+    let limits = Limits.fitting(Limits.wanted_open_files())
+
+    assert limits.connections == 10_000u64
+}
+
+test "one open file too few means one connection less" {
+    let limits = Limits.fitting(Limits.wanted_open_files() - 1u64)
+
+    assert limits.connections == 9_999u64
+}
+
+test "64 open files are kept spare" {
+    let limits = Limits.fitting(256u64)
+
+    assert limits.connections == 192u64
+}
+
+test "with no more than the spare files one connection is still allowed" {
+    assert Limits.fitting(65u64).connections == 1u64
+    assert Limits.fitting(64u64).connections == 1u64
+    assert Limits.fitting(0u64).connections == 1u64
+}
+
+test "a server short of open files says both numbers" {
+    provide { Simulated } {
+        let server = started_with(Limits.fitting(256u64))?
+        defer close_server(move server)
+
+        assert Logged.text().contains("\"event\":\"open_files_limited\",\"open_files\":256,\"connections\":192,")
+    }
+}

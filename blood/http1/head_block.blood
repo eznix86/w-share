@@ -1,0 +1,51 @@
+namespace http1
+
+pub struct HeadBlock {
+    pub first: Vec<u8>,
+    pub fields: Vec<Vec<u8>>,
+    pub length: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum HeadError { Broken, TooLong }
+
+pub fn Inbox.next_head(mut inbox: Inbox, max_head: u64, ending: LineEnd) -> Option<HeadBlock> fails { HeadError } {
+    while true {
+        if inbox.line > max_head { fail HeadError.TooLong }
+        let start = inbox.at + inbox.line
+        let scanned = inbox.at + inbox.seen
+        match scan_line(inbox.buffer.view_of(), start, mut scanned, max_head - inbox.line, ending) {
+            .Partial => {
+                inbox.seen = scanned - inbox.at
+                return .None
+            },
+            .Broken => fail HeadError.Broken,
+            .TooLong => fail HeadError.TooLong,
+            .Ready { content, end } => {
+                if content == start {
+                    let block = split_head(inbox.buffer.view_range(inbox.at, end))
+                    skip(mut inbox, end - inbox.at)
+                    return .Some(block)
+                }
+                inbox.line = end - inbox.at
+                inbox.seen = inbox.line
+            },
+        }
+    }
+    .None
+}
+
+priv fn split_head(bytes: [u8]) -> HeadBlock {
+    let first: Vec<u8> = []
+    let fields: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    while from < bytes.len {
+        let end = std.bytes.find_byte(bytes, from, bytes.len, 10u8)
+        let content = if end > from && bytes[end - 1] == 13u8 { end - 1 } else { end }
+        if content > from {
+            if from == 0 { first = bytes[from..content].to_vec() } else { fields.push(bytes[from..content].to_vec()) }
+        }
+        from = end + 1
+    }
+    HeadBlock { first, fields, length: bytes.len }
+}

@@ -1,0 +1,19 @@
+namespace reed_solomon
+
+test "the bytes of the worked example for version 1 level M get its correction bytes" {
+    let data: Vec<u8> = [32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236, 17, 236, 17]
+    let expected: Vec<u8> = [196, 35, 39, 119, 235, 215, 231, 226, 93, 23]
+
+    let correction = remainder(data.view_of(), 10u64)
+
+    assert correction == expected
+}
+
+test "a block of zeros needs no correction" {
+    let data: Vec<u8> = [0, 0, 0, 0]
+    let expected: Vec<u8> = [0, 0, 0, 0, 0, 0, 0]
+
+    let correction = remainder(data.view_of(), 7u64)
+
+    assert correction == expected
+}

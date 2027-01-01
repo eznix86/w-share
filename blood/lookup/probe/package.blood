@@ -1,0 +1,9 @@
+Package {
+    name: "lookup.probe"
+    entry: "lookup.probe.main"
+    caps: [.Clock, .Net, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "lookup.system", caps: [.Net, .Process, .Scheduler] }
+    ]
+}

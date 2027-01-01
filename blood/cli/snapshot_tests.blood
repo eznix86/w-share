@@ -1,0 +1,135 @@
+namespace w
+
+test "the root help reads as in its snapshot" {
+    let words: Vec<str> = ["help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the serve help reads as in its snapshot" {
+    let words: Vec<str> = ["serve", "--help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-serve")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the version help reads as in its snapshot" {
+    let words: Vec<str> = ["help", "version"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-version")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the completion help reads as in its snapshot" {
+    let words: Vec<str> = ["help", "completion"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-completion")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the uninstall help reads as in its snapshot" {
+    let words: Vec<str> = ["uninstall", "--help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-uninstall")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the config help reads as in its snapshot" {
+    let words: Vec<str> = ["help", "config"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-config")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the update help reads as in its snapshot" {
+    let words: Vec<str> = ["update", "--help"]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-update")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "the version banner reads as in its snapshot" {
+    let words: Vec<str> = ["--version"]
+    provide { std.sys.Host } {
+        let expected = snapshot("version")?
+
+        let result = ran(words, .None)?
+
+        assert result.out == expected
+    }
+}
+
+test "every error reads as in its snapshot" {
+    let lines: Vec<Vec<str>> = [
+        ["nope"],
+        ["--nope"],
+        ["serve"],
+        ["serve", "--domain"],
+        ["serve", "--nope"],
+        ["serve", "extra"],
+        ["serve", "--domain", "a", "--port", "0"],
+        ["serve", "--domain", "a", "--client-ip-header", "bad name"],
+        ["serve", "--domain", "a"],
+        ["version", "--json=1"],
+        ["completion"],
+        ["completion", "tcsh"],
+        ["uninstall", "now"],
+        ["update", "v1", "v2"],
+        ["config", "now"],
+    ]
+    provide { std.sys.Host } {
+        let expected = snapshot("errors")?
+        let shown: str = ""
+
+        for line in lines {
+            let result = ran(line.clone(), .None)?
+            shown.push("$$ w-share ${std.text.join(line.clone(), " ")}\n${result.err}")
+        }
+        let empty = ran(["serve", "--domain", "a"], .Some(""))?
+        shown.push("$$ W_SHARE_TOKEN= w-share serve --domain a\n${empty.err}")
+
+        assert shown == expected
+    }
+}
+
+test "the http help reads as in its snapshot, also for share" {
+    let lines: Vec<Vec<str>> = [["http", "--help"], ["share", "-h"], ["help", "http"], ["help", "share"]]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-http")?
+
+        for line in lines {
+            let result = ran(line, .None)?
+
+            assert result.out == expected
+        }
+    }
+}

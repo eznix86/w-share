@@ -1,0 +1,11 @@
+Package {
+    name: "signal_pause"
+    caps: [.Clock, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
+        Dep { name: "screen", caps: [] }
+        Dep { name: "session_end", caps: [] }
+        Dep { name: "stop_signals", caps: [.Net, .Process] }
+        Dep { name: "terminal_writer", caps: [.Clock, .Net, .Stdio] }
+    ]
+}

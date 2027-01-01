@@ -1,0 +1,5 @@
+Package {
+    name: "local_origin"
+    caps: []
+    deps: [Dep { name: "addresses", caps: [] }]
+}

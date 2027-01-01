@@ -1,0 +1,113 @@
+namespace removal_plan
+
+priv fn shown(steps: Vec<Step>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for step in steps {
+        match step {
+            .Tell { note } => lines.push("tell: ${note.text()}"),
+            .Remove { path, .. } => lines.push("remove: $path"),
+            .EditZshrc { path } => lines.push("edit: $path"),
+        }
+    }
+    lines
+}
+
+priv fn planned(program: Program, purge: bool) -> Vec<str> {
+    match places.Home.parse(.Some("/h")) {
+        .Some(home) => shown(plan(home, program, purge)),
+        .None => [],
+    }
+}
+
+test "an installed w-share goes first, then the old w, the completions, the zsh block and the settings" {
+    let program: Program = .Ours { path: "/bin/w-share", legacy: .Some("/bin/w") }
+
+    let lines = planned(program, true)
+
+    let expected: Vec<str> = [
+        "remove: /bin/w-share",
+        "remove: /bin/w",
+        "remove: /h/.local/share/bash-completion/completions/w-share",
+        "remove: /h/.zsh/completions/_w-share",
+        "remove: /h/.config/fish/completions/w-share.fish",
+        "edit: /h/.zshrc",
+        "remove: /h/.config/w-share",
+        "tell: w-share uninstalled",
+    ]
+    assert lines == expected
+}
+
+test "without purge the settings folder stays" {
+    let program: Program = .Missing
+
+    let lines = planned(program, false)
+
+    assert !lines.contains("remove: /h/.config/w-share")
+    assert lines[0u64] == "tell: w-share was not found in PATH"
+}
+
+test "a w-share that is another program is named and not removed" {
+    let program: Program = .Foreign { path: "/bin/w-share" }
+
+    let lines = planned(program, false)
+
+    assert lines[0u64] == "tell: /bin/w-share does not look like a w-share binary; leaving it in place"
+    assert !lines.contains("remove: /bin/w-share")
+}
+
+test "the help of the Bun program is recognised by each of its two lines" {
+    let lines: Vec<str> = [
+        "Usage: w-share [options] [command]\n\nLightweight HTTP tunnel for local sites\n",
+        "  version [options]  Show the installed w-share version\n",
+        "  version [options]  Show the installed w version\n",
+    ]
+    let recognised: u64 = 0u64
+
+    for line in lines {
+        if is_w_share_help(line) { recognised += 1u64 }
+    }
+
+    assert recognised == 3u64
+}
+
+test "the help of the Unix w command is not the help of w-share" {
+    let help = "usage: w [-hi] [-M core] [-N system] [user ...]\n"
+
+    let ours = is_w_share_help(help)
+
+    assert !ours
+}
+
+test "the headers of ELF, 64 bit Mach-O and universal programs are native" {
+    let heads: Vec<Vec<u8>> = [
+        [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, 0u8],
+        [207u8, 250u8, 237u8, 254u8, 12u8, 0u8, 0u8, 1u8],
+        [254u8, 237u8, 250u8, 207u8, 1u8, 0u8, 0u8, 12u8],
+        [202u8, 254u8, 186u8, 190u8, 0u8, 0u8, 0u8, 2u8],
+        [202u8, 254u8, 186u8, 191u8, 0u8, 0u8, 0u8, 2u8],
+    ]
+    let native: u64 = 0u64
+
+    for head in heads {
+        if is_native_header(head.view_of()) { native += 1u64 }
+    }
+
+    assert native == 5u64
+}
+
+test "a script, an empty file, a cut header and a 32 bit Mach-O are not native" {
+    let heads: Vec<Vec<u8>> = [
+        std.bytes.of_str("#!/bin/sh\n"),
+        std.bytes.of_str("exec w-share \"$$@\"\n"),
+        std.bytes.of_str(""),
+        [127u8, 69u8, 76u8],
+        [206u8, 250u8, 237u8, 254u8],
+    ]
+    let native: u64 = 0u64
+
+    for head in heads {
+        if is_native_header(head.view_of()) { native += 1u64 }
+    }
+
+    assert native == 0u64
+}

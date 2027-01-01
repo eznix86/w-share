@@ -1,0 +1,94 @@
+namespace engine
+
+test "a new connection without bytes is finished after 60 seconds" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let early = pass(mut d, 59u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert finished(late, 1u64)
+}
+
+test "a head that trickles in is finished 60 seconds after its first byte" {
+    let d = driver()
+    connect(mut d, 1u64)
+    let _ = feed(mut d, 1u64, "GET / HT")
+    let _ = pass(mut d, 40u64)
+    let _ = feed(mut d, 1u64, "TP/1.1\r\n")
+
+    let early = pass(mut d, 19u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert finished(late, 1u64)
+}
+
+test "the head time of a pipelined request starts when the one before it is answered" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, "${visit("/")}GET / HT")
+    let _ = pass(mut d, 20u64)
+    let _ = goes_on(mut d, 2u64, reply(mut d, id, "one"))
+    let _ = say(mut d, 1u64, .Ping)
+    let _ = pass(mut d, 30u64)
+    let _ = feed(mut d, 2u64, "TP/1.1\r\n")
+    let _ = say(mut d, 1u64, .Ping)
+
+    let early = pass(mut d, 29u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 2u64)
+    assert finished(late, 2u64)
+}
+
+test "a body that keeps coming is not limited by the head time" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\n")
+    let _ = pass(mut d, 25u64)
+    let _ = say(mut d, 1u64, .Ping)
+    let _ = feed(mut d, 2u64, "a")
+    let _ = pass(mut d, 25u64)
+    let _ = say(mut d, 1u64, .Ping)
+    let _ = feed(mut d, 2u64, "b")
+    let _ = pass(mut d, 25u64)
+
+    let outputs = feed(mut d, 2u64, "c")
+
+    assert messages_to(outputs, 1u64).contains("\"bodyBase64\":\"YWJj\"")
+}
+
+test "a body without progress for 60 seconds is finished" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\na")
+
+    let outputs = pass(mut d, 60u64)
+
+    assert finished(outputs, 2u64)
+}
+
+test "a waiting request is not finished by the idle time" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let _ = pass(mut d, 29u64)
+
+    let outputs = pass(mut d, 1u64)
+
+    assert !finished(outputs, 2u64)
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 504 \r\n")
+}
+
+test "a kept connection is finished 60 seconds after its answer" {
+    let d = driver()
+    connect(mut d, 1u64)
+    let _ = pass(mut d, 50u64)
+    let _ = feed(mut d, 1u64, get("share.test", "/", ""))
+
+    let early = pass(mut d, 59u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 1u64)
+    assert finished(late, 1u64)
+}

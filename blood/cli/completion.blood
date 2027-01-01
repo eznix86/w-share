@@ -1,0 +1,13 @@
+namespace w
+
+pub fn parse_completion(words: [str]) -> Command {
+    let shape = Shape { positionals: [PositionalShape { name: "shell", required: true }] }
+    match read_arguments(shape, words) {
+        .HelpWanted => .Help { topic: .Completion },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "completion", mistake: move mistake } },
+        .Accepted { arguments } => match completion.Shell.parse(arguments.positionals[0u64]) {
+            .Some(shell) => .Completion { shell },
+            .None => .Refused { refusal: .UnsupportedShell },
+        },
+    }
+}

@@ -1,0 +1,138 @@
+name: Release binaries
+
+on:
+  workflow_call:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: w-linux-x64
+            target: linux-x64
+            compiler: linux-x86_64
+            runner: ubuntu-24.04
+            container: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+          - asset: w-linux-arm64
+            target: linux-arm64
+            compiler: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+          - asset: w-darwin-arm64
+            target: macos-arm64
+            compiler: macos-arm64
+            runner: macos-15
+          - asset: w-darwin-x64
+            target: macos-x64
+            compiler: macos-arm64
+            runner: macos-15
+    steps:
+      - name: Install the build tools
+        if: runner.os == 'Linux'
+        run: dnf install -y clang git-core curl glibc-devel binutils tar gzip
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' blood/workspace.blood)
+          archive="blood-$version-$COMPILER.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+          grep "  $archive\$" .github/workflows/blood.sha256 | (cd "$RUNNER_TEMP" && sha256sum -c -)
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Build
+        working-directory: blood
+        env:
+          ASSET: ${{ matrix.asset }}
+          TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: "14.4"
+        run: |
+          mkdir -p ../dist
+          blood build w.main --release --target "$TARGET" -o "../dist/$ASSET"
+
+      - name: Refuse a newer glibc
+        if: runner.os == 'Linux'
+        env:
+          ASSET: ${{ matrix.asset }}
+          GLIBC_CEILING: GLIBC_2.25
+        run: |
+          highest=$(objdump -T "dist/$ASSET" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          echo "highest symbol version: $highest, ceiling: $GLIBC_CEILING"
+          if [ "$(printf '%s\n' "$highest" "$GLIBC_CEILING" | sort -V | tail -n 1)" != "$GLIBC_CEILING" ]; then
+            echo "::error::$ASSET needs $highest, more than $GLIBC_CEILING"
+            exit 1
+          fi
+
+      - name: Upload binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: smoke ${{ matrix.asset }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: w-linux-x64
+            runner: ubuntu-24.04
+          - asset: w-linux-arm64
+            runner: ubuntu-24.04-arm
+          - asset: w-darwin-arm64
+            runner: macos-15
+          - asset: w-darwin-x64
+            runner: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.asset }}
+          path: dist
+
+      - name: The binary runs and reports the version of the source
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          expected=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' blood/cli/version.blood)
+          chmod +x "dist/$ASSET"
+          reported=$("dist/$ASSET" version --text)
+          echo "source: $expected, binary: $reported"
+          [ -n "$expected" ] && [ "$reported" = "$expected" ]
+
+      - name: The binary runs on an old system
+        if: runner.os == 'Linux'
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: docker run --rm -v "$PWD/dist:/dist:ro" amazonlinux:2@sha256:9268e3d161a1ee7bf35cb2f0b28d4c45274032b85ba3df3791635580050dda07 "/dist/$ASSET" version --text

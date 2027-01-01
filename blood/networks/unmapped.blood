@@ -1,0 +1,15 @@
+namespace networks
+
+pub fn unmapped(address: std.sys.IpAddr) -> std.sys.IpAddr {
+    match address {
+        .V4(v4) => .V4(v4)
+        .V6(v6) => {
+            let octets = v6.octets()
+            for index in 0u64..10u64 {
+                if octets[index] != 0u8 { return .V6(v6) }
+            }
+            if octets[10u64] != 255u8 || octets[11u64] != 255u8 { return .V6(v6) }
+            .V4(std.sys.Ipv4Addr.from_octets([octets[12u64], octets[13u64], octets[14u64], octets[15u64]]))
+        }
+    }
+}

@@ -1,0 +1,26 @@
+namespace addresses
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("addresses/snapshots/$name.txt")?
+}
+
+test "each address error reads as in its snapshot" {
+    let cases: Vec<(str, AddressError)> = [
+        ("user-info", .UserInfo),
+        ("empty-host", .EmptyHost),
+        ("bad-host", .BadHost),
+        ("bad-port", .BadPort),
+        ("control-character", .ControlCharacter),
+        ("unknown-scheme", .UnknownScheme),
+        ("fragment", .Fragment),
+    ]
+    provide { std.sys.Host } {
+        for (name, error) in cases {
+            let expected = snapshot(name)?
+
+            let text = error.text()
+
+            assert "$text\n" == expected
+        }
+    }
+}

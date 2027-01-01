@@ -1,0 +1,40 @@
+namespace local_wire
+
+priv fn connecting() -> Securing { .Connecting { until_ns: 3u64 * SECOND } }
+
+priv fn limit_after(phases: [line.Phase], at: [u64]) -> Option<u64> {
+    let securing = connecting()
+    for i in 0u64..phases.len() {
+        securing = secured(securing, phases[i].clone(), at[i], 10u64 * SECOND)
+    }
+    limit_of(securing)
+}
+
+test "a connect has the limit of its address" {
+    let limit = limit_after([.Connecting], [SECOND])
+
+    assert limit == .Some(3u64 * SECOND)
+}
+
+test "the handshake gets its own limit from the moment it starts, and keeps it" {
+    let limit = limit_after([.Handshake, .Handshake], [2u64 * SECOND, 9u64 * SECOND])
+
+    assert limit == .Some(12u64 * SECOND)
+}
+
+test "an open line has no limit of the address" {
+    let limit = limit_after([.Handshake, .Open], [SECOND, 2u64 * SECOND])
+
+    assert limit == .None
+}
+
+test "the time of the handshake is counted until the line is open or closed" {
+    let shaking = secured(connecting(), .Handshake, 2u64 * SECOND, 10u64 * SECOND)
+
+    let open = secured(shaking, .Open, 6u64 * SECOND, 10u64 * SECOND)
+    let closed = secured(shaking, .Closed { failure: .Reset }, 7u64 * SECOND, 10u64 * SECOND)
+
+    assert shaken_ns(open, 20u64 * SECOND) == 4u64 * SECOND
+    assert shaken_ns(closed, 20u64 * SECOND) == 5u64 * SECOND
+    assert shaken_ns(connecting(), 2u64 * SECOND) == 0u64
+}

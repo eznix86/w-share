@@ -1,0 +1,190 @@
+namespace reconnect
+
+test "each outcome of a first session leads to its next step" {
+    let outcomes = every_outcome()
+    let expected: Vec<Next> = [
+        .Again { after_ns: 2_000_000_000u64, trouble: .CouldNotConnect },
+        .Again { after_ns: 2_000_000_000u64, trouble: .NameNotFound },
+        .Stop { reason: .CertificateRefused },
+        .Stop { reason: .NoSecureConnection },
+        .Again { after_ns: 2_000_000_000u64, trouble: .ConnectionLost },
+        .Again { after_ns: 2_000_000_000u64, trouble: .ServerSilent },
+        .Stop { reason: .TokenRefused },
+        .Again { after_ns: 2_000_000_000u64, trouble: .NameInUse },
+        .Stop { reason: .InvalidName { refusal: .Length } },
+        .Stop { reason: .OriginRefused },
+        .Again { after_ns: 60_000_000_000u64, trouble: .UpgradeRateLimited },
+        .Again { after_ns: 300_000_000_000u64, trouble: .AuthRateLimited },
+        .Again { after_ns: 2_000_000_000u64, trouble: .RegistrationFailed },
+        .Stop { reason: .Redirected },
+        .Stop { reason: .WrongAddress },
+        .Again { after_ns: 2_000_000_000u64, trouble: .OtherProtocol },
+    ]
+
+    let found: Vec<Next> = []
+    for outcome in outcomes {
+        let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+        found.push(reconnect.after(outcome, 0u64))
+    }
+
+    assert found == expected
+}
+
+test "the delay doubles on each failure in a row up to 30 seconds" {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+
+    let delays: Vec<u64> = []
+    for _ in 0u64..7u64 {
+        delays.push(seconds_of(reconnect.after(.ConnectionLost, 0u64)))
+    }
+
+    let expected: Vec<u64> = [2, 4, 8, 16, 30, 30, 30]
+    assert delays == expected
+}
+
+test "a registered session brings the delay back to the start" {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+    let _ = reconnect.after(.ConnectionLost, 0u64)
+    let _ = reconnect.after(.CouldNotConnect, 0u64)
+
+    reconnect.registered()
+    let delay = seconds_of(reconnect.after(.ConnectionLost, 0u64))
+
+    assert delay == 2u64
+}
+
+test "after a registered session a refusal that a network can cause is tried again with the longest delay" {
+    let cases: Vec<(Outcome, Next)> = [
+        (.CertificateRefused, .Again { after_ns: 30_000_000_000u64, trouble: .CertificateRefused }),
+        (.NoSecureConnection, .Again { after_ns: 30_000_000_000u64, trouble: .NoSecureConnection }),
+        (.OriginRefused, .Again { after_ns: 30_000_000_000u64, trouble: .OriginRefused }),
+        (.Redirected, .Again { after_ns: 2_000_000_000u64, trouble: .Redirected }),
+        (.WrongAddress, .Again { after_ns: 2_000_000_000u64, trouble: .WrongAddress }),
+    ]
+    for (outcome, expected) in cases {
+        let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+        reconnect.registered()
+
+        let next = reconnect.after(outcome, 0u64)
+
+        assert next == expected
+    }
+}
+
+test "a name in use is tried for three minutes from the first refusal and then stops" {
+    let histories: [bool; 2] = [false, true]
+    for had_session in histories {
+        let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+        if had_session { reconnect.registered() }
+        let now_ns: u64 = 5_000_000_000u64
+        let waits: Vec<u64> = []
+
+        for _ in 0u64..20u64 {
+            let next = reconnect.after(.NameInUse, now_ns)
+            let .Again { after_ns, .. } = next else { break }
+            waits.push(after_ns / 1_000_000_000u64)
+            now_ns += after_ns
+        }
+
+        let expected: Vec<u64> = [2, 4, 8, 16, 30, 30, 30, 30, 30]
+        assert waits == expected
+        assert now_ns == 185_000_000_000u64
+        assert reconnect.after(.NameInUse, now_ns) == .Stop { reason: .NameInUse }
+    }
+}
+
+test "a name the server gave is given up after three minutes for a new one at once" {
+    let reconnect = Reconnect.new(Limits.standard(), .Given)
+    reconnect.registered()
+
+    let before = reconnect.after(.NameInUse, 0u64)
+    let last = reconnect.after(.NameInUse, 179_999_999_999u64)
+    let after = reconnect.after(.NameInUse, 180_000_000_000u64)
+
+    assert before == .Again { after_ns: 2_000_000_000u64, trouble: .NameInUse }
+    assert last == .Again { after_ns: 1u64, trouble: .NameInUse }
+    assert after == .NewName
+}
+
+test "a registered session starts the three minutes of a name again" {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+    let _ = reconnect.after(.NameInUse, 0u64)
+
+    reconnect.registered()
+    let next = reconnect.after(.NameInUse, 600_000_000_000u64)
+
+    assert next == .Again { after_ns: 2_000_000_000u64, trouble: .NameInUse }
+}
+
+test "a rate limited session counts as a failure in a row" {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+    let _ = reconnect.after(.UpgradeRateLimited, 0u64)
+
+    let delay = seconds_of(reconnect.after(.ConnectionLost, 0u64))
+
+    assert delay == 4u64
+}
+
+test "a refused token stops even after a good session" {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+    reconnect.registered()
+
+    let next = reconnect.after(.TokenRefused, 0u64)
+
+    assert next == .Stop { reason: .TokenRefused }
+}
+
+test "a delay is never zero and never above its limit" (seed: u64) {
+    let reconnect = Reconnect.new(Limits.standard(), .Chosen)
+    let outcomes = every_outcome()
+    let state = seed * 2_654_435_761u64 + 1u64
+
+    for step in 0u64..200u64 {
+        state = state * 48_271u64 % 2_147_483_647u64
+        if state % 5u64 == 0u64 { reconnect.registered() }
+        let outcome = outcomes[state / 5u64 % outcomes.len()]
+
+        let within = match reconnect.after(outcome, step * 1_000_000_000u64) {
+            .Again { after_ns, .. } => {
+                let limit_ns: u64 = match outcome {
+                    .UpgradeRateLimited => 60_000_000_000u64
+                    .AuthRateLimited => 300_000_000_000u64
+                    _ => 30_000_000_000u64
+                }
+                after_ns > 0u64 && after_ns <= limit_ns
+            }
+            .NewName => false
+            .Stop { .. } => outcome != .CouldNotConnect && outcome != .NameNotFound && outcome != .ConnectionLost && outcome != .ServerSilent && outcome != .UpgradeRateLimited && outcome != .AuthRateLimited && outcome != .RegistrationFailed && outcome != .OtherProtocol
+        }
+
+        assert within
+    }
+}
+
+priv fn every_outcome() -> Vec<Outcome> {
+    [
+        .CouldNotConnect,
+        .NameNotFound,
+        .CertificateRefused,
+        .NoSecureConnection,
+        .ConnectionLost,
+        .ServerSilent,
+        .TokenRefused,
+        .NameInUse,
+        .InvalidName { refusal: .Length },
+        .OriginRefused,
+        .UpgradeRateLimited,
+        .AuthRateLimited,
+        .RegistrationFailed,
+        .Redirected,
+        .WrongAddress,
+        .OtherProtocol,
+    ]
+}
+
+priv fn seconds_of(next: Next) -> u64 {
+    match next {
+        .Again { after_ns, .. } => after_ns / 1_000_000_000u64
+        .Stop { .. } | .NewName => 0u64
+    }
+}

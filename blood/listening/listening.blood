@@ -1,0 +1,45 @@
+namespace listening
+
+priv const BACKLOG: i32 = 1024i32
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Reach {
+    BothFamilies,
+    Ipv4Only,
+}
+
+pub linear struct Listening {
+    priv socket: std.os.Fd,
+    priv reach: Reach,
+}
+
+pub fn Listening.into_parts(move opened: Listening) -> (std.os.Fd, Reach) {
+    let Listening { socket, reach } = move opened
+    (move socket, reach)
+}
+
+pub fn open(port: u16) -> Listening needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.close_quiet(listen_ipv4(port)?)
+    try {
+        Listening { socket: listen_both(port)?, reach: .BothFamilies }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if !is_missing_ipv6(kind) { fail std.sys.IoError { kind, path: path.clone() } }
+            Listening { socket: listen_ipv4(port)?, reach: .Ipv4Only }
+        },
+    }
+}
+
+priv fn listen_ipv4(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), port)
+    std.sys.Net.listen(address, std.sys.ListenOptions { backlog: BACKLOG })?
+}
+
+priv fn listen_both(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let address = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.UNSPECIFIED, port)
+    std.sys.Net.listen(address, std.sys.ListenOptions { backlog: BACKLOG, v6_only: .Some(false) })?
+}
+
+priv fn is_missing_ipv6(kind: std.sys.IoKind) -> bool {
+    kind == std.sys.io_of(std.os.EAFNOSUPPORT, "").kind || kind == std.sys.io_of(std.os.EADDRNOTAVAIL, "").kind
+}

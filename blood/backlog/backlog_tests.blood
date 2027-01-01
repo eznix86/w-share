@@ -1,0 +1,98 @@
+namespace backlog
+
+priv const SHARE: u64 = 67_108_864u64
+
+priv const LIMIT: u64 = 536_870_912u64
+
+priv fn ordinary(bytes: u64, still_since_ns: u64) -> Held {
+    Held { bytes, still_since_ns, class: .Ordinary }
+}
+
+priv fn tunnel(bytes: u64, still_since_ns: u64) -> Held {
+    Held { bytes, still_since_ns, class: .Tunnel }
+}
+
+priv fn full() -> Backlog {
+    let backlog = Backlog.new()
+    for owner in 1u64..9u64 {
+        backlog.set(owner, ordinary(SHARE, 100u64))
+    }
+    backlog
+}
+
+test "a total exactly at the limit names nobody" {
+    let backlog = full()
+
+    let victim = backlog.over(LIMIT)
+
+    assert backlog.total() == LIMIT
+    assert victim == .None
+}
+
+test "one byte above the limit names the one that has been still the longest" {
+    let backlog = full()
+    backlog.set(5u64, ordinary(1u64, 50u64))
+    backlog.set(9u64, ordinary(SHARE, 100u64))
+
+    let victim = backlog.over(LIMIT)
+
+    assert victim == .Some(5u64)
+}
+
+test "of equally still ones the largest is named" {
+    let backlog = full()
+    backlog.set(5u64, ordinary(SHARE + 1u64, 100u64))
+
+    let victim = backlog.over(LIMIT)
+
+    assert victim == .Some(5u64)
+}
+
+test "of equal ones the oldest owner is named" {
+    let backlog = full()
+    backlog.set(9u64, ordinary(1u64, 200u64))
+
+    let victim = backlog.over(LIMIT)
+
+    assert victim == .Some(1u64)
+}
+
+test "a tunnel is not named while another has waiting bytes" {
+    let backlog = Backlog.new()
+    backlog.set(1u64, tunnel(100u64, 0u64))
+    backlog.set(2u64, ordinary(1u64, 90u64))
+
+    let victim = backlog.over(10u64)
+
+    assert victim == .Some(2u64)
+}
+
+test "with only tunnels waiting the stillest tunnel is named" {
+    let backlog = Backlog.new()
+    backlog.set(1u64, tunnel(100u64, 50u64))
+    backlog.set(2u64, tunnel(1u64, 10u64))
+
+    let victim = backlog.over(10u64)
+
+    assert victim == .Some(2u64)
+}
+
+test "a new amount replaces the old one in the total" {
+    let backlog = Backlog.new()
+    backlog.set(1u64, ordinary(10u64, 0u64))
+
+    backlog.set(1u64, ordinary(3u64, 0u64))
+
+    assert backlog.total() == 3u64
+}
+
+test "a forgotten owner no longer counts" {
+    let backlog = Backlog.new()
+    backlog.set(1u64, ordinary(10u64, 0u64))
+    backlog.set(2u64, ordinary(4u64, 0u64))
+
+    backlog.forget(1u64)
+
+    assert backlog.total() == 4u64
+    assert backlog.over(3u64) == .Some(2u64)
+}

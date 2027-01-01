@@ -1,0 +1,35 @@
+namespace engine
+
+priv fn respond(mut engine: Engine, mut turn: Turn, serial: u64, framing: answers.Framing, move response: http1.server.Response) -> u16 {
+    let (status, bytes) = answers.encoded(move response, framing)
+    send(mut turn, serial, move bytes)
+    prove(mut turn, serial)
+    if framing.persistence is .Close {
+        finish(mut engine, mut turn, serial)
+    } else {
+        read_on(mut engine, mut turn, serial)
+    }
+    status
+}
+
+priv fn read_on(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let reading: State = match move state {
+        .Http { http } => {
+            http.stage = .Reading
+            http.reader.restart(turn.now_ns)
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move reading)
+}
+
+priv fn reject(mut engine: Engine, mut turn: Turn, serial: u64, status: u16) {
+    let text = if status == 413u16 { "Payload too large" } else { "Bad request" }
+    answer_and_close(mut engine, mut turn, serial, status, text)
+}
+
+priv fn answer_and_close(mut engine: Engine, mut turn: Turn, serial: u64, status: u16, text: str) {
+    let _ = respond(mut engine, mut turn, serial, answers.Framing { reply: .Full, persistence: .Close }, answers.plain(status, text))
+}

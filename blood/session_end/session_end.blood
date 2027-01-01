@@ -1,0 +1,27 @@
+namespace session_end
+
+@derive(std.Eq, std.Show, Copy)
+pub enum StopSignal {
+    Interrupt,
+    Terminate,
+}
+
+pub fn StopSignal.exit_code(signal: StopSignal) -> u8 {
+    match signal {
+        .Interrupt => 130u8
+        .Terminate => 143u8
+    }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Ended {
+    Failed { outcome: reconnect.Outcome },
+    Stopped { by: StopSignal },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Report {
+    pub registered: bool,
+    pub ended: Ended,
+    pub ended_ns: u64,
+}

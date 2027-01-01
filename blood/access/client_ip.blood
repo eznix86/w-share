@@ -1,0 +1,71 @@
+namespace access
+
+@derive(std.Eq, std.Show)
+pub enum ClientIpSource {
+    ForwardedFor,
+    Header { name: str },
+}
+
+pub fn ClientIpSource.header(name: str) -> Option<ClientIpSource> {
+    if !headers.is_token(name) { return .None }
+    .Some(ClientIpSource.Header { name: std.text.ascii_lower_str(name) })
+}
+
+pub fn client_ip(peer: Option<std.sys.IpAddr>, fields: Vec<protocol.Header>, source: ClientIpSource, trusted: TrustedProxies) -> str ensures { r => r.len() > 0u64 } {
+    let .Some(address) = peer else { return "unknown" }
+    if !trusted.trusts(address) { return address.text() }
+    forwarded_client(fields, source, trusted).unwrap_or(address).text()
+}
+
+priv fn forwarded_client(fields: Vec<protocol.Header>, source: ClientIpSource, trusted: TrustedProxies) -> Option<std.sys.IpAddr> {
+    match source {
+        .ForwardedFor => {
+            let .Some(value) = protocol.header_value(fields, "x-forwarded-for") else { return .None }
+            from_forwarded_for(value, trusted)
+        }
+        .Header { name } => {
+            let .Some(value) = protocol.header_value(fields, std.text.ascii_lower_str(name)) else { return .None }
+            parse_hop(value.trim())
+        }
+    }
+}
+
+priv fn from_forwarded_for(value: str, trusted: TrustedProxies) -> Option<std.sys.IpAddr> {
+    let hops = headers.list_items(value)
+    let reached: Option<std.sys.IpAddr> = .None
+    let remaining = hops.len()
+    while remaining > 0u64 {
+        remaining -= 1u64
+        let .Some(address) = parse_hop(hops[remaining]) else { break }
+        reached = .Some(address)
+        if !trusted.trusts(address) { break }
+    }
+    reached
+}
+
+priv fn parse_hop(hop: str) -> Option<std.sys.IpAddr> {
+    if hop.starts_with("[") { return parse_bracketed(hop) }
+    if parse_address(hop) is .Some(address) { return .Some(address) }
+    let parts = std.text.split(hop, ":")
+    if parts.len() != 2u64 || !is_port(parts[1u64]) { return .None }
+    parse_address(parts[0u64])
+}
+
+priv fn parse_bracketed(hop: str) -> Option<std.sys.IpAddr> {
+    let parts = std.text.split(hop[1u64..hop.len()].clone(), "]")
+    if parts.len() != 2u64 || !parts[0u64].contains(":") { return .None }
+    let rest: str = parts[1u64].clone()
+    if !rest.is_empty() && !(rest.starts_with(":") && is_port(rest[1u64..rest.len()].clone())) { return .None }
+    parse_address(parts[0u64])
+}
+
+priv fn is_port(text: str) -> bool {
+    if text.is_empty() || text.len() > 5u64 { return false }
+    let port: u64 = 0u64
+    for index in 0u64..text.len() {
+        let byte = text.byte(index)
+        if byte < 48u8 || byte > 57u8 { return false }
+        port = port * 10u64 + (byte - 48u8).to_u64()
+    }
+    port <= 65_535u64
+}

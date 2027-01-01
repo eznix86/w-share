@@ -1,0 +1,17 @@
+Package {
+    name: "line_probe"
+    src: "."
+    entry: "line_probe.main"
+    caps: [.Fs, .Net, .Random, .Clock, .Env, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "line", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "line_failure", caps: [] }
+        Dep { name: "local_address", caps: [] }
+        Dep { name: "site_attempts", caps: [] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "tls_choice", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

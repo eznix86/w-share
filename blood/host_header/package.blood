@@ -1,0 +1,6 @@
+Package {
+    name: "host_header"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "http1", caps: [] }]
+}

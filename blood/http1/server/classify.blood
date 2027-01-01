@@ -1,0 +1,79 @@
+namespace http1.server
+
+@derive(Copy)
+priv enum Framing { Sized { length: u64 }, Chunked }
+
+priv enum Head {
+    Upgrading { request: Request },
+    Ordinary { request: Request, framing: Framing, expects_continue: bool },
+}
+
+priv fn classify(move request: Request) -> Head fails { Refusal } {
+    let hosts: u64 = 0
+    let host: Option<http1.Authority> = .None
+    let length: Option<u64> = .None
+    let codings: Vec<str> = []
+    let transfer_encoded = false
+    let connection = http1.Connection.new()
+    let websocket = false
+    let expects_continue = false
+    for header in request.headers {
+        if headers.same_name(header.name, "host") {
+            hosts += 1
+            host = .Some(authority_of(header.value)?)
+        } else if headers.same_name(header.name, "content-length") {
+            length = .Some(length_of(length, header.value)?)
+        } else if headers.same_name(header.name, "transfer-encoding") {
+            transfer_encoded = true
+            for item in move headers.list_items(header.value) {
+                codings.push(move item)
+            }
+        } else if headers.same_name(header.name, "connection") {
+            connection.note(header.value)
+        } else if headers.same_name(header.name, "upgrade") {
+            for item in headers.list_items(header.value) {
+                if std.text.eq_ignore_ascii_case(item, "websocket") { websocket = true }
+            }
+        } else if headers.same_name(header.name, "expect") {
+            expects_continue = expects_continue || std.text.eq_ignore_ascii_case(header.value, "100-continue")
+        }
+    }
+    let modern = request.version is .Http11
+    if hosts > 1 || (modern && hosts == 0) { fail Refusal { status: 400 } }
+    request.target = origin_target(request.method, request.target, host)?
+    let framing: Framing = if transfer_encoded {
+        if !modern || length is .Some { .. } { fail Refusal { status: 400 } }
+        require_chunked(codings)?
+        request.headers.retain { header => !headers.same_name(header.name, "transfer-encoding") }
+        .Chunked
+    } else {
+        .Sized { length: length ?? 0 }
+    }
+    request.keep_alive = connection.persists(request.version)
+    let bodiless = framing is .Sized { length: 0 }
+    if request.method == "GET" && modern && !connection.close && connection.upgrade && websocket && bodiless {
+        request.keep_alive = false
+        .Upgrading { request }
+    } else {
+        .Ordinary { request, framing, expects_continue: modern && expects_continue }
+    }
+}
+
+priv fn authority_of(value: str) -> http1.Authority fails { Refusal } {
+    let .Some(authority) = http1.parse_authority(value) else { fail Refusal { status: 400 } }
+    authority
+}
+
+priv fn length_of(seen: Option<u64>, value: str) -> u64 fails { Refusal } {
+    try { http1.agreed_length(seen, value)? } catch {
+        http1.LengthError.Malformed => fail Refusal { status: 400 },
+        http1.LengthError.TooLarge => fail Refusal { status: 413 },
+    }
+}
+
+priv fn require_chunked(codings: Vec<str>) fails { Refusal } {
+    try { http1.check_chunked(codings)? } catch {
+        http1.CodingError.Malformed => fail Refusal { status: 400 },
+        http1.CodingError.Unsupported => fail Refusal { status: 501 },
+    }
+}

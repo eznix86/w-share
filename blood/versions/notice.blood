@@ -1,0 +1,7 @@
+namespace versions
+
+pub fn notice(installed: str, move latest: Option<Version>) -> Option<Version> {
+    let .Some(offered) = latest else { return .None }
+    let .Some(current) = parse_version(installed) else { return .None }
+    if offered.is_update_for(current) { .Some(offered) } else { .None }
+}

@@ -1,0 +1,25 @@
+namespace local_wires_probe
+
+pub fn main() -> u8 fails { std.sys.IoError, tls.Error, tls.BadServerName, addresses.AddressError } {
+    provide { std.sys.Host, tls.awslc.Sys, localtls.Sys } {
+        let args = std.os.args()
+        if args.len() < 2u64 { return 2u8 }
+        let site = local_site.LocalSite { target: addresses.parse_target(args[1u64])?, host_mode: .Rewrite, tunnel_auth: .Open }
+        let .Some(local) = localtls.parse_local_name("localhost") else { return 2u8 }
+        provide { tls.awslc.Live, localtls.Live(local), masks.Masks.Random } {
+            if args.len() < 3u64 {
+                drive(move site, .Plain, args[0u64].clone())?
+            } else {
+                let name = tls.ServerName.parse(site.target.host)?
+                let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.from_pem(std.sys.Fs.read(args[2u64])?.view_of())?)
+                let security: local_dial.Security = .Tls { name: move name, roots: roots.share() }
+                let outcome = try drive(move site, move security, args[0u64].clone())
+                std.sync.Shared.release<tls.TrustStore>(move roots)
+                match outcome {
+                    .Ok(code) => code
+                    .Err(error) => fail error.clone()
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+Package {
+    name: "local_wires_probe"
+    src: "."
+    entry: "local_wires_probe.main"
+    caps: [.Fs, .Net, .Random, .Clock, .Env, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.client", caps: [] }
+        Dep { name: "local_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "local_frames", caps: [] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "local_wires", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "masks", caps: [.Random] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

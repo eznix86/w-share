@@ -1,0 +1,33 @@
+Package {
+    name: "client_live"
+    caps: [.Fs, .Net, .Random, .Clock, .Process, .Scheduler, .Stdio, .Env]
+    deps: [
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "client", caps: [] }
+        Dep { name: "local_site", caps: [] }
+        Dep { name: "localtls", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "lookup.system", caps: [.Net, .Process, .Scheduler] }
+        Dep { name: "masks", caps: [.Random] }
+        Dep { name: "one_session", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock, .Process, .Stdio] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "screen", caps: [] }
+        Dep { name: "session", caps: [] }
+        Dep { name: "session_end", caps: [] }
+        Dep { name: "signal_pause", caps: [.Clock, .Net, .Process, .Stdio] }
+        Dep { name: "stop_signals", caps: [.Net, .Process] }
+        Dep { name: "terminal_writer", caps: [.Clock, .Net, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "tunnel_client", caps: [] }
+        Dep { name: "hidden_typing", caps: [.Process], allow_ffi: true }
+        Dep { name: "local_wires", caps: [.Fs, .Net, .Random, .Clock], allow_ffi: true }
+        Dep { name: "open_files", caps: [], allow_ffi: true }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "trust_roots", caps: [.Fs] }
+        Dep { name: "welcome", caps: [] }
+    ]
+    ffi: Ffi {}
+}

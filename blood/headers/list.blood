@@ -1,0 +1,5 @@
+namespace headers
+
+pub fn list_items(value: str) -> Vec<str> {
+    [std.text.trim_bytes(part) { byte => is_blank(byte) } for part in std.text.split(value, ",")]
+}

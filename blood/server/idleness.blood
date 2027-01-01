@@ -1,0 +1,17 @@
+namespace server
+
+priv fn mark_between_requests(mut server: Server, serial: u64) {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    server.table.states[slot].between_requests = true
+    rank_idle(mut server, slot)
+}
+
+priv fn rank_idle(mut server: Server, slot: u64) {
+    let serial = server.table.states[slot].serial
+    let droppable = server.table.states[slot].between_requests && server.table.states[slot].outbox.is_empty() && server.table.states[slot].role == .Visitor && server.table.states[slot].phase == .Open
+    if droppable {
+        server.idle.enter(serial)
+    } else {
+        server.idle.leave(serial)
+    }
+}

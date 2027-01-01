@@ -1,0 +1,169 @@
+namespace http1
+
+priv const SIZE_DIGITS: u64 = 16
+
+@derive(Copy)
+priv enum Decoding {
+    Sized { left: u64 },
+    ChunkSize,
+    ChunkData { left: u64 },
+    ChunkClose,
+    Trailer { used: u64 },
+    UntilClose,
+}
+
+@derive(Copy, Eq, Show)
+pub enum BodyError { TooLarge, BadChunk, TrailerTooLarge, Cut }
+
+@derive(Copy)
+priv enum Turn { Wait, Advance, Done }
+
+pub struct BodyDecoder {
+    priv limits: Limits,
+    priv ending: LineEnd,
+    priv decoding: Decoding,
+    priv extensions: u64,
+    priv body: Vec<u8>,
+}
+
+pub enum BodyProgress {
+    Wait { decoder: BodyDecoder },
+    Done { body: Vec<u8> },
+}
+
+pub fn BodyDecoder.sized(length: u64, limits: Limits) -> BodyDecoder fails { BodyError } {
+    if length > limits.max_body { fail BodyError.TooLarge }
+    BodyDecoder { limits, ending: .Crlf, decoding: .Sized { left: length }, extensions: 0, body: [] }
+}
+
+pub fn BodyDecoder.chunked(limits: Limits, ending: LineEnd) -> BodyDecoder {
+    BodyDecoder { limits, ending, decoding: .ChunkSize, extensions: 0, body: [] }
+}
+
+pub fn BodyDecoder.until_close(limits: Limits) -> BodyDecoder {
+    BodyDecoder { limits, ending: .Crlf, decoding: .UntilClose, extensions: 0, body: [] }
+}
+
+pub fn BodyDecoder.decode(move decoder: BodyDecoder, mut inbox: Inbox) -> BodyProgress fails { BodyError } {
+    while true {
+        match turn(mut decoder, mut inbox)? {
+            .Wait => break,
+            .Advance => {},
+            .Done => return .Done { body: std.mem.replace(mut decoder.body, []) },
+        }
+    }
+    .Wait { decoder }
+}
+
+pub fn BodyDecoder.close(move decoder: BodyDecoder) -> Vec<u8> fails { BodyError } {
+    if !(decoder.decoding is .UntilClose) { fail BodyError.Cut }
+    std.mem.replace(mut decoder.body, [])
+}
+
+priv fn turn(mut decoder: BodyDecoder, mut inbox: Inbox) -> Turn fails { BodyError } {
+    match decoder.decoding {
+        .Sized { left } => {
+            let remaining = take_up_to(mut inbox, mut decoder.body, left)
+            decoder.decoding = .Sized { left: remaining }
+            if remaining == 0 { .Done } else { .Wait }
+        },
+        .ChunkSize => decode_chunk_size(mut decoder, mut inbox)?,
+        .ChunkData { left } => {
+            let remaining = take_up_to(mut inbox, mut decoder.body, left)
+            if remaining == 0 {
+                decoder.decoding = .ChunkClose
+                .Advance
+            } else {
+                decoder.decoding = .ChunkData { left: remaining }
+                .Wait
+            }
+        },
+        .ChunkClose => decode_chunk_close(mut decoder, mut inbox)?,
+        .Trailer { used } => decode_trailer(mut decoder, mut inbox, used)?,
+        .UntilClose => {
+            if inbox.unread() > decoder.limits.max_body - decoder.body.len() { fail BodyError.TooLarge }
+            take_into(mut inbox, mut decoder.body, inbox.unread())
+            .Wait
+        },
+    }
+}
+
+priv fn take_up_to(mut inbox: Inbox, mut body: Vec<u8>, left: u64) -> u64 {
+    let count = std.num.min<u64>(left, inbox.unread())
+    take_into(mut inbox, mut body, count)
+    left - count
+}
+
+priv fn decode_chunk_size(mut decoder: BodyDecoder, mut inbox: Inbox) -> Turn fails { BodyError } {
+    let scanned = inbox.at + inbox.seen
+    match scan_line(inbox.buffer.view_of(), inbox.at, mut scanned, decoder.limits.max_head, decoder.ending) {
+        .Partial => {
+            inbox.seen = scanned - inbox.at
+            .Wait
+        },
+        .Broken | .TooLong => fail BodyError.BadChunk,
+        .Ready { content, end } => {
+            let size = parse_chunk_size(inbox.buffer.view_range(inbox.at, content))?
+            decoder.extensions += (content - inbox.at).saturating_sub(SIZE_DIGITS)
+            if decoder.extensions > decoder.limits.max_head { fail BodyError.BadChunk }
+            skip(mut inbox, end - inbox.at)
+            if size > decoder.limits.max_body - decoder.body.len() { fail BodyError.TooLarge }
+            decoder.decoding = if size == 0 { .Trailer { used: 0 } } else { .ChunkData { left: size } }
+            .Advance
+        },
+    }
+}
+
+priv fn parse_chunk_size(line: [u8]) -> u64 fails { BodyError } {
+    let size: u64 = 0
+    let digits: u64 = 0
+    while digits < line.len {
+        let value = std.enc.HEX_VALUES[line[digits].to_u64()]
+        if value >= 16u8 { break }
+        if size > std.u64.MAX / 16 { fail BodyError.TooLarge }
+        size = size * 16 + value.to_u64()
+        digits += 1
+    }
+    if digits == 0 { fail BodyError.BadChunk }
+    if digits < line.len && (line[digits] != ';' || !headers.is_field_text(line[digits..line.len])) {
+        fail BodyError.BadChunk
+    }
+    size
+}
+
+priv fn decode_chunk_close(mut decoder: BodyDecoder, mut inbox: Inbox) -> Turn fails { BodyError } {
+    let available = inbox.unread()
+    if available == 0 { return .Wait }
+    let bare = decoder.ending is .CrlfOrLf && inbox.buffer[inbox.at] == 10u8
+    if !bare {
+        if inbox.buffer[inbox.at] != 13u8 { fail BodyError.BadChunk }
+        if available < 2 { return .Wait }
+        if inbox.buffer[inbox.at + 1] != 10u8 { fail BodyError.BadChunk }
+    }
+    skip(mut inbox, if bare { 1u64 } else { 2u64 })
+    decoder.decoding = .ChunkSize
+    .Advance
+}
+
+priv fn decode_trailer(mut decoder: BodyDecoder, mut inbox: Inbox, used: u64) -> Turn fails { BodyError } {
+    let scanned = inbox.at + inbox.seen
+    match scan_line(inbox.buffer.view_of(), inbox.at, mut scanned, decoder.limits.max_head - used, decoder.ending) {
+        .Partial => {
+            inbox.seen = scanned - inbox.at
+            .Wait
+        },
+        .Broken => fail BodyError.BadChunk,
+        .TooLong => fail BodyError.TrailerTooLarge,
+        .Ready { content, end } => {
+            let length = end - inbox.at
+            if content == inbox.at {
+                skip(mut inbox, length)
+                return .Done
+            }
+            if parse_header(inbox.buffer.view_range(inbox.at, content)) is .None { fail BodyError.BadChunk }
+            skip(mut inbox, length)
+            decoder.decoding = .Trailer { used: used + length }
+            .Advance
+        },
+    }
+}

@@ -1,0 +1,326 @@
+namespace routing
+
+priv fn header(name: str, value: str) -> protocol.Header {
+    protocol.Header { name: name.clone(), value: value.clone() }
+}
+
+priv fn names_of(headers: Vec<protocol.Header>) -> Vec<str> {
+    [entry.name.clone() for entry in headers]
+}
+
+priv fn blocked_and_neighbour() -> Vec<(str, str)> {
+    [
+        ("connection", "connections"),
+        ("content-length", "content-length-hint"),
+        ("cf-connecting-ip", "cf-connecting-ipv6"),
+        ("forwarded", "forwarded-for"),
+        ("host", "hosts"),
+        ("keep-alive", "keep-alive-timeout"),
+        ("proxy-authenticate", "www-authenticate"),
+        ("proxy-authorization", "authorization"),
+        ("te", "tea"),
+        ("trailer", "trailers"),
+        ("true-client-ip", "client-ip"),
+        ("transfer-encoding", "accept-encoding"),
+        ("upgrade", "upgrade-insecure-requests"),
+        ("x-forwarded-for", "x-forwarded-form"),
+        ("x-forwarded-host", "x-forwarded-hostname"),
+        ("x-forwarded-port", "x-forwarded-ports"),
+        ("x-forwarded-proto", "x-forwarded-protocol"),
+        ("x-real-ip", "x-real-ips"),
+    ]
+}
+
+@timeout(ms: 10000)
+test "many thousands of headers are filtered in time" {
+    let headers: Vec<protocol.Header> = []
+    let listed = std.text.Builder.new()
+    for index in 0u64..100_000u64 {
+        headers.push(header("x-$index", "v"))
+        headers.push(header("x-repeated", "v"))
+        listed.push_str("y-$index,")
+    }
+    headers.push(header("connection", listed.to_str()))
+
+    let kept = request_headers_for_tunnel(headers)
+
+    assert kept.len() == 100_001u64
+}
+
+test "a request keeps no blocked header but keeps a similar one" {
+    for (blocked, neighbour) in blocked_and_neighbour() {
+        let headers: Vec<protocol.Header> = [header(std.text.ascii_upper_str(blocked), "1"), header(neighbour, "2")]
+
+        let kept = request_headers_for_tunnel(headers)
+
+        assert names_of(kept) == [neighbour.clone()]
+    }
+}
+
+test "a socket keeps no blocked header but keeps a similar one" {
+    for (blocked, neighbour) in blocked_and_neighbour() {
+        let headers: Vec<protocol.Header> = [header(std.text.ascii_upper_str(blocked), "1"), header(neighbour, "2")]
+
+        let kept = socket_headers_for_tunnel(headers)
+
+        assert names_of(kept) == [neighbour.clone()]
+    }
+}
+
+priv fn underscored_spellings() -> Vec<str> {
+    ["X_Forwarded_For", "X_Real_IP", "x_forwarded-host", "Proxy_Authorization", "CF_Connecting_IP", "content_length"]
+}
+
+test "a request drops a blocked name spelled with underscores" {
+    for name in underscored_spellings() {
+        let headers: Vec<protocol.Header> = [header(name, "1"), header("x_trace_id", "2")]
+
+        let kept = request_headers_for_tunnel(headers)
+
+        assert kept == [header("x_trace_id", "2")]
+    }
+}
+
+test "a socket drops a blocked name spelled with underscores" {
+    let names = underscored_spellings()
+    names.push("Content_Encoding")
+
+    for name in names {
+        let headers: Vec<protocol.Header> = [header(name, "1"), header("x_trace_id", "2")]
+
+        let kept = socket_headers_for_tunnel(headers)
+
+        assert kept == [header("x_trace_id", "2")]
+    }
+}
+
+test "a socket drops the content encoding" {
+    let headers: Vec<protocol.Header> = [header("Content-Encoding", "gzip"), header("content-encodings", "x")]
+
+    let kept = socket_headers_for_tunnel(headers)
+
+    assert names_of(kept) == ["content-encodings"]
+}
+
+test "a request keeps the content encoding" {
+    let headers: Vec<protocol.Header> = [header("content-encoding", "gzip")]
+
+    let kept = request_headers_for_tunnel(headers)
+
+    assert kept == [header("content-encoding", "gzip")]
+}
+
+test "a socket keeps the websocket negotiation headers" {
+    let headers: Vec<protocol.Header> = [
+        header("sec-websocket-key", "k"),
+        header("sec-websocket-version", "13"),
+        header("sec-websocket-extensions", "permessage-deflate"),
+        header("sec-websocket-protocol", "chat"),
+    ]
+
+    let kept = socket_headers_for_tunnel(headers)
+
+    assert kept == headers
+}
+
+test "headers named by any connection header are dropped from a request" {
+    let headers: Vec<protocol.Header> = [
+        header("X-Secret", "1"),
+        header("Connection", "close, X-SECRET"),
+        header("x-other", "2"),
+        header("connection", " x-other\t"),
+        header("x-kept", "3"),
+    ]
+
+    let kept = request_headers_for_tunnel(headers)
+
+    assert names_of(kept) == ["x-kept"]
+}
+
+test "headers named by the connection header are dropped from a socket" {
+    let headers: Vec<protocol.Header> = [header("connection", "upgrade,x-hop"), header("x-hop", "1"), header("x-kept", "2")]
+
+    let kept = socket_headers_for_tunnel(headers)
+
+    assert names_of(kept) == ["x-kept"]
+}
+
+test "the tunnel gets repeated headers joined" {
+    let headers: Vec<protocol.Header> = [header("cookie", "a=1"), header("x-a", "1"), header("Cookie", "b=2"), header("X-A", "2")]
+
+    let kept = request_headers_for_tunnel(headers)
+
+    assert kept == [header("cookie", "a=1; b=2"), header("x-a", "1, 2")]
+}
+
+priv fn forwarded_for_host(host: str) -> Vec<protocol.Header> {
+    let headers: Vec<protocol.Header> = []
+    append_forwarded_headers(mut headers, host)
+    headers
+}
+
+test "the forwarded headers follow the ones already there" {
+    let headers: Vec<protocol.Header> = [header("accept", "a")]
+
+    append_forwarded_headers(mut headers, "Demo.Example.com:8080")
+
+    assert headers == [
+        header("accept", "a"),
+        header("x-forwarded-host", "Demo.Example.com:8080"),
+        header("x-forwarded-proto", "http"),
+        header("x-forwarded-port", "8080"),
+    ]
+}
+
+test "the forwarded port is the one the Bun server reads from its own url" {
+    let cases = [
+        ("a.example.com", "80"), ("a.example.com:80", "80"), ("a.example.com:443", "443"),
+        ("a.example.com:08080", "8080"), ("a.example.com:", "80"), ("a.example.com:0", "0"),
+        ("a.example.com:65535", "65535"), ("a.example.com:65536", "80"), ("a.example.com:x", "80"),
+        ("a.example.com:+81", "80"), ("a.example.com:99999999999999999999999", "80"), ("a.example.com:1:2", "80"),
+    ]
+
+    for (host, port) in cases {
+        let headers = forwarded_for_host(host)
+
+        assert headers[2] == header("x-forwarded-port", port)
+    }
+}
+
+test "a response keeps its headers with lowercase names" {
+    let headers: Vec<protocol.Header> = [header("Content-Type", "text/html"), header("content-encoding", "br"), header("Location", "/next")]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([header("content-type", "text/html"), header("content-encoding", "br"), header("location", "/next")])
+}
+
+test "a response drops hop and framing headers but keeps similar ones" {
+    let cases = [
+        ("connection", "connections"), ("content-length", "content-length-hint"), ("keep-alive", "keep-alive-timeout"),
+        ("proxy-authenticate", "www-authenticate"), ("proxy-authorization", "authorization"),
+        ("proxy-connection", "proxy-connections"), ("te", "tea"), ("trailer", "trailers"),
+        ("transfer-encoding", "content-encoding"), ("upgrade", "upgrade-insecure-requests"),
+    ]
+
+    for (blocked, neighbour) in cases {
+        let headers: Vec<protocol.Header> = [header(std.text.ascii_upper_str(blocked), "1"), header(neighbour, "2")]
+
+        let kept = response_headers_for_browser(headers)
+
+        assert kept == .Some([header(neighbour, "2")])
+    }
+}
+
+test "a response drops the headers its connection header names" {
+    let headers: Vec<protocol.Header> = [header("x-hop", "1"), header("Connection", "X-Hop"), header("x-kept", "2")]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([header("x-kept", "2")])
+}
+
+test "a response keeps every cookie apart" {
+    let headers: Vec<protocol.Header> = [header("set-cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT"), header("Set-Cookie", "b=2")]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([header("set-cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT"), header("set-cookie", "b=2")])
+}
+
+test "a repeated response header keeps only its last value" {
+    let headers: Vec<protocol.Header> = [
+        header("Location", "/first"),
+        header("x-a", "1"),
+        header("location", "/second"),
+        header("x-b", "2"),
+        header("LOCATION", "/third"),
+    ]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([header("x-a", "1"), header("x-b", "2"), header("location", "/third")])
+}
+
+test "every cookie is kept in order between repeated headers" {
+    let headers: Vec<protocol.Header> = [
+        header("set-cookie", "c=3"),
+        header("vary", "a"),
+        header("Set-Cookie", "a=1"),
+        header("vary", "b"),
+        header("SET-COOKIE", "b=2"),
+        header("set-cookie", "a=1"),
+    ]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([
+        header("set-cookie", "c=3"),
+        header("set-cookie", "a=1"),
+        header("vary", "b"),
+        header("set-cookie", "b=2"),
+        header("set-cookie", "a=1"),
+    ])
+}
+
+@timeout(ms: 10000)
+test "many thousands of response headers are reduced in time" {
+    let headers: Vec<protocol.Header> = []
+    for index in 0u64..100_000u64 {
+        headers.push(header("x-$index", "v"))
+        headers.push(header("x-repeated", "v"))
+    }
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept is .Some(reduced) && reduced.len() == 100_001u64
+}
+
+test "a response with a name that is not a token is refused" {
+    let names = ["", "x y", "x:y", "x\r\ny", "x(y)", "é", "x\"", "x/y"]
+
+    for name in names {
+        let kept = response_headers_for_browser([header("ok", "1"), header(name, "1")])
+
+        assert kept is .None
+    }
+}
+
+test "a response name may use every token character" {
+    let headers: Vec<protocol.Header> = [header("a9!#$$%&'*+-.^_`|~", "1")]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept == .Some([header("a9!#$$%&'*+-.^_`|~", "1")])
+}
+
+test "a response value with a forbidden character is refused" {
+    let values = [
+        "a\u{1}", "a\u{1F}", "a\u{7F}", "a\0b", "a\rb", "a\nb", "a\r\nset-cookie: x",
+        "a\u{100}", "€", "😀",
+    ]
+
+    for value in values {
+        let kept = response_headers_for_browser([header("x", value)])
+
+        assert kept is .None
+    }
+}
+
+test "a response value may hold tab and characters up to latin one" {
+    let values = ["a\tb", "\u{20}~", "\u{80}", "é", "\u{FF}"]
+
+    for value in values {
+        let kept = response_headers_for_browser([header("x", value)])
+
+        assert kept == .Some([header("x", value)])
+    }
+}
+
+test "a dropped header with a bad value still refuses the response" {
+    let headers: Vec<protocol.Header> = [header("connection", "a\r\nb")]
+
+    let kept = response_headers_for_browser(headers)
+
+    assert kept is .None
+}

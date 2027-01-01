@@ -1,0 +1,51 @@
+namespace qr.mask
+
+test "a row of one colour is penalised for its run" {
+    let line: Vec<bool> = [false, false, false, false, false, false, false]
+
+    let score = line_penalty(line.view_of())
+
+    assert score == 5u64
+}
+
+test "a finder like pattern with quiet on both sides counts twice" {
+    let line: Vec<bool> = [true, false, true, true, true, false, true]
+
+    let score = line_penalty(line.view_of())
+
+    assert score == 80u64
+}
+
+test "a square of one colour is penalised once and its dark share is penalised" {
+    let modules = qr.matrix.Matrix.new(2u64)
+
+    let blocks = blocks_penalty(modules)
+    let balance = balance_penalty(modules)
+
+    assert blocks == 3u64
+    assert balance == 90u64
+}
+
+test "masking twice with the same mask changes nothing and reserved modules never change" (seed: u64) {
+    let version = qr.version.Version(1u8 + (seed % 9u64).to_u8())
+    let bytes = [((i * 37u64 + seed * 11u64) % 256u64).to_u8() for i in 0u64..qr.version.total_codewords(version)]
+    let layout = qr.layout.lay_out(version, bytes.view_of())
+    let mask = qr.layout.Mask((seed % 8u64).to_u8())
+    let modules = layout.modules.clone()
+
+    apply(mut modules, layout.reserved, mask)
+    let kept = reserved_modules_match(modules, layout)
+    apply(mut modules, layout.reserved, mask)
+
+    assert kept
+    assert modules == layout.modules
+}
+
+priv fn reserved_modules_match(modules: qr.matrix.Matrix, layout: qr.layout.Layout) -> bool {
+    for y in 0u64..modules.side() {
+        for x in 0u64..modules.side() {
+            if layout.reserved.is_dark(x, y) && modules.is_dark(x, y) != layout.modules.is_dark(x, y) { return false }
+        }
+    }
+    true
+}

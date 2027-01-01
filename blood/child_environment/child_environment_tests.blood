@@ -1,0 +1,10 @@
+namespace child_environment
+
+test "every variable but the token reaches the child" {
+    let variables: Vec<(str, str)> = [("HOME", "/h"), ("W_SHARE_TOKEN", "marker-7c1f"), ("PATH", "/bin")]
+
+    let kept = without_token(variables)
+
+    let expected: Vec<str> = ["HOME=/h", "PATH=/bin"]
+    assert kept == expected
+}

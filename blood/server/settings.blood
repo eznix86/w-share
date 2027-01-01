@@ -1,0 +1,20 @@
+namespace server
+
+pub type Port = u16 where self >= 1u16
+
+pub type Domain = str where !self.is_empty()
+
+pub type Token = str where !self.is_empty()
+
+pub struct Settings {
+    pub port: Port,
+    pub domain: Domain,
+    pub client_ip: access.ClientIpSource,
+    pub trusted_proxies: access.TrustedProxies,
+    pub token: Token,
+    pub log_level: loglevel.Threshold,
+}
+
+pub struct ServeError {
+    pub message: str,
+}

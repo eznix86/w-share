@@ -1,0 +1,140 @@
+namespace tunnel_client
+
+priv const SECOND: u64 = 1_000_000_000u64
+
+priv struct Story {
+    reports: Vec<session_end.Report>,
+    waits: Vec<Option<session_end.StopSignal>>,
+    told: str,
+}
+
+priv layer Scripted(move story: std.sync.Shared<std.sync.Mutex<Story>>): Sessions, Pause {
+    fn run() -> session_end.Report {
+        std.sync.Shared.with_mutex<Story, session_end.Report>(story, |mut all: Story| -> session_end.Report {
+            all.told.push("session\n")
+            if all.reports.len() == 0u64 { return lost_after_stop() }
+            try { all.reports.remove(0u64)? } catch { std.NotFound { .. } => lost_after_stop() }
+        })
+    }
+
+    fn forget_name() {
+        std.sync.Shared.with_mutex<Story, ()>(story, |mut all: Story| { all.told.push("forget the name\n") })
+    }
+
+    fn say(line: str) {
+        std.sync.Shared.with_mutex<Story, ()>(story, |mut all: Story| { all.told.push("say $line\n") })
+    }
+
+    fn wait(ns: u64) -> Option<session_end.StopSignal> {
+        std.sync.Shared.with_mutex<Story, Option<session_end.StopSignal>>(story, |mut all: Story| -> Option<session_end.StopSignal> {
+            all.told.push("wait ${ns / SECOND}\n")
+            if all.waits.len() == 0u64 { return .None }
+            try { all.waits.remove(0u64)? } catch { std.NotFound { .. } => .None }
+        })
+    }
+}
+
+priv fn lost_after_stop() -> session_end.Report {
+    session_end.Report { registered: false, ended: .Stopped { by: .Interrupt }, ended_ns: 0u64 }
+}
+
+priv fn failed(outcome: reconnect.Outcome, at_s: u64) -> session_end.Report {
+    session_end.Report { registered: false, ended: .Failed { outcome }, ended_ns: at_s * SECOND }
+}
+
+priv fn registered_then(outcome: reconnect.Outcome, at_s: u64) -> session_end.Report {
+    session_end.Report { registered: true, ended: .Failed { outcome }, ended_ns: at_s * SECOND }
+}
+
+priv struct Ran {
+    code: u8,
+    told: str,
+}
+
+priv fn ran(name: reconnect.NameSource, move reports: Vec<session_end.Report>, move waits: Vec<Option<session_end.StopSignal>>) -> Ran {
+    let story = std.sync.Shared.new_mutex<Story>(Story { reports, waits, told: "" })
+    let code: u8 = provide { Scripted(story.share()) } { run(name, reconnect.Limits.standard()) }
+    let told: str = ""
+    std.sync.Shared.with_mutex<Story, ()>(story, |mut all: Story| { told.push(all.told) })
+    std.sync.Shared.release_mutex(move story)
+    Ran { code, told }
+}
+
+priv fn snapshot(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("tunnel_client/snapshots/$name.txt")?
+}
+
+test "a stop during a session says it is disconnected and ends with the shell status" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [session_end.Report { registered: true, ended: .Stopped { by: .Terminate }, ended_ns: 0u64 }], [])
+
+        assert result.code == 143u8
+        assert result.told == snapshot("stopped_in_session")?
+    }
+}
+
+test "a lost connection waits longer each time and a registration starts over" {
+    provide { std.sys.Host } {
+        let reports: Vec<session_end.Report> = [
+            failed(.CouldNotConnect, 1u64),
+            failed(.CouldNotConnect, 3u64),
+            registered_then(.ConnectionLost, 9u64),
+        ]
+
+        let result = ran(.Given, move reports, [])
+
+        assert result.told == snapshot("growing_delay")?
+    }
+}
+
+test "a stop during the wait ends at once" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [failed(.ConnectionLost, 1u64)], [.Some(.Interrupt)])
+
+        assert result.code == 130u8
+        assert result.told == snapshot("stopped_in_wait")?
+    }
+}
+
+test "a refused token ends with status 1 and no wait" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [failed(.TokenRefused, 1u64)], [])
+
+        assert result.code == 1u8
+        assert result.told == snapshot("token_refused")?
+    }
+}
+
+test "a certificate that is refused before any session ends the client" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [failed(.CertificateRefused, 1u64)], [])
+
+        assert result.code == 1u8
+        assert result.told == snapshot("certificate_refused")?
+    }
+}
+
+test "a certificate that is refused after a session is tried again" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [registered_then(.ConnectionLost, 1u64), failed(.CertificateRefused, 4u64)], [])
+
+        assert result.told == snapshot("certificate_after_session")?
+    }
+}
+
+test "a given name that stays taken is forgotten and the next session runs without a wait" {
+    provide { std.sys.Host } {
+        let result = ran(.Given, [failed(.NameInUse, 0u64), failed(.NameInUse, 181u64)], [])
+
+        assert result.told == snapshot("name_given_up")?
+    }
+}
+
+test "a chosen name that stays taken ends the client" {
+    provide { std.sys.Host } {
+        let result = ran(.Chosen, [failed(.NameInUse, 0u64), failed(.NameInUse, 181u64)], [])
+
+        assert result.code == 1u8
+        assert result.told == snapshot("name_chosen_taken")?
+    }
+}

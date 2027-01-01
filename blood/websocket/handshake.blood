@@ -1,0 +1,35 @@
+namespace websocket
+
+priv const KEY_BYTES: u64 = 24
+priv const ACCEPT_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+@derive(Copy, std.Eq, std.Show)
+pub struct InvalidKey {}
+
+pub fn client_key(nonce: [u8; 16]) -> str {
+    std.enc.base64_str(nonce, std.enc.Base64.Standard)
+}
+
+pub fn accept_key(client_key: str) -> str fails { InvalidKey } {
+    let key = trim_header_space(client_key)
+    if key.len() != KEY_BYTES { fail InvalidKey {} }
+    let nonce: [u8; 16] = [0u8; 16]
+    let size = try { std.enc.base64_decode_into(key, std.enc.Base64.Standard, mut nonce)? } catch {
+        std.Malformed { .. } => fail InvalidKey {},
+    }
+    if size != 16 { fail InvalidKey {} }
+    let joined = std.bytes.Bytes.with_capacity(KEY_BYTES + ACCEPT_GUID.len())
+    joined.push_str(key)
+    joined.push_str(ACCEPT_GUID)
+    std.enc.base64_str(std.crypto.sha1(joined.view_of()), std.enc.Base64.Standard)
+}
+
+priv fn is_header_space(byte: u8) -> bool { byte == 0x20 || byte == 0x09 }
+
+priv fn trim_header_space(value: str) -> view str {
+    let from: u64 = 0
+    while from < value.len() && is_header_space(value.byte(from)) { from += 1 }
+    let to = value.len()
+    while to > from && is_header_space(value.byte(to - 1)) { to -= 1 }
+    value[from..to]
+}

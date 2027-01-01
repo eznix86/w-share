@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn neighbour(network: u16, host: u16) -> Option<std.sys.IpAddr> {
+    .Some(.V6(std.sys.Ipv6Addr.from_octets([0x20u8, 0x01u8, 0x0du8, 0xb8u8, 0u8, 0u8, 0u8, network.to_u8(), 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, host.to_u8()])))
+}
+
+priv fn arrive(mut d: Driver, serial: u64, peer: Option<std.sys.IpAddr>, request: str) -> Vec<Output> {
+    d.engine.connected(ConnectionId { serial }, peer, d.now_ns)
+    feed(mut d, serial, request)
+}
+
+priv fn upgrades_from_network(mut d: Driver, times: u64) {
+    for index in 0u64..times {
+        let _ = arrive(mut d, 10u64 + index, neighbour(1u16, index.to_u16()), upgrade("share.test", "/ws"))
+    }
+}
+
+priv fn wrong_token_from(mut d: Driver, serial: u64, peer: Option<std.sys.IpAddr>) -> str {
+    let _ = arrive(mut d, serial, peer, upgrade("share.test", "/ws"))
+    sent_to(say(mut d, serial, .AuthCheck { token: "wrong" }), serial)
+}
+
+priv fn password_from(mut d: Driver, serial: u64, peer: Option<std.sys.IpAddr>, auth: str) -> str {
+    sent_to(arrive(mut d, serial, peer, get("alpha.share.test", "/", auth)), serial)
+}
+
+test "the 21st upgrade from one IPv6 network is refused" {
+    let d = driver()
+    upgrades_from_network(mut d, 20u64)
+
+    let outputs = arrive(mut d, 99u64, neighbour(1u16, 99u16), upgrade("share.test", "/ws"))
+
+    assert sent_to(outputs, 99u64).starts_with("HTTP/1.1 429 ")
+    assert logs(outputs).contains("\"client_ip\":\"2001:db8:0:1::63\"")
+}
+
+test "the next IPv6 network still gets its upgrade" {
+    let d = driver()
+    upgrades_from_network(mut d, 20u64)
+
+    let outputs = arrive(mut d, 99u64, neighbour(2u16, 1u16), upgrade("share.test", "/ws"))
+
+    assert sent_to(outputs, 99u64).starts_with("HTTP/1.1 101 ")
+}
+
+test "the 11th wrong token from one IPv6 network is rate limited" {
+    let d = driver()
+    for index in 0u64..10u64 {
+        let _ = wrong_token_from(mut d, 10u64 + index, neighbour(1u16, index.to_u16()))
+    }
+
+    let reply = wrong_token_from(mut d, 99u64, neighbour(1u16, 99u16))
+
+    assert reply.contains("RATE_LIMITED")
+}
+
+test "the 11th wrong password from one IPv6 network has to wait" {
+    let d = with_protected_tunnel()
+    for index in 0u64..10u64 {
+        let _ = password_from(mut d, 10u64 + index, neighbour(1u16, index.to_u16()), WRONG_AUTH)
+    }
+
+    let reply = password_from(mut d, 99u64, neighbour(1u16, 99u16), RIGHT_AUTH)
+
+    assert reply.starts_with("HTTP/1.1 429 ")
+}

@@ -1,0 +1,89 @@
+namespace tunnel_request
+
+priv fn request(server: Option<str>) -> Request fails { WordError } {
+    parse_request(Words { target: ":8000", auth: .None, host_header: .Some("preserve"), name: .Some("docs"), server: server.clone(), qr: .Shown })?
+}
+
+priv fn found(server: Option<str>, token: Option<str>) -> Found {
+    let secret: Option<std.Redacted<str>> = match token {
+        .Some(text) => .Some(std.Redacted.new(text.clone())),
+        .None => .None,
+    }
+    Found { server: server.clone(), token: move secret, login: .None }
+}
+
+priv fn outcome(chosen: Option<str>, saved: Option<str>, token: Option<str>) -> str fails { WordError } {
+    let built: Result<client.Settings, FoundError> = try settings(request(chosen)?, found(saved, token), .Plain)
+    match move built {
+        .Ok(done) => "${done.server.host()} ${done.token.expose()}",
+        .Err(error) => error.text(),
+    }
+}
+
+test "what is missing is named" {
+    let states: Vec<(bool, bool)> = [(true, true), (true, false), (false, true), (false, false)]
+
+    let named = [missing(Held { server, token }) for (server, token) in states]
+
+    assert named == [Option<Missing>.None, .Some(.Token), .Some(.Server), .Some(.ServerAndToken)]
+}
+
+test "each missing value says how to go on" {
+    let cases: Vec<Missing> = [.Server, .Token, .ServerAndToken]
+
+    let shown = [case.advice() for case in cases]
+
+    assert shown == [
+        "error: no server is saved, give --server or run 'w-share config' in a terminal",
+        "error: no token is saved, run 'w-share config' in a terminal",
+        "error: no server and no token are saved, run 'w-share config' in a terminal",
+    ]
+}
+
+test "the server of the option wins over the saved one" {
+    let chosen = "chosen.example"
+
+    let found = outcome(.Some(chosen), .Some("saved.example"), .Some("t"))?
+
+    assert found == "chosen.example t"
+}
+
+test "without the option the saved server is used" {
+    let saved = "saved.example"
+
+    let found = outcome(.None, .Some(saved), .Some("t"))?
+
+    assert found == "saved.example t"
+}
+
+test "a missing token, a missing server and a bad saved server stop" {
+    let token: Option<str> = .None
+
+    let found = [
+        outcome(.None, .Some("saved.example"), token)?,
+        outcome(.None, .None, .Some("t"))?,
+        outcome(.None, .Some("ftp://saved"), .Some("t"))?,
+    ]
+
+    assert found == [
+        "error: no token is saved, run 'w-share config' in a terminal",
+        "error: no server is saved, give --server or run 'w-share config' in a terminal",
+        "error: the saved server is not valid: The address has a scheme that is not supported. Run 'w-share config'",
+    ]
+}
+
+test "the checked words reach the settings" {
+    let words = request(.None)?
+
+    let done = settings(move words, found(.Some("saved.example"), .Some("t")), .Ansi)?
+
+    assert done.target.address() == "http://127.0.0.1:8000"
+    assert done.host_mode == host_header.HostMode.Preserve
+    assert done.qr == welcome.QrChoice.Shown
+    assert done.palette == style.Palette.Ansi
+    let name: str = match done.name {
+        .Some(chosen) => chosen.clone(),
+        .None => "none",
+    }
+    assert name == "docs"
+}

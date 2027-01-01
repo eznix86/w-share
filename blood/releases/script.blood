@@ -1,0 +1,10 @@
+namespace releases
+
+priv fn script_of(answer: Answer, max_bytes: u64) -> str fails { Failure } {
+    if answer.status != 200 { fail .UnexpectedAnswer }
+    if header_count(answer, "Content-Length") == 0 && header_count(answer, "Transfer-Encoding") == 0 { fail .UnexpectedAnswer }
+    if header_count(answer, "Content-Encoding") != 0 { fail .UnexpectedAnswer }
+    if answer.body.len() == 0 || answer.body.len() > max_bytes { fail .UnexpectedAnswer }
+    if answer.body.contains("\u{FFFD}") { fail .UnexpectedAnswer }
+    answer.body.clone()
+}

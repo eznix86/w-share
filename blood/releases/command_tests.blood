@@ -1,0 +1,96 @@
+namespace releases
+
+priv fn product_arguments() -> Vec<str> {
+    curl_arguments(LATEST, 65_536, 3, Settings {}.extra_arguments)
+}
+
+priv fn value_after(arguments: Vec<str>, option: str) -> str {
+    for i in 1..arguments.len() {
+        if arguments[i - 1] == option { return arguments[i].clone() }
+    }
+    ""
+}
+
+test "curl reads no .curlrc, because -q comes first" {
+    let arguments = product_arguments()
+
+    assert arguments[0] == "-q"
+}
+
+test "curl may use https only and follows no redirect itself" {
+    let arguments = product_arguments()
+
+    assert value_after(arguments, "--proto") == "=https"
+    assert !arguments.contains("-L") && !arguments.contains("--location")
+}
+
+test "curl gets the time that is left, the size limit and the address last" {
+    let arguments = product_arguments()
+
+    assert value_after(arguments, "--max-time") == "3"
+    assert value_after(arguments, "--connect-timeout") == "3"
+    assert value_after(arguments, "--max-filesize") == "65536"
+    assert arguments[arguments.len() - 1] == LATEST
+}
+
+test "the real program changes neither the trust nor the address" {
+    let arguments = product_arguments()
+
+    let weakening = ["-k", "--insecure", "--cacert", "--capath", "--resolve", "--connect-to", "--noproxy", "--proxy", "--config", "-K"]
+
+    for option in weakening {
+        assert !arguments.contains(option.clone())
+    }
+}
+
+test "the arguments of a test come before the address and after -q" {
+    let extra: Vec<str> = ["--cacert", "ca.pem"]
+
+    let arguments = curl_arguments(LATEST, 1, 1, extra)
+
+    assert arguments[0] == "-q"
+    assert value_after(arguments, "--cacert") == "ca.pem"
+    assert arguments[arguments.len() - 1] == LATEST
+}
+
+test "curl keeps the proxy and trust settings of the environment" {
+    let variables: Vec<(str, str)> = [
+        ("https_proxy", "http://proxy:3128"),
+        ("CURL_CA_BUNDLE", "/tmp/ca.pem"),
+        ("SSL_CERT_FILE", "/tmp/ca.pem"),
+        ("SSL_CERT_DIR", "/tmp"),
+        ("LC_ALL", "fr_FR.UTF-8"),
+        ("HOME", "/home/someone"),
+    ]
+
+    let kept = child_environment(variables)
+
+    let expected: Vec<str> = [
+        "https_proxy=http://proxy:3128",
+        "CURL_CA_BUNDLE=/tmp/ca.pem",
+        "SSL_CERT_FILE=/tmp/ca.pem",
+        "SSL_CERT_DIR=/tmp",
+        "HOME=/home/someone",
+        "LC_ALL=C",
+    ]
+    assert kept == expected
+}
+
+test "curl is not given the w-share token" {
+    let variables: Vec<(str, str)> = [("W_SHARE_TOKEN", "not-a-real-token"), ("HOME", "/home/someone")]
+
+    let kept = child_environment(variables)
+
+    let expected: Vec<str> = ["HOME=/home/someone", "LC_ALL=C"]
+    assert kept == expected
+}
+
+test "curl is stopped shortly after the time that is left" {
+    provide { std.sys.Env.Empty } {
+        let command = curl_command(LATEST, 1, 1_500_000_000, [])
+
+        assert command.program == "curl"
+        assert value_after(command.args, "--max-time") == "2"
+        assert command.timeout_ns == 1_750_000_000
+    }
+}

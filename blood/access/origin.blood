@@ -1,0 +1,13 @@
+namespace access
+
+pub fn origin_allowed(origin: Option<str>, domain: str) -> bool {
+    let .Some(text) = origin else { return true }
+    try {
+        let url = std.url.parse(text)?
+        let authority = url.host.clone()
+        if url.port is .Some(port) { authority.push(":$port") }
+        std.text.eq_ignore_ascii_case(authority, domain)
+    } catch {
+        std.Malformed { .. } => false
+    }
+}

@@ -1,0 +1,91 @@
+namespace server
+
+priv fn waiting_answer(mut server: Server) -> std.os.Fd needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    Faults.stall_sends(true)
+    say(client, "finish:bad gateway")?
+    turns(mut server, 1u64)?
+    client
+}
+
+test "a stop signal with a waiting answer sends it before the server ends" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = waiting_answer(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Signals.Test.inject(.Term)
+        let waiting = turn(mut server)?
+        Faults.stall_sends(false)
+        turns(mut server, 1u64)?
+        let heard = hear(client)
+        std.sys.Net.shutdown_write(client)?
+
+        let running = turn(mut server)?
+
+        assert waiting
+        assert heard_text(heard) == "bad gateway"
+        assert heard.closed
+        assert !running
+        assert count_of(Script.events(), "stopping") == 1u64
+    }
+}
+
+test "a stopping server accepts no new connection" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = waiting_answer(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        let port = port_of(server)?
+        std.sys.Signals.Test.inject(.Term)
+        turns(mut server, 1u64)?
+        let refused = false
+
+        try {
+            let late = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            std.sys.Net.close_quiet(move late)
+        } catch {
+            std.sys.IoError { .. } => refused = true,
+        }
+
+        assert refused
+    }
+}
+
+test "a stopping server waits exactly the grace time for a stalled client" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = waiting_answer(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Signals.Test.inject(.Term)
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(STOP_GRACE_NS - SECOND)
+        let early = turn(mut server)?
+        std.sim.ClockCtrl.advance(SECOND)
+
+        let late = turn(mut server)?
+
+        assert early
+        assert !late
+    }
+}
+
+test "a second signal ends at once" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = waiting_answer(mut server)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Signals.Test.inject(.Term)
+        turns(mut server, 1u64)?
+        std.sys.Signals.Test.inject(.Int)
+
+        let running = turn(mut server)?
+
+        assert !running
+    }
+}

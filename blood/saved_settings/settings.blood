@@ -1,0 +1,30 @@
+namespace saved_settings
+
+@derive(std.Show)
+pub struct Settings {
+    pub server: Option<str> = .None,
+    pub token: Option<std.Redacted<str>> = .None,
+}
+
+@derive(Copy, std.Show)
+pub enum Problem {
+    NoHome,
+    Unreadable { kind: std.sys.IoKind },
+    NotJson,
+    WrongShape,
+}
+
+@derive(std.Show)
+pub enum Reading {
+    Saved { settings: Settings },
+    Missing,
+    Unusable { problem: Problem },
+}
+
+pub fn Reading.settings(move reading: Reading) -> Settings {
+    match move reading {
+        .Saved { settings } => move settings,
+        .Missing => Settings {},
+        .Unusable { .. } => Settings {},
+    }
+}

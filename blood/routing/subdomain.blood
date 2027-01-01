@@ -1,0 +1,13 @@
+namespace routing
+
+pub fn subdomain_of(host: str, domain: str) -> Option<str> ensures { r => !(r is .Some(label)) || label.len() > 0u64 } {
+    let lowered = std.text.ascii_lower_str(host)
+    let end = std.text.find(lowered, ":") ?? lowered.len()
+    let without_port = lowered[0u64..end].clone()
+    let name = std.text.strip_suffix(without_port, ".") ?? without_port.clone()
+    let suffix = ".${std.text.ascii_lower_str(domain)}"
+    if !std.text.ends_with(name, suffix) { return .None }
+    let label = std.text.strip_suffix(name, suffix) ?? ""
+    if label.len() == 0u64 { return .None }
+    .Some(label)
+}

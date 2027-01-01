@@ -1,0 +1,15 @@
+namespace addresses
+
+fn target_refusal(text: str) -> Option<AddressError> {
+    match try parse_target(text) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}
+
+fn server_refusal(text: str) -> Option<AddressError> {
+    match try parse_server(text) {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error),
+    }
+}

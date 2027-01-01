@@ -1,0 +1,93 @@
+namespace lifecycle_model
+
+@derive(std.Eq, std.Hash)
+priv struct State {
+    world: World,
+    broken: Option<Rule>,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Pred {
+    Waiting { request: u64 },
+    Settled { request: u64 },
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Law {
+    Time,
+}
+
+@derive(Copy)
+priv struct Small {
+    limits: Limits,
+}
+
+priv fn state_of(limits: Limits, world: World) -> State {
+    State { world: retired(world), broken: broken_rule(limits, world) }
+}
+
+impl verify.Named<Act> for Small {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Register { slot, name } => "register $slot ${name_text(name)}"
+            .Drop { slot } => "drop $slot"
+            .Ask { visitor, slot } => "ask $visitor $slot"
+            .Open { visitor, slot } => "open $visitor $slot"
+            .HangUp { visitor } => "hang up $visitor"
+            .VisitorSends { visitor } => "visitor sends $visitor"
+            .Answer { from, request } => "answer ${from.slot}.${from.life} r$request"
+            .ClientSends { from, request } => "client sends ${from.slot}.${from.life} r$request"
+            .ClientCloses { from, request } => "client closes ${from.slot}.${from.life} r$request"
+            .Tick => "tick"
+        }
+    }
+}
+
+impl verify.Model<State, Act> for Small {
+    fn init(m: Self, mut out: Vec<State>) {
+        out.push(state_of(m.limits, empty_world()))
+    }
+    fn actions(_m: Self, s: State, mut out: Vec<Act>) {
+        for act in every_act(s.world) {
+            out.push(act)
+        }
+    }
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let (world, _) = after(m.limits, s.world, a)
+        .Some(state_of(m.limits, world))
+    }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.broken is .Some(rule) { broken.push(verify.FailureId.invariant("state", .Custom(rule_name(rule)))) }
+    }
+}
+
+priv fn rule_name(rule: Rule) -> str {
+    match rule {
+        .AnswerCount => "answer count"
+        .OtherTunnel => "answer from another tunnel"
+        .DroppedTunnel => "waits for a dropped tunnel"
+        .TunnelLimit => "tunnel limit"
+        .SocketLimit => "socket limit"
+        .TotalLimit => "total limit"
+        .NameTwice => "name held twice"
+        .CodeDiffers => "code differs"
+    }
+}
+
+impl verify.Temporal<State, Act, Pred, Law> for Small {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .Waiting { request } => s.world.records[request].phase is .Waiting { age: _ }
+            .Settled { request } => !(s.world.records[request].phase is .Waiting { age: _ })
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        if a == Act.Tick { .Some(.Time) } else { .None }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for request in 0u64..REQUESTS {
+            props.push(.LeadsTo { trigger: .Waiting { request }, response: .Settled { request } })
+        }
+        fair.push(.Weak { law: .Time })
+    }
+}

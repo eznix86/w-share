@@ -1,0 +1,38 @@
+namespace saved_settings
+
+priv const LARGEST_FILE: u64 = 65_536u64
+
+pub fn load() -> Reading needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = places.Home.parse(std.sys.Env.var("HOME")) else { return .Unusable { problem: .NoHome } }
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(home.settings_file(), LARGEST_FILE)?
+        parse_settings(bytes.view_of())
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .NotFound { .Missing } else { .Unusable { problem: .Unreadable { kind } } },
+    }
+}
+
+priv fn parse_settings(bytes: [u8]) -> Reading {
+    let document = try {
+        std.json.Value.parse_bytes(bytes)?
+    } catch {
+        std.json.Bad { .. } => return .Unusable { problem: .NotJson },
+    }
+    if !document.is_object() { return .Unusable { problem: .WrongShape } }
+    let settings = Settings {}
+    if document.get_view("server") is .Some(value) {
+        let .Some(server) = filled_text(value) else { return .Unusable { problem: .WrongShape } }
+        settings.server = .Some(server)
+    }
+    if document.get_view("token") is .Some(value) {
+        let .Some(token) = filled_text(value) else { return .Unusable { problem: .WrongShape } }
+        settings.token = .Some(std.Redacted.new(token))
+    }
+    .Saved { settings: move settings }
+}
+
+priv fn filled_text(value: std.json.Value) -> Option<str> {
+    let .Some(text) = value.as_str() else { return .None }
+    if text.is_empty() { return .None }
+    .Some(text)
+}

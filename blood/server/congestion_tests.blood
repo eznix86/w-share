@@ -1,0 +1,94 @@
+namespace server
+
+test "a queue exactly at the high mark is not reported as congested" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded_tunnel(mut server, CONGESTION_MARKS.above)?
+        defer std.sys.Net.close_quiet(move client)
+
+        turns(mut server, 2u64)?
+
+        assert count_of(Script.events(), "congested 1 true") == 0u64
+    }
+}
+
+test "congestion is reported once above the high mark and once below the low mark" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = flooded_tunnel(mut server, CONGESTION_MARKS.above + 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 3u64)?
+        let raised = count_of(Script.events(), "congested 1 true")
+        drain_by(mut server, CONGESTION_MARKS.above + 1u64 - CONGESTION_MARKS.below)?
+        let at_low_mark = count_of(Script.events(), "congested 1 false")
+
+        drain_by(mut server, 1u64)?
+        turns(mut server, 2u64)?
+
+        assert raised == 1u64
+        assert at_low_mark == 0u64
+        assert count_of(Script.events(), "congested 1 false") == 1u64
+        assert count_of(Script.events(), "congested 1 true") == 1u64
+    }
+}
+
+priv fn small_total() -> Limits {
+    let limits = Limits.standard()
+    limits.waiting_per_visitor = 1_000u64
+    limits.waiting_total = 1_000u64
+    limits
+}
+
+test "a total exactly at the limit drops nobody" {
+    provide { Simulated } {
+        let server = started_with(small_total())?
+        defer close_server(move server)
+        let big = flooded(server, 700u64)?
+        defer std.sys.Net.close_quiet(move big)
+        let small = flooded(server, 300u64)?
+        defer std.sys.Net.close_quiet(move small)
+
+        turns(mut server, 3u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+        assert count_of(Script.events(), "disconnected 2") == 0u64
+    }
+}
+
+test "a total above the limit drops the connection that has been still the longest" {
+    provide { Simulated } {
+        let server = started_with(small_total())?
+        defer close_server(move server)
+        let stale = flooded(server, 300u64)?
+        defer std.sys.Net.close_quiet(move stale)
+        turns(mut server, 2u64)?
+        std.sim.ClockCtrl.advance(SECOND)
+        let fresh = flooded(server, 701u64)?
+        defer std.sys.Net.close_quiet(move fresh)
+
+        turns(mut server, 2u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 1u64
+        assert count_of(Script.events(), "disconnected 2") == 0u64
+    }
+}
+
+test "a tunnel keeps its waiting bytes while a visitor has some" {
+    provide { Simulated } {
+        let server = started_with(small_total())?
+        defer close_server(move server)
+        let tunnel = flooded_tunnel(mut server, 900u64)?
+        defer std.sys.Net.close_quiet(move tunnel)
+        turns(mut server, 1u64)?
+        std.sim.ClockCtrl.advance(SECOND)
+        let visitor = flooded(server, 101u64)?
+        defer std.sys.Net.close_quiet(move visitor)
+
+        turns(mut server, 2u64)?
+
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+        assert count_of(Script.events(), "disconnected 2") == 1u64
+    }
+}

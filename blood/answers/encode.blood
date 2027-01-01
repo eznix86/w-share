@@ -1,0 +1,30 @@
+namespace answers
+
+pub fn encoded(move response: http1.server.Response, framing: Framing) -> (u16, Vec<u8>) {
+    if framing.reply is .HeadOnly && !declares_length(response.headers) && response.body.len() > 0u64 {
+        response.headers.push(http1.Header { name: "content-length", value: "${response.body.len()}" })
+    }
+    try { (response.status, http1.server.encode(response, framing.reply, framing.persistence)?) } catch {
+        http1.server.EncodeError.BadStatus { .. }
+        | http1.server.EncodeError.BadHeaderName { .. }
+        | http1.server.EncodeError.BadHeaderValue { .. }
+        | http1.server.EncodeError.BadAcceptKey => (502u16, bad_gateway(framing))
+    }
+}
+
+priv fn declares_length(fields: Vec<http1.Header>) -> bool {
+    for header in fields {
+        if headers.same_name(header.name, "content-length") { return true }
+    }
+    false
+}
+
+priv fn bad_gateway(framing: Framing) -> Vec<u8> {
+    let response = plain(502u16, "Bad gateway")
+    try { http1.server.encode(response, framing.reply, framing.persistence)? } catch {
+        http1.server.EncodeError.BadStatus { .. }
+        | http1.server.EncodeError.BadHeaderName { .. }
+        | http1.server.EncodeError.BadHeaderValue { .. }
+        | http1.server.EncodeError.BadAcceptKey => []
+    }
+}

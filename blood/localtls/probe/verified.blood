@@ -1,0 +1,53 @@
+namespace probe
+
+priv fn open_verified(host: str, ca_path: str, port: u16) -> tls.io.Stream needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, tls.Tls } fails { tls.Error } {
+    let pem = std.sys.Fs.read(ca_path) catch {
+        fault => fail tls.Error.Io { fault }
+    }
+    let roots = tls.TrustStore.from_pem(pem.view_of())?
+    let server_name = tls.ServerName.parse(host) catch {
+        tls.BadServerName {} => fail tls.Error.Disabled
+    }
+    let config = tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }
+    let fd = dial(port) catch {
+        fault => fail tls.Error.Io { fault }
+    }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        fault => {
+            std.sys.Net.close(move fd) ?? ()
+            fail tls.Error.Io { fault }
+        }
+    }
+    let poller = std.sys.Poll.open() catch {
+        fault => {
+            std.sys.Net.close(move fd) ?? ()
+            fail tls.Error.Io { fault }
+        }
+    }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let started = tls.io.Handshake.client_manual(move config, move fd, [0; 32], std.sys.Clock.wall())?
+    loop (current: tls.io.Handshake = started) {
+        match current.advance()? {
+            .Open { stream } => break stream
+            .Waiting { hs } => {
+                if !wait_for(mut poller, mut events, hs.borrow_fd(), hs.wants_write()) {
+                    hs.close()
+                    fail tls.Error.Truncated { at: .ServerHello }
+                }
+                continue(hs)
+            }
+        }
+    }
+}
+
+priv fn verified(host: str, ca_path: str, port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
+    match try { open_verified(host, ca_path, port)? } {
+        .Ok(stream) => {
+            let (done, outcome) = exchange(move stream, get_request(host).view_of(), CHUNK)?
+            done.close()
+            report("verified", outcome)?
+        }
+        .Err(failure) => say("verified refused $failure")?
+    }
+}

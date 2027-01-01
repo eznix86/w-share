@@ -1,0 +1,21 @@
+Package {
+    name: "server_wire_probe"
+    src: "."
+    entry: "server_wire_probe.main"
+    caps: [.Fs, .Net, .Random, .Clock, .Env, .Process, .Scheduler, .Stdio]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "lookup.system", caps: [.Net, .Process, .Scheduler] }
+        Dep { name: "masks", caps: [.Random] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "server_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+    ]
+}

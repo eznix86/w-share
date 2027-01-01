@@ -1,0 +1,55 @@
+namespace releases
+
+priv const USER_AGENT: str = "w-share"
+priv const PROCESS_GRACE_NS: u64 = 250_000_000
+priv const NANOS_PER_SECOND: u64 = 1_000_000_000
+
+priv fn curl_arguments(url: str, max_bytes: u64, seconds: u64, extra: Vec<str>) -> Vec<str> {
+    let arguments: Vec<str> = [
+        "-q",
+        "--proto",
+        "=https",
+        "--http1.1",
+        "--globoff",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--include",
+        "--suppress-connect-headers",
+        "--user-agent",
+        USER_AGENT.clone(),
+        "--connect-timeout",
+        "$seconds",
+        "--max-time",
+        "$seconds",
+        "--max-filesize",
+        "$max_bytes",
+        "--write-out",
+        "\n%{http_code} %{redirect_url}",
+    ]
+    for argument in extra { arguments.push(argument.clone()) }
+    arguments.push(url.clone())
+    arguments
+}
+
+priv fn child_environment(variables: Vec<(str, str)>) -> Vec<str> {
+    let kept: Vec<str> = []
+    for variable in variables {
+        match variable.0 {
+            "W_SHARE_TOKEN" | "LC_ALL" => continue
+            _ => {}
+        }
+        kept.push("${variable.0}=${variable.1}")
+    }
+    kept.push("LC_ALL=C")
+    kept
+}
+
+priv fn curl_command(url: str, max_bytes: u64, left_ns: u64, extra: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let seconds = (left_ns + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND
+    let command = std.sys.command("curl")
+    command.args = curl_arguments(url, max_bytes, seconds, extra)
+    command.env = .Some(child_environment(std.sys.Env.vars()))
+    command.timeout_ns = left_ns + PROCESS_GRACE_NS
+    command
+}

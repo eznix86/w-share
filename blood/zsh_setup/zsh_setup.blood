@@ -1,0 +1,44 @@
+namespace zsh_setup
+
+priv const START: str = "# w-share completions"
+priv const END: str = "# end w-share completions"
+priv const INSTALLED_LINES: str = "fpath=($$HOME/.zsh/completions $$fpath)\nautoload -Uz compinit\ncompinit"
+
+pub enum Edit {
+    Unchanged,
+    Changed { text: str },
+    Unterminated,
+    Altered,
+}
+
+pub fn without_block(text: str) -> Edit {
+    let kept: Vec<str> = []
+    let inner: Vec<str> = []
+    let inside = false
+    let removed = false
+    let altered = false
+    let cut_to_end = false
+    for line in std.text.split(text, "\n") {
+        let content = line.trim()
+        if content == START {
+            if inside { return .Unterminated }
+            inside = true
+            inner.clear()
+        } else if !inside {
+            kept.push(line.clone())
+            cut_to_end = false
+        } else if content == END {
+            if std.text.join(inner, "\n") != INSTALLED_LINES { altered = true }
+            inside = false
+            removed = true
+            cut_to_end = true
+        } else {
+            inner.push(content)
+        }
+    }
+    if inside { return .Unterminated }
+    if altered { return .Altered }
+    if !removed { return .Unchanged }
+    if cut_to_end && !kept.is_empty() { kept.push("") }
+    .Changed { text: std.text.join(kept, "\n") }
+}

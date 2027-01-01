@@ -1,0 +1,20 @@
+namespace watermark
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Level {
+    Low,
+    High,
+}
+
+@derive(Copy)
+pub struct Marks {
+    pub above: u64,
+    pub below: u64,
+}
+
+pub fn crossed(level: Level, amount: u64, marks: Marks) -> Option<Level> requires marks.below <= marks.above {
+    match level {
+        .Low => if amount > marks.above { .Some(.High) } else { .None },
+        .High => if amount < marks.below { .Some(.Low) } else { .None },
+    }
+}

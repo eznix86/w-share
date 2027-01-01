@@ -1,0 +1,51 @@
+namespace host_header
+
+pub type HostText = str where self.len() > 0u64
+
+@derive(std.Eq)
+pub enum HostMode {
+    Rewrite,
+    Preserve,
+    Fixed { host: HostText },
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct BadHostMode {}
+
+pub fn BadHostMode.text(error: BadHostMode) -> str {
+    "--host-header must be rewrite, preserve or a host like example.com or example.com:8080"
+}
+
+pub fn parse_host_mode(option: str) -> HostMode fails { BadHostMode } {
+    let trimmed = std.text.trim(option)
+    match trimmed {
+        "" | "rewrite" => .Rewrite
+        "preserve" => .Preserve
+        _ => {
+            if !is_host_text(trimmed) { fail BadHostMode {} }
+            .Fixed { host: HostText(trimmed.clone()) }
+        }
+    }
+}
+
+pub fn forward_host(mode: HostMode, target_host: HostText, forwarded: Option<str>) -> str ensures { r => r.len() > 0u64 } {
+    match mode {
+        .Fixed { host } => host.clone()
+        .Preserve => match forwarded {
+            .Some(host) if http1.parse_authority(host) is .Some(_) => host.clone()
+            _ => target_host.clone()
+        }
+        .Rewrite => target_host.clone()
+    }
+}
+
+priv fn is_host_text(text: str) -> bool {
+    for index in 0u64..text.len() {
+        let byte = text.byte(index)
+        if !(std.text.is_ascii_alnum(byte) || byte == '.' || byte == '-' || byte == ':' || byte == '[' || byte == ']') {
+            return false
+        }
+    }
+    let .Some(authority) = http1.parse_authority(text) else { return false }
+    text.len() - authority.name.len() <= 6u64
+}

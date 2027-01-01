@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "REGISTER_FAILED",
+  "message": "Requested name is already in use"
+}

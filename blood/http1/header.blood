@@ -1,0 +1,15 @@
+namespace http1
+
+pub fn parse_header(line: [u8]) -> Option<Header> {
+    let .Some(colon) = std.bytes.find_byte_opt(line, ':') else { return .None }
+    let name = line[0..colon]
+    let value = headers.trim_blanks(line[colon + 1..line.len])
+    if !headers.is_token(name) || !headers.is_field_text(value) { return .None }
+    let .Some(name) = ascii_or_utf8(name) else { return .None }
+    .Some(Header { name, value: headers.latin1_text(value) })
+}
+
+priv fn ascii_or_utf8(bytes: [u8]) -> Option<str> {
+    let text: Option<str> = try std.bytes.to_str(bytes)
+    text
+}

@@ -1,0 +1,74 @@
+namespace server_link
+
+priv const CLOSE_NORMAL: u16 = 1000u16
+priv const PONG_OVERHEAD: u64 = 6u64
+
+priv fn normal_close() -> websocket.CloseStatus {
+    .Status { code: CLOSE_NORMAL, reason: "" }
+}
+
+priv fn give_up(mut link: ServerLink, move status: websocket.CloseStatus, outcome: reconnect.Outcome, now_ns: u64) needs { masks.Masks } {
+    leave(mut link, move status, .Failed { outcome }, now_ns)
+}
+
+priv fn leave(mut link: ServerLink, move status: websocket.CloseStatus, end: End, now_ns: u64) needs { masks.Masks } {
+    link.stage = .Flushing { end, until_ns: now_ns.saturating_add(link.limits.close_wait_ns) }
+    send_close(mut link, move status)
+}
+
+priv fn send_text(mut link: ServerLink, message: protocol.ClientMessage, ceiling: u64) -> Sent needs { masks.Masks } {
+    let .Some(mask) = masks.Masks.next_mask() else {
+        finish(mut link, .Failed { outcome: .ConnectionLost })
+        return .NoRoom
+    }
+    let text = protocol.encode_client_message(message)
+    queue_within(mut link, websocket.encode_client_text(text, mask).view_of(), ceiling)
+}
+
+priv fn send_pong(mut link: ServerLink, payload: [u8]) needs { masks.Masks } {
+    let ceiling = link.limits.queued_bytes
+    if link.out.queued() + PONG_OVERHEAD + payload.len > ceiling { return }
+    let .Some(mask) = masks.Masks.next_mask() else {
+        finish(mut link, .Failed { outcome: .ConnectionLost })
+        return
+    }
+    let frame: Vec<u8> = try { websocket.encode_client_pong(payload, mask)? } catch {
+        websocket.ControlTooLong { .. } => []
+    }
+    let _ = queue_within(mut link, frame.view_of(), ceiling)
+}
+
+priv fn send_close(mut link: ServerLink, move status: websocket.CloseStatus) needs { masks.Masks } {
+    let .Some(mask) = masks.Masks.next_mask() else {
+        finish(mut link, .Failed { outcome: .ConnectionLost })
+        return
+    }
+    link.out.push(close_frame(move status, mask).view_of())
+}
+
+priv fn close_frame(move status: websocket.CloseStatus, mask: [u8; 4]) -> Vec<u8> {
+    try { websocket.encode_client_close(status, mask)? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => plain_close_frame(mask)
+    }
+}
+
+priv fn plain_close_frame(mask: [u8; 4]) -> Vec<u8> {
+    try { websocket.encode_client_close(.NoStatus, mask)? } catch {
+        websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => []
+    }
+}
+
+priv fn queue_within(mut link: ServerLink, frame: [u8], ceiling: u64) -> Sent {
+    if link.out.queued() + frame.len > ceiling { return .NoRoom }
+    link.out.push(frame)
+    .Queued
+}
+
+priv fn end_when_flushed(mut link: ServerLink) {
+    if link.stage is .Flushing { end, .. } && link.out.queued() == 0u64 { link.stage = .Ended { end } }
+}
+
+priv fn finish(mut link: ServerLink, end: End) {
+    link.out.clear()
+    link.stage = .Ended { end }
+}

@@ -1,0 +1,6 @@
+namespace session_end
+
+test "a stop ends with the shell status of its signal" {
+    assert StopSignal.Interrupt.exit_code() == 130u8
+    assert StopSignal.Terminate.exit_code() == 143u8
+}

@@ -1,0 +1,200 @@
+namespace tunnel_start
+
+priv const FILE: str = "/h/.config/w-share/config.json"
+priv const SAVED: str = "{\"server\":\"https://saved.example\",\"token\":\"saved-token\"}"
+priv const MARKER: str = "marker-4d10"
+
+priv layer NoNewRelease: releases.Releases {
+    fn latest() -> versions.Version fails { releases.Failure } { fail releases.Failure.NoNetwork }
+    fn installer() -> str fails { releases.Failure } { fail releases.Failure.NoNetwork }
+}
+
+priv struct Given {
+    file: Option<str> = .Some(SAVED),
+    server: Option<str> = .None,
+    auth: Option<str> = .None,
+    replies: Vec<prompts.Reply> = [],
+    reach: server_check.Reach = .Reached,
+}
+
+priv struct Ran {
+    code: u8,
+    errors: str,
+    asked: str,
+    checks: str,
+    client: str,
+    file: str,
+}
+
+priv fn request(server: Option<str>, auth: Option<str>) -> tunnel_request.Request fails { tunnel_request.WordError } {
+    tunnel_request.parse_request(tunnel_request.Words { target: ":8000", auth: auth.clone(), host_header: .None, name: .None, server: server.clone(), qr: .Hidden })?
+}
+
+priv fn ran(move given: Given) -> Ran fails { std.sys.IoError, std.Malformed, tunnel_request.WordError } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, saved_settings.FolderRights.Ignored, NoNewRelease } {
+        let Given { file, server, auth, replies, reach } = move given
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.config/w-share")?
+        if file is .Some(text) { std.sys.write_text(FILE, text)? }
+        let code = 0u8
+        let asked: str = ""
+        let checks: str = ""
+        let seen: str = ""
+        provide { prompts.Prompts.Scripted(replies), server_check.ServerCheck.Answering(reach, .Accepted, MARKER), client.Client.Recording(7u8) } {
+            code = run("1.0.0", request(server, auth)?, .Plain)
+            asked = prompts.PromptsShown.seen()
+            checks = server_check.ServerChecks.asked()
+            seen = client.ClientRuns.seen()
+        }
+        let kept: str = if std.sys.Fs.exists(FILE)? { std.sys.Fs.read_text(FILE)? } else { "no file" }
+        Ran { code, errors: std.sys.Stdio.Capture.stderr_text()?, asked, checks, client: seen, file: kept }
+    }
+}
+
+priv fn settings_file(server: str, token: str) -> str {
+    "{\n  \"server\": \"$server\",\n  \"token\": \"$token\"\n}\n"
+}
+
+test "saved settings start the client without a question and give its exit code" {
+    let given = Given {}
+
+    let result = ran(move given)?
+
+    assert result.code == 7u8
+    assert result.asked == ""
+    assert result.client == """
+        server saved.example:443
+        token saved-token
+        target http://127.0.0.1:8000
+        host rewrite
+        login open
+        name any
+        no qr
+
+        """
+    assert result.file == SAVED
+}
+
+test "the server of the option is saved with the saved token and used" {
+    let given = Given { server: .Some(" new.example ") }
+
+    let result = ran(move given)?
+
+    assert result.client.starts_with("server new.example:443\ntoken saved-token\n")
+    assert result.file == settings_file("new.example", "saved-token")
+}
+
+test "a missing token runs the whole setup and the option still decides the server" {
+    let given = Given {
+        file: .None,
+        server: .Some("new.example"),
+        replies: [.Typed { text: "typed.example" }, .Typed { text: MARKER }],
+    }
+
+    let result = ran(move given)?
+
+    assert result.asked.starts_with("? Your w-share server URL (https://share.domain.tld) [new.example]\n")
+    assert result.client.starts_with("server new.example:443\ntoken $MARKER\n")
+    assert result.file == settings_file("typed.example", MARKER)
+}
+
+test "a missing server and token are asked, checked, saved and used" {
+    let given = Given { file: .None, replies: [.Typed { text: "typed.example" }, .Typed { text: MARKER }] }
+
+    let result = ran(move given)?
+
+    assert result.checks == "reach typed.example:443\nauthenticate typed.example:443\n"
+    assert result.client.starts_with("server typed.example:443\ntoken $MARKER\n")
+    assert result.code == 7u8
+}
+
+test "a setup that fails its check starts no client and saves nothing" {
+    let given = Given { file: .None, replies: [.Typed { text: "typed.example" }], reach: .Unreachable }
+
+    let result = ran(move given)?
+
+    assert result.code == 1u8
+    assert result.errors == "Server is not reachable: Unable to reach server\n"
+    assert result.client == ""
+    assert result.file == "no file"
+}
+
+test "without a terminal the message names what is missing" {
+    let cases: Vec<(Option<str>, str)> = [
+        (.None, "error: no server and no token are saved, run 'w-share config' in a terminal\n"),
+        (.Some("{\"server\":\"https://saved.example\"}"), "error: no token is saved, run 'w-share config' in a terminal\n"),
+        (.Some("{\"token\":\"saved-token\"}"), "error: no server is saved, give --server or run 'w-share config' in a terminal\n"),
+    ]
+
+    for (file, expected) in cases {
+        let result = ran(Given { file: file.clone(), replies: [.NoTerminalHere] })?
+
+        assert result.code == 1u8
+        assert result.errors == expected
+    }
+}
+
+test "a cancelled setup ends with exit code 1" {
+    let given = Given { file: .None, replies: [.CancelledHere] }
+
+    let result = ran(move given)?
+
+    assert result.code == 1u8
+    assert result.errors == "Cancelled\n"
+}
+
+test "asked credentials come after the server and the token" {
+    let given = Given {
+        file: .None,
+        auth: .Some(""),
+        replies: [
+            .Typed { text: "typed.example" },
+            .Typed { text: MARKER },
+            .Typed { text: "me" },
+            .Typed { text: "pw" },
+        ],
+    }
+
+    let result = ran(move given)?
+
+    assert result.client.contains("login me pw\n")
+    let token_at = std.text.find(result.asked, "Your Auth token") ?? 0u64
+    let name_at = std.text.find(result.asked, "Basic Auth username") ?? 0u64
+    assert token_at > 0u64 && name_at > token_at
+}
+
+test "cancelled credentials start no client" {
+    let given = Given { auth: .Some(""), replies: [.CancelledHere] }
+
+    let result = ran(move given)?
+
+    assert result.code == 1u8
+    assert result.errors == "Cancelled\n"
+    assert result.client == ""
+}
+
+test "a server that cannot be saved stops before any question" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, saved_settings.FolderRights.Ignored, NoNewRelease } {
+        std.sys.Env.Test.set("HOME", "relative")
+        let asked: str = ""
+        let code = 0u8
+        provide { prompts.Prompts.Scripted([]), server_check.ServerCheck.Answering(.Reached, .Accepted, MARKER), client.Client.Recording(0u8) } {
+            code = run("1.0.0", request(.Some("new.example"), .None)?, .Plain)
+            asked = prompts.PromptsShown.seen()
+        }
+
+        assert code == 1u8
+        assert asked == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "error: could not save the server: HOME must be set to an absolute path\n"
+    }
+}
+
+test "the intro with the version is on stdout before anything else" {
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, NoNewRelease } {
+        greet("1.2.3", .Plain)
+
+        let shown = std.sys.Stdio.Capture.stdout_text()?
+
+        assert shown.contains("v1.2.3\n")
+    }
+}

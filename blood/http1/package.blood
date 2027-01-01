@@ -1,0 +1,5 @@
+Package {
+    name: "http1"
+    caps: []
+    deps: [Dep { name: "headers", caps: [] }]
+}

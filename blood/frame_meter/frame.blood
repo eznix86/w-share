@@ -1,0 +1,20 @@
+namespace frame_meter
+
+priv fn head_length(head: [u8]) -> u64 {
+    if head.len() < 2u64 { return 2u64 }
+    let short = head[1u64] & 0x7fu8
+    let extended: u64 = if short == 126u8 { 2u64 } else if short == 127u8 { 8u64 } else { 0u64 }
+    let mask: u64 = if head[1u64] >= 0x80u8 { 4u64 } else { 0u64 }
+    2u64 + extended + mask
+}
+
+priv fn payload_length(head: [u8]) -> u64 {
+    let short = head[1u64] & 0x7fu8
+    if short < 126u8 { return short.to_u64() }
+    let digits: u64 = if short == 126u8 { 2u64 } else { 8u64 }
+    let length: u64 = 0u64
+    for index in 0u64..digits {
+        length = length * 256u64 + head[2u64 + index].to_u64()
+    }
+    length
+}

@@ -1,0 +1,82 @@
+namespace engine
+
+priv const OK_FIVE: str = "HTTP/1.1 200 \r\nContent-Length: 5\r\n\r\nhello"
+
+test "the health path of the root domain answers the status JSON" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/health", ""))
+
+    assert sent_to(outputs, 1u64) == "HTTP/1.1 200 \r\ncontent-type: application/json;charset=utf-8\r\nContent-Length: 89\r\n\r\n{\"ok\":true,\"message\":\"w-share server is running\",\"websocket\":\"/ws\",\"domain\":\"share.test\"}"
+}
+
+test "another path of the root domain is the 404 page, not cached" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/nothing?secret=1", ""))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 404 \r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\n")
+    assert sent_to(outputs, 1u64).contains("This page isn't being shared anymore")
+}
+
+test "an unknown subdomain is the 404 page and is logged without the query" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("nobody.share.test", "/x?token=abc", ""))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 404 \r\n")
+    assert logs(outputs) == "{\"level\":30,\"event\":\"subdomain_not_found\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"nobody\",\"path\":\"/x\",\"msg\":\"Tunnel subdomain not found\"}\n"
+}
+
+test "a request for a tunnel reaches it with the forwarded headers" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, get("alpha.share.test", "/a?b=1", "X-Kept: yes\r\nKeep-Alive: 5\r\n"))
+
+    assert messages_to(outputs, 1u64) == "{\"type\":\"request\",\"id\":\"r1\",\"method\":\"GET\",\"path\":\"/a?b=1\",\"headers\":{\"x-kept\":\"yes\",\"x-forwarded-host\":\"alpha.share.test\",\"x-forwarded-proto\":\"http\",\"x-forwarded-port\":\"80\"}}\n"
+    assert sent_to(outputs, 2u64) == ""
+}
+
+test "the answer of the tunnel reaches the browser and keeps the connection" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    let outputs = reply(mut d, id, "hello")
+
+    assert sent_to(outputs, 2u64) == OK_FIVE
+    assert !finished(outputs, 2u64)
+}
+
+test "a request that asks to close is answered with Close and finished" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, get("alpha.share.test", "/", "Connection: close\r\n"))
+
+    let outputs = reply(mut d, id, "hello")
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello"
+    assert finished(outputs, 2u64)
+}
+
+test "an HTTP/1.0 request is closed even when it asks to keep alive" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, "GET / HTTP/1.0\r\nHost: alpha.share.test\r\nConnection: keep-alive\r\n\r\n")
+
+    let outputs = reply(mut d, id, "hello")
+
+    assert sent_to(outputs, 2u64).contains("\r\nConnection: close\r\n")
+    assert finished(outputs, 2u64)
+}
+
+test "HEAD carries the content length of the tunnel and no body" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, "HEAD / HTTP/1.1\r\nHost: alpha.share.test\r\n\r\n")
+    let response = protocol.TunnelResponse { id: protocol.RequestId(id.clone()), status: 200u16, headers: [], body: std.bytes.of_str("ignored"), content_length: .Some(1234u64) }
+
+    let outputs = say(mut d, 1u64, .Response { response: move response })
+
+    assert sent_to(outputs, 2u64) == "HTTP/1.1 200 \r\nContent-Length: 1234\r\n\r\n"
+}

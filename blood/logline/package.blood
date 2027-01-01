@@ -1,0 +1,8 @@
+Package {
+    name: "logline"
+    caps: []
+    deps: [
+        Dep { name: "loglevel", caps: [] }
+        Dep { name: "visible", caps: [] }
+    ]
+}

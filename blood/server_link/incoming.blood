@@ -1,0 +1,86 @@
+namespace server_link
+
+priv fn log_in(mut link: ServerLink, move login: Login, now_ns: u64) needs { masks.Masks } {
+    let (asked, message): (Asked, protocol.ClientMessage) = match move login {
+        .Tunnel { token, auth, name } => (.Registration, .Register { token: token.expose().to_owned(), auth: move auth, name: move name })
+        .CheckOnly { token } => (.Check, .AuthCheck { token: token.expose().to_owned() })
+    }
+    let until_ns = now_ns.saturating_add(link.limits.login_ns)
+    link.stage = .LoggingIn { asked, until_ns, unsent: 0u64 }
+    let ceiling = link.limits.queued_bytes
+    let sent = send_text(mut link, message, ceiling)
+    let waiting = link.out.queued()
+    if sent == .Queued { link.stage = .LoggingIn { asked, until_ns, unsent: waiting } }
+}
+
+priv fn read(mut link: ServerLink, bytes: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    if !(link.stage is .LoggingIn { .. } | .Open { .. } | .Stopping { .. }) { return }
+    let found = link.frames.receive(bytes)
+    let ping: Option<Vec<u8>> = .None
+    for event in move found {
+        take_frame(mut link, move event, now_ns, mut ping, mut events)
+    }
+    if ping is .Some(payload) && link.stage is .LoggingIn { .. } | .Open { .. } { send_pong(mut link, payload.view_of()) }
+}
+
+priv fn take_frame(mut link: ServerLink, move event: websocket.Event, now_ns: u64, mut ping: Option<Vec<u8>>, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    if link.stage is .Stopping { until_ns } {
+        if event is .Close(_) | .Failure { .. } { link.stage = .Flushing { end: .Stopped, until_ns } }
+        return
+    }
+    if !(link.stage is .LoggingIn { .. } | .Open { .. }) { return }
+    match move event {
+        .Text(text) => take_message(mut link, std.bytes.of_str(text).view_of(), now_ns, mut events)
+        .Binary(data) => take_message(mut link, data.view_of(), now_ns, mut events)
+        .Ping(payload) => ping = .Some(move payload)
+        .Pong(_) => {}
+        .Close(status) => give_up(mut link, move status, .ConnectionLost, now_ns)
+        .Failure { code } => give_up(mut link, .Status { code, reason: "" }, .OtherProtocol, now_ns)
+    }
+}
+
+priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
+    let message: protocol.ServerMessage = match move protocol.decode_server_message(payload) {
+        .Accepted { message } => move message
+        .Ignored => return
+        .Invalid => {
+            if link.stage is .LoggingIn { asked: .Check, .. } { give_up(mut link, normal_close(), .OtherProtocol, now_ns) }
+            return
+        }
+    }
+    match move message {
+        .Failure { code, message: text } => {
+            if link.stage is .LoggingIn { .. } {
+                give_up(mut link, normal_close(), reconnect.outcome_of_failure(code, text), now_ns)
+            } else {
+                events.push(.ServerError)
+            }
+        }
+        .Registered { subdomain, url } => {
+            let .LoggingIn { asked: .Registration, unsent, .. } = link.stage else { return }
+            if unsent > 0u64 {
+                finish(mut link, .Failed { outcome: .OtherProtocol })
+                return
+            }
+            link.stage = .Open { beat: heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns), tick_ns: now_ns }
+            events.push(.Registered { subdomain, url })
+        }
+        .Request { id, method, path, headers, body } => pass_on(link, .Request { id, method, path, headers, body }, mut events)
+        .ProxyOpen { id, path, headers } => pass_on(link, .ProxyOpen { id, path, headers }, mut events)
+        .ProxyData { id, kind, data } => pass_on(link, .ProxyData { id, kind, data }, mut events)
+        .ProxyClose { id, code, reason } => pass_on(link, .ProxyClose { id, code, reason }, mut events)
+        .AuthOk => {
+            let .LoggingIn { asked: .Check, unsent, .. } = link.stage else { return }
+            if unsent > 0u64 {
+                finish(mut link, .Failed { outcome: .OtherProtocol })
+                return
+            }
+            leave(mut link, normal_close(), .Checked, now_ns)
+        }
+        .Ping | .Pong => {}
+    }
+}
+
+priv fn pass_on(link: ServerLink, move message: protocol.ServerMessage, mut events: Vec<LinkEvent>) {
+    if link.stage is .Open { .. } { events.push(.Message { message }) }
+}

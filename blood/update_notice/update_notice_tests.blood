@@ -1,0 +1,49 @@
+namespace update_notice
+
+priv fn line_for(latest: str, running: str = "1.5.0") -> Option<str> {
+    provide { releases.Releases.Fixed(latest, "") } {
+        line(running, .Plain)
+    }
+}
+
+test "a newer release gives the line" {
+    let latest = "v1.6.0"
+
+    let shown = line_for(latest)
+
+    assert shown == .Some("Update available: v1.6.0. Run w-share update to update it.")
+}
+
+test "a release that is not newer gives no line" {
+    let latest = "v1.5.0"
+
+    let shown = line_for(latest)
+
+    assert shown == .None
+}
+
+priv struct Pair {
+    running: str,
+    latest: str,
+}
+
+test "a pre-release hears of the releases after it and of no older one" {
+    let newer = [
+        Pair { running: "2.0.0-alpha.1", latest: "v2.0.0-alpha.2" },
+        Pair { running: "2.0.0-alpha.1", latest: "v2.0.0" },
+    ]
+    let older = [Pair { running: "2.0.0-alpha.1", latest: "v1.5.8" }]
+
+    for row in newer { assert line_for(row.latest, row.running) is .Some }
+    for row in older { assert line_for(row.latest, row.running) == .None }
+}
+
+test "a failed look-up gives no line" {
+    provide { releases.Releases.Failing(.TimedOut) } {
+        let running = "1.5.0"
+
+        let shown = line(running, .Plain)
+
+        assert shown == .None
+    }
+}

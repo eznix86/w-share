@@ -1,0 +1,16 @@
+namespace request_line
+
+priv const KIB: u64 = 1_024u64
+
+priv const MIB: u64 = 1_048_576u64
+
+priv fn size_text(bytes: u64) -> str {
+    if bytes < KIB { return "${bytes}b" }
+    if bytes < MIB { return "${one_decimal(bytes, KIB)}kb" }
+    "${one_decimal(bytes, MIB)}mb"
+}
+
+priv fn one_decimal(bytes: u64, unit: u64) -> str {
+    let tenths = bytes / unit * 10u64 + (bytes % unit * 10u64 + unit / 2u64) / unit
+    "${tenths / 10u64}.${tenths % 10u64}"
+}

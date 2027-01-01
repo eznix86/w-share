@@ -1,0 +1,12 @@
+namespace w
+
+priv fn is_host_name(domain: str) -> bool {
+    for c in std.text.chars(domain) {
+        if c == 0x2fu32 || c == 0x3au32 || std.text.is_whitespace(c) || is_control_char(c) { return false }
+    }
+    true
+}
+
+priv fn is_control_char(c: u32) -> bool {
+    c < 0x20u32 || (c >= 0x7fu32 && c <= 0x9fu32)
+}

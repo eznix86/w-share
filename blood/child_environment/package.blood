@@ -1,0 +1,4 @@
+Package {
+    name: "child_environment"
+    caps: []
+}

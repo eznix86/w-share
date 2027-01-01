@@ -1,0 +1,68 @@
+namespace session
+
+priv struct Record {
+    calls: Set<str>,
+    streams: Set<str>,
+}
+
+priv fn note(mut record: Record, mut session: Session, mut link: server_link.ServerLink, move steps: Vec<Step>) needs { masks.Masks } {
+    for step in move steps {
+        match move step {
+            .StartCall { id, .. } => assert record.calls.insert(text_of(id))
+            .StartStream { id, .. } => assert record.streams.insert(text_of(id))
+            .ToStream { id, .. } => assert record.streams.contains(text_of(id))
+            .EndStream { id } => assert record.streams.remove(text_of(id))
+            .EndCall { id } => assert record.calls.remove(text_of(id))
+            .Send { outgoing } => {
+                match outgoing {
+                    .Answer { answer } => if answer.response.status.to_u64() != 503u64 { assert record.calls.remove(text_of(answer.response.id)) }
+                    .Stream { .. } => {}
+                }
+                let more = session.deliver(mut link, move outgoing)
+                note(mut record, mut session, mut link, move more)
+            }
+            .Show { .. } => {}
+        }
+    }
+}
+
+test "every started call is answered or ended exactly once and both kinds stay within their limits" (seed: u64) {
+    provide { masks.Masks.Counting } {
+        let random = std.rand.seeded(seed)
+        let session = started(Limits { calls: 3u64, streams: 2u64 })
+        let link = linked(server_link.Limits { queued_bytes: 3_000u64, reserve_bytes: 2_000u64 })
+        let record = Record { calls: Set.new(), streams: Set.new() }
+        for _ in 0u64..1_000u64 {
+            let name = "${random.below(6u64)}"
+            let steps: Vec<Step> = match random.below(11u64) {
+                0u64 => session.from_link(request(name, "/a"), moment(0u64))
+                1u64 => session.from_link(proxy_open(name), moment(0u64))
+                2u64 => session.from_link(proxy_text(name), moment(0u64))
+                3u64 => session.from_link(proxy_close(name), moment(0u64))
+                4u64 => ended_call(mut session, id(name), received("x"), moment(1u64))
+                5u64 => {
+                    let last = session.stream_ended(id(name), [.ProxyData { id: id(name), kind: .Text, data: Vec.filled(random.below(900u64), 97u8) }])
+                    let _ = record.streams.remove(name)
+                    last
+                }
+                6u64 => session.drop_stream(id(name), 1009u16)
+                7u64 => session.stream_said(id(name), [.ProxyData { id: id(name), kind: .Text, data: Vec.filled(random.below(900u64), 97u8) }])
+                8u64 => {
+                    let _ = written(mut link)
+                    []
+                }
+                _ => if random.below(20u64) == 0u64 { session.link_ended() } else { [] }
+            }
+            note(mut record, mut session, mut link, move steps)
+            if session.tunnel is .Offline {
+                assert record.calls.len() == 0u64 && record.streams.len() == 0u64
+                let _ = session.from_link(registered("amber"), moment(0u64))
+            }
+            assert record.calls.len() <= 3u64 && record.streams.len() <= 2u64
+            if session.tunnel is .Online { open } {
+                assert open.calls.len() == record.calls.len()
+                assert open.streams.len() == record.streams.len()
+            }
+        }
+    }
+}

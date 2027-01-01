@@ -1,0 +1,21 @@
+namespace websocket
+
+pub fn encode_client_text(text: str, mask: [u8; 4]) -> Vec<u8> {
+    encode_frame(.Text, text, .Some(mask))
+}
+
+pub fn encode_client_binary(payload: [u8], mask: [u8; 4]) -> Vec<u8> {
+    encode_frame(.Binary, payload, .Some(mask))
+}
+
+pub fn encode_client_ping(payload: [u8], mask: [u8; 4]) -> Vec<u8> fails { ControlTooLong } {
+    encode_control(.Ping, payload, .Some(mask))?
+}
+
+pub fn encode_client_pong(payload: [u8], mask: [u8; 4]) -> Vec<u8> fails { ControlTooLong } {
+    encode_control(.Pong, payload, .Some(mask))?
+}
+
+pub fn encode_client_close(status: CloseStatus, mask: [u8; 4]) -> Vec<u8> fails { CloseRefused } {
+    encode_frame(.Close, close_body(status, .Client)?.view_of(), .Some(mask))
+}

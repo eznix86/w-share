@@ -1,0 +1,27 @@
+namespace answers
+
+priv fn framed(wire: str) -> Option<(bool, bool)> {
+    let limits = http1.Limits { max_head: 1_024u64, max_body: 1_024u64 }
+    let reader = http1.server.Conn.new(limits)
+    reader.push(std.bytes.of_str(wire).view_of())
+    let .Some(event) = reader.next() else { return .None }
+    let .Complete { request } = move event else { return .None }
+    let framing = framing_of(request)
+    .Some((framing.reply is .HeadOnly, framing.persistence is .Close))
+}
+
+test "HEAD is answered without a body on a kept connection" {
+    let request = "HEAD / HTTP/1.1\r\nHost: a\r\n\r\n"
+
+    let framing = framed(request)
+
+    assert framing == .Some((true, false))
+}
+
+test "HTTP/1.0 is closed even when it asks to keep alive" {
+    let request = "GET / HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
+
+    let framing = framed(request)
+
+    assert framing == .Some((false, true))
+}

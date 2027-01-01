@@ -1,0 +1,75 @@
+namespace server_dial
+
+priv fn local(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn moment() -> Moment {
+    Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
+}
+
+priv fn server() -> addresses.Server fails { addresses.AddressError } {
+    addresses.parse_server("ws://localhost:8000")?
+}
+
+priv fn shown(move dialed: Dialed) -> str needs { std.sys.Net, tls.Tls } {
+    match move dialed {
+        .Started { line, until_ns, .. } => {
+            line.close()
+            "started until $until_ns"
+        }
+        .GaveUp { failure } => "gave up $failure"
+    }
+}
+
+priv fn started_dial(move dialed: Dialed) -> Option<Dial> needs { std.sys.Net, tls.Tls } {
+    match move dialed {
+        .Started { line, dial, .. } => {
+            line.close()
+            .Some(move dial)
+        }
+        .GaveUp { .. } => .None
+    }
+}
+
+priv fn after_a_silent_server(beyond_connect_ns: u64) -> str
+    needs { std.sys.Net, tls.Tls }
+    fails { std.sys.IoError, addresses.AddressError }
+{
+    let listening = std.sys.Net.listen(local(8000u16), std.sys.ListenOptions { backlog: 4i32 })?
+    defer std.sys.Net.close_quiet(move listening)
+    let second = std.sys.Net.listen(local(8001u16), std.sys.ListenOptions { backlog: 4i32 })?
+    defer std.sys.Net.close_quiet(move second)
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let found: Vec<std.sys.SocketAddr> = [local(8000u16), local(8001u16)]
+    let first = start(server()?, found.view_of(), roots, .Repeatedly, moment())
+    let .Some(dial) = started_dial(move first) else { return "not started" }
+    shown(dial.after(.TimedOut, beyond_connect_ns, roots, 11_000_000_000u64))
+}
+
+test "addresses that refuse at once give up with that failure" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled } {
+        let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+        defer std.sync.Shared.release<tls.TrustStore>(move roots)
+        let found: Vec<std.sys.SocketAddr> = [local(8000u16), local(8001u16)]
+
+        let dialed = start(server()?, found.view_of(), roots, .Repeatedly, moment())
+
+        assert shown(move dialed) == "gave up Failure.Refused"
+    }
+}
+
+test "the time spent after the connect does not use up the time to connect" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled } {
+        let found = after_a_silent_server(10_000_000_000u64)?
+
+        assert found == "started until 20000000000"
+    }
+}
+
+test "time spent connecting does use it up" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled } {
+        let found = after_a_silent_server(0u64)?
+
+        assert found == "gave up Failure.TimedOut"
+    }
+}

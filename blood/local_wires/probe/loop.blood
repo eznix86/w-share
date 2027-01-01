@@ -1,0 +1,154 @@
+namespace local_wires_probe
+
+priv const BUDGET_NS: u64 = 60_000_000_000u64
+priv const LISTEN: u16 = 0u16
+
+@derive(Copy)
+struct Times {
+    count: u64 = 0u64,
+    total_ns: u64 = 0u64,
+    worst_ns: u64 = 0u64,
+    events: u64 = 0u64,
+}
+
+struct Probe {
+    wires: local_wires.LocalWires,
+    poller: std.sys.Poller,
+    started_ns: u64,
+    said: Vec<local_wires.Said>,
+    times: Times,
+    calls_answered: u64 = 0u64,
+    calls_failed: u64 = 0u64,
+    hellos: u64 = 0u64,
+    echoes: u64 = 0u64,
+    flood: u64 = 0u64,
+    ended: u64 = 0u64,
+    shed: u64 = 0u64,
+    most_waiting: u64 = 0u64,
+    asked: u64 = 0u64,
+    taken: u64 = 0u64,
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") ?? ()
+}
+
+fn moment() -> local_dial.Moment needs { std.sys.Clock } {
+    local_dial.Moment { now_ns: std.sys.Clock.now(), wall: std.sys.Clock.wall() }
+}
+
+fn Probe.round(mut probe: Probe, wait_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let now = std.sys.Clock.now()
+    let wait = match probe.wires.due_ns() {
+        .Some(at) => std.num.min(wait_ns, at.saturating_sub(now))
+        .None => wait_ns
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut probe.poller, mut events, .Some(wait))?
+    let from = std.sys.Clock.now()
+    probe.said.append_move(probe.wires.ready(mut probe.poller, events.view_of(), from))
+    let took = std.sys.Clock.now() - from
+    if events.len() > 0u64 {
+        probe.times.count += 1u64
+        probe.times.total_ns += took
+        probe.times.worst_ns = std.num.max(probe.times.worst_ns, took)
+        probe.times.events = std.num.max(probe.times.events, events.len())
+    }
+    probe.most_waiting = std.num.max(probe.most_waiting, probe.wires.waiting_bytes())
+    probe.read_said()
+}
+
+fn Probe.read_said(mut probe: Probe) {
+    for item in std.mem.replace(mut probe.said, []) {
+        match item {
+            .CallEnded { outcome, .. } => if outcome is .Received { .. } {
+                probe.calls_answered += 1u64
+            } else {
+                probe.calls_failed += 1u64
+            }
+            .StreamSaid { messages, .. } => for message in messages { probe.heard(message) }
+            .StreamEnded { last_messages, .. } => {
+                probe.ended += 1u64
+                for message in last_messages {
+                    if message is .ProxyClose { code, .. } && code == .Some(1013i64) { probe.shed += 1u64 }
+                }
+            }
+            .NeedAddresses { .. } => probe.asked += 1u64
+            .IdInUse { .. } => {}
+        }
+    }
+}
+
+fn Probe.heard(mut probe: Probe, message: protocol.ClientMessage) {
+    let .ProxyData { data, .. } = message else { return }
+    let text = std.text.from_utf8_lossy(data.view_of())
+    if text == "hello" {
+        probe.hellos += 1u64
+    } else if text == "taken" {
+        probe.taken += 1u64
+    } else if text == "ping" {
+        probe.echoes += 1u64
+    } else {
+        probe.flood += 1u64
+    }
+}
+
+fn Probe.is_out_of_time(probe: Probe) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() - probe.started_ns > BUDGET_NS
+}
+
+fn Probe.report(probe: Probe, label: str) needs { std.sys.Stdio } {
+    let average = if probe.times.count > 0u64 { probe.times.total_ns / probe.times.count / 1_000u64 } else { 0u64 }
+    say("$label rounds=${probe.times.count} average_us=$average worst_us=${probe.times.worst_ns / 1_000u64} most_events=${probe.times.events} open=${probe.wires.open_count()}")
+}
+
+fn lowest_free_fd() -> i32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.listen(std.sys.SocketAddr.localhost(LISTEN), std.sys.ListenOptions { backlog: 1i32 })?
+    let number = socket.borrow().raw_fd()
+    std.sys.Net.close_quiet(move socket)
+    number
+}
+
+priv fn open_poller() -> (i32, std.sys.Poller) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let first_free = lowest_free_fd()?
+    (first_free, std.sys.Poll.open()?)
+}
+
+fn drive(move site: local_site.LocalSite, move security: local_dial.Security, scenario: str) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let limits = local_wires.Limits {}
+    if scenario == "deaf" { limits.waiting_bytes = 8_388_608u64 }
+    if scenario == "https" { limits.wire.turn_bytes = 1_000u64 }
+    let wires = local_wires.LocalWires.new(move site, move security, move limits)
+    let opened = try open_poller()
+    let (first_free, poller) = match move opened {
+        .Ok(found) => found
+        .Err(error) => {
+            wires.close()
+            fail error.clone()
+        }
+    }
+    let probe = Probe {
+        wires: move wires,
+        poller: move poller,
+        started_ns: std.sys.Clock.now(),
+        said: [],
+        times: Times {},
+    }
+    let outcome = try scenario_run(mut probe, scenario)
+    let Probe { wires, poller, .. } = move probe
+    wires.close()
+    std.sys.Poll.close(mut poller) ?? ()
+    match outcome {
+        .Ok(()) => {
+            say("fds leaked=${lowest_free_fd()? - first_free}")
+            0u8
+        }
+        .Err(error) => fail error.clone()
+    }
+}

@@ -1,0 +1,69 @@
+namespace root_page
+
+pub const ANSWER_BYTES: u64 = 65_536u64
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Found {
+    Status { status: u16 },
+    NotHttp,
+    Nothing,
+}
+
+pub struct RootPage {
+    priv reader: http1.client.ResponseReader,
+    priv heard: u64,
+}
+
+pub fn request(server: addresses.Server) -> Vec<u8> {
+    let headers: Vec<http1.Header> = [
+        http1.Header { name: "Host", value: server.host_header() },
+        http1.Header { name: "Connection", value: "close" },
+    ]
+    let wanted = http1.client.ClientRequest { method: "GET", target: "/", headers: move headers, form: .Ordinary { body: [] } }
+    try { http1.client.encode_request(wanted)? } catch {
+        http1.client.RequestError.BadMethod
+        | http1.client.RequestError.BadTarget
+        | http1.client.RequestError.BadHeaderName { .. }
+        | http1.client.RequestError.BadHeaderValue { .. }
+        | http1.client.RequestError.ReservedHeader { .. }
+        | http1.client.RequestError.MissingHost
+        | http1.client.RequestError.SecondHost { .. }
+        | http1.client.RequestError.BadKey
+        | http1.client.RequestError.BadProtocol { .. } => [],
+    }
+}
+
+pub fn RootPage.new() -> RootPage {
+    let limits = http1.Limits { max_head: ANSWER_BYTES, max_body: ANSWER_BYTES }
+    RootPage { reader: http1.client.ResponseReader.new("HEAD", limits), heard: 0u64 }
+}
+
+pub fn RootPage.room(page: RootPage) -> u64 {
+    ANSWER_BYTES - page.heard
+}
+
+pub fn RootPage.received(mut page: RootPage, bytes: [u8]) -> Option<Found>
+    requires bytes.len <= page.room()
+{
+    page.heard += bytes.len
+    page.reader.push(bytes)
+    if page.reader.next() is .Some(event) { return .Some(found_in(move event)) }
+    if page.room() == 0u64 { return .Some(.NotHttp) }
+    .None
+}
+
+pub fn RootPage.ended(mut page: RootPage) -> Found {
+    if page.heard == 0u64 { return .Nothing }
+    page.reader.ended()
+    match page.reader.next() {
+        .Some(event) => found_in(move event)
+        .None => .NotHttp
+    }
+}
+
+priv fn found_in(move event: http1.client.ResponseEvent) -> Found {
+    match move event {
+        .Complete { response } => .Status { status: response.status }
+        .Upgrade { .. } | .Failed { .. } => .NotHttp
+    }
+}

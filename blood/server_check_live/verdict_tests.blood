@@ -1,0 +1,22 @@
+namespace server_check_live
+
+test "only a checked end accepts the token" {
+    let failures: Vec<reconnect.Outcome> = [
+        .CouldNotConnect, .NameNotFound, .CertificateRefused, .NoSecureConnection, .ConnectionLost, .ServerSilent,
+        .TokenRefused, .NameInUse, .RegistrationFailed, .Redirected, .WrongAddress, .OtherProtocol,
+        .OriginRefused, .UpgradeRateLimited, .AuthRateLimited,
+    ]
+
+    let accepted = [outcome for outcome in failures if login_of(.Failed { outcome }) == .Accepted]
+
+    assert accepted.len() == 0u64
+    assert login_of(.Checked) == .Accepted
+    assert login_of(.Stopped) == .Cancelled
+}
+
+test "an address that answers the upgrade with something else, or sends it elsewhere, is a wrong address" {
+    let wrong = login_of(.Failed { outcome: .WrongAddress })
+    let redirected = login_of(.Failed { outcome: .Redirected })
+
+    assert wrong == .WrongAddress && redirected == .WrongAddress
+}

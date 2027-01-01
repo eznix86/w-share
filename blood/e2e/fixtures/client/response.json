@@ -1,0 +1,9 @@
+{
+  "type": "response",
+  "id": "0123456789ab",
+  "status": 204,
+  "headers": {
+    "content-type": "text/plain",
+    "date": "Thu, 01 Jan 2026 00:00:00 GMT"
+  }
+}

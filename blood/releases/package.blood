@@ -1,0 +1,5 @@
+Package {
+    name: "releases"
+    caps: [.Clock, .Env, .Process]
+    deps: [Dep { name: "versions", caps: [] }]
+}

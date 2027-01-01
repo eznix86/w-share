@@ -1,0 +1,104 @@
+namespace one_connection
+
+priv const SIGINT: i32 = 2i32
+
+priv fn interrupt_myself() needs { std.sys.Process } {
+    std.sys.Process.kill(std.sys.Process.pid().to_u64(), SIGINT) ?? ()
+}
+
+priv fn connected(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?), .None)?
+}
+
+priv fn on_this_machine(interrupts_at_start: bool, fd: i32) -> Seen
+    needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Process, lookup.Resolver }
+    fails { std.sys.IoError }
+{
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let interrupts: Vec<std.sys.Signal> = [.Int]
+    let signals = std.sys.Signals.open(interrupts)?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let inputs: str = ""
+
+    let found = drive(mut poller, signals, std.sys.Clock.now() + 5u64 * SECOND, { (input: Input, _now_ns: u64) -> Wanted<u8> =>
+        let name = name_of(input)
+        inputs.push("$name;")
+        let starting = name == "started"
+        if starting && interrupts_at_start { interrupt_myself() }
+        let step: socket_watch.Step = if starting {
+            .Register { attempt: 5u64, fd, interest: std.sys.Interest.of(.Writable) }
+        } else {
+            .Keep
+        }
+        let end: Option<u8> = if name == "ready" { .Some(7u8) } else { .None }
+        Wanted { question: .None, step, due_ns: .None, end }
+    })
+
+    Seen { inputs, ending: ending_name(found.ending), lookup_pending: found.lookup_pending, at_ns: 0u64 }
+}
+
+priv fn with_a_connection(interrupts_at_start: bool) -> Seen
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Process, lookup.Resolver }
+    fails { std.sys.IoError }
+{
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4i32 })?
+    defer std.sys.Net.close_quiet(move server)
+    let socket = connected(server)?
+    defer std.sys.Net.close_quiet(move socket)
+    on_this_machine(interrupts_at_start, socket.borrow().raw_fd())?
+}
+
+test "a socket that is ready reaches the connection with its attempt" {
+    provide { std.sys.Host, lookup.Resolver.Manual } {
+        let found = with_a_connection(false)?
+
+        assert found.ending == "ended 7" && found.inputs == "started;ready;"
+    }
+}
+
+test "Ctrl-C while waiting interrupts, also when the socket is ready in the same wait" {
+    provide { std.sys.Host, lookup.Resolver.Manual } {
+        let found = with_a_connection(true)?
+
+        assert found.ending == "interrupted" && found.inputs == "started;"
+    }
+}
+
+test "a socket that cannot be watched is a broken wait" {
+    provide { std.sys.Host, lookup.Resolver.Manual } {
+        let found = on_this_machine(false, 9_999i32)?
+
+        assert found.ending == "broken"
+    }
+}
+
+priv fn signalled(deadline_ns: u64, ends_at_once: bool) -> str fails { std.sys.IoError } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimClock, std.sim.SimNet, std.sim.SimPoll, std.sys.Signals.Test, lookup.Resolver.Manual } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let interrupts: Vec<std.sys.Signal> = [.Int]
+        let signals = std.sys.Signals.open(interrupts)?
+        defer std.sys.Signals.close(move signals) ?? ()
+
+        let found = drive(mut poller, signals, deadline_ns, { (_input: Input, _now_ns: u64) -> Wanted<u8> =>
+            std.sys.Signals.Test.inject(.Int)
+            let end: Option<u8> = if ends_at_once { .Some(7u8) } else { .None }
+            Wanted { question: .None, step: .Keep, due_ns: .None, end }
+        })
+
+        ending_name(found.ending)
+    }
+}
+
+test "Ctrl-C that came with the end cancels it" {
+    let ending = signalled(SECOND, true)?
+
+    assert ending == "interrupted"
+}
+
+test "Ctrl-C that is there at the limit wins over the limit" {
+    let ending = signalled(SECOND, false)?
+
+    assert ending == "interrupted"
+}

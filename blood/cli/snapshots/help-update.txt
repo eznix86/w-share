@@ -1,0 +1,9 @@
+Usage: w-share update [options] [tag]
+
+Update w-share using the release installer
+
+Arguments:
+  tag         Release tag to install, e.g. v1.0.4
+
+Options:
+  -h, --help  display help for command

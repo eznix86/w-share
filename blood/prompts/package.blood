@@ -1,0 +1,10 @@
+Package {
+    name: "prompts"
+    ffi: Ffi {}
+    caps: [.Process, .Stdio, .Tty]
+    deps: [
+        Dep { name: "hidden_typing", caps: [.Process], allow_ffi: true }
+        Dep { name: "line_input", caps: [.Process, .Stdio] }
+        Dep { name: "visible", caps: [] }
+    ]
+}

@@ -1,0 +1,2 @@
+00:00:01 GET    /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…   200    5ms 0b
+\e[2m00:00:01\e[22m \e[36mGET   \e[39m /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…   \e[32m200\e[39m \e[90m   5ms\e[39m \e[90m0b\e[39m

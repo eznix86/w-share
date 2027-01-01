@@ -1,0 +1,61 @@
+namespace engine
+
+test "a tunnel upgrade is answered with 101 and logged" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, upgrade("share.test", "/ws"))
+
+    assert sent_to(outputs, 1u64) == "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${ACCEPT_LINE}\r\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"ws_upgrade_accepted\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket upgraded\"}\n"
+}
+
+test "the tunnel path is served on any host" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, upgrade("anything.example", "/ws"))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 101 \r\n")
+}
+
+test "the tunnel path without an upgrade is 400" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/ws", ""))
+
+    assert sent_to(outputs, 1u64).ends_with("\r\n\r\nWebSocket upgrade failed")
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 400 \r\n")
+}
+
+test "another origin is refused with 403" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/ws", "Origin: https://evil.example\r\n${UPGRADE_HEADERS}"))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 403 \r\n")
+    assert logs(outputs).contains("\"event\":\"ws_origin_rejected\",\"client_ip\":\"203.0.113.7\",\"origin\":\"https://evil.example\"")
+}
+
+test "the origin of the server domain is accepted" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = feed(mut d, 1u64, get("share.test", "/ws", "Origin: https://SHARE.test\r\n${UPGRADE_HEADERS}"))
+
+    assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 101 \r\n")
+}
+
+test "the 21st upgrade of one address in a minute gets 429" {
+    let d = driver()
+    for serial in 1u64..=20u64 {
+        open_tunnel(mut d, serial)
+    }
+    connect(mut d, 21u64)
+
+    let outputs = feed(mut d, 21u64, upgrade("share.test", "/ws"))
+
+    assert sent_to(outputs, 21u64).starts_with("HTTP/1.1 429 \r\n")
+}

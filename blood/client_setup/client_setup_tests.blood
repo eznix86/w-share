@@ -1,0 +1,135 @@
+namespace client_setup
+
+priv const MARKER: str = "marker-7c1f"
+priv const FILE: str = "/h/.config/w-share/config.json"
+priv const OLD: str = "{\"server\":\"https://old.example\",\"token\":\"old-token\"}"
+
+priv struct Ran {
+    outcome: str,
+    shown: str,
+    checks: str,
+    file: str,
+}
+
+priv fn ran(move replies: Vec<prompts.Reply>, reach: server_check.Reach = .Reached, login: server_check.Login = .Accepted) -> Ran fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Env.Test, saved_settings.FolderRights.Ignored } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.config/w-share")?
+        std.sys.write_text(FILE, OLD)?
+        let outcome: str = ""
+        let shown: str = ""
+        let checks: str = ""
+        provide { prompts.Prompts.Scripted(replies), server_check.ServerCheck.Answering(reach, login, MARKER) } {
+            outcome = run(saved_settings.load().settings()).text()
+            shown = prompts.PromptsShown.seen()
+            checks = server_check.ServerChecks.asked()
+        }
+        Ran { outcome, shown, checks, file: std.sys.Fs.read_text(FILE)? }
+    }
+}
+
+priv fn typed(server: str, token: str) -> Vec<prompts.Reply> {
+    [.Typed { text: server.clone() }, .Typed { text: token.clone() }]
+}
+
+test "a server and a token that pass both checks are saved" {
+    let replies = typed(" https://share.example ", " $MARKER ")
+
+    let result = ran(move replies)?
+
+    assert result.outcome == "Saved config to /h/.config/w-share/config.json"
+    assert result.file == "{\n  \"server\": \"https://share.example\",\n  \"token\": \"$MARKER\"\n}\n"
+}
+
+test "the order is server, check, token, check" {
+    let replies = typed("https://share.example", MARKER)
+
+    let result = ran(move replies)?
+
+    assert result.shown == """
+        ? Your w-share server URL (https://share.domain.tld) [https://old.example]
+        <hidden>
+        Checking server reachability
+        Server is reachable
+        ? Your Auth token
+        <shown>
+        Checking token authentication
+        Token is valid
+
+        """
+    assert result.checks == "reach share.example:443\nauthenticate share.example:443\n"
+}
+
+test "a server that is not reached stops before the token and saves nothing" {
+    let replies = typed("https://share.example", MARKER)
+
+    let result = ran(move replies, .Refused { status: 502 })?
+
+    assert result.outcome == "Server is not reachable: Server returned HTTP 502"
+    assert !result.shown.contains("Your Auth token")
+    assert result.checks == "reach share.example:443\n"
+    assert result.file == OLD
+}
+
+test "a token that is rejected saves nothing" {
+    let replies = typed("https://share.example", "wrong")
+
+    let result = ran(move replies)?
+
+    assert result.outcome == "Token authentication failed: The server rejected the token"
+    assert result.file == OLD
+}
+
+test "a bad address and an empty token are asked again" {
+    let replies: Vec<prompts.Reply> = [
+        .Typed { text: "ftp://share.example" },
+        .Typed { text: "https://share.example" },
+        .Typed { text: "  " },
+        .Typed { text: MARKER },
+    ]
+
+    let result = ran(move replies)?
+
+    assert result.shown.contains("The address has a scheme that is not supported\n")
+    assert result.shown.contains("Token is required\n")
+    assert result.outcome.starts_with("Saved config to ")
+}
+
+test "the token shows in no text" {
+    let replies = typed("https://share.example", MARKER)
+
+    let saved = ran(move replies)?
+    let refused = ran(typed("https://share.example", MARKER), .Reached, .TimedOut)?
+
+    assert !"${saved.shown}${saved.outcome}${refused.shown}${refused.outcome}".contains(MARKER)
+}
+
+test "typing is shown again when the server is not reached" {
+    let replies = typed("https://share.example", MARKER)
+
+    let result = ran(move replies, .Unreachable)?
+
+    assert result.shown.ends_with("<shown>\n")
+}
+
+test "a token with a control character is asked again and never sent" {
+    let replies: Vec<prompts.Reply> = [
+        .Typed { text: "https://share.example" },
+        .Typed { text: "\u{1b}[A$MARKER" },
+        .Typed { text: "$MARKER\u{1a}" },
+    ]
+
+    let result = ran(move replies)?
+
+    assert result.shown.contains("The token must not hold control characters\n")
+    assert result.checks == "reach share.example:443\n"
+    assert result.outcome == "Cancelled"
+}
+
+test "Ctrl-C during either check cancels the setup and saves nothing" {
+    let reaching = ran(typed("https://share.example", MARKER), .Cancelled)?
+    let checking = ran(typed("https://share.example", MARKER), .Reached, .Cancelled)?
+
+    assert reaching.outcome == "Cancelled" && checking.outcome == "Cancelled"
+    assert reaching.file == OLD && checking.file == OLD
+}

@@ -1,0 +1,270 @@
+namespace lookup
+
+test "a typed address is answered at once and starts no lookup" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("192.0.2.7", 100u64)
+
+        let answer = questions.take(100u64)
+
+        assert answer == .Some(Answer { ticket, outcome: found("192.0.2.7")? })
+        assert Control.started().len() == 0u64
+    }
+}
+
+test "a name starts one lookup and has no answer before the result" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let _ = questions.ask("share.test", 0u64)
+
+        let answer = questions.take(1u64)
+
+        assert answer == .None
+        assert hosts(Control.started()) == ["share.test"]
+    }
+}
+
+test "each result reaches the question that asked for it, once" {
+    let outcomes: Vec<Outcome> = [found("2001:db8::7")?, .NotFound, .NoAnswer, .Other]
+    for outcome in outcomes {
+        provide { Resolver.Manual } {
+            let questions = Questions.new()
+            let ticket = questions.ask("share.test", 0u64)
+            Control.answer(ticket, outcome)
+
+            let first = questions.take(1u64)
+            let second = questions.take(2u64)
+
+            assert first == .Some(Answer { ticket, outcome: outcome.clone() })
+            assert second == .None
+        }
+    }
+}
+
+test "a question has no answer after 10 seconds" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("share.test", 5u64)
+
+        let early = questions.take(5u64 + 10_000_000_000u64 - 1u64)
+        let due = questions.take(5u64 + 10_000_000_000u64)
+
+        assert early == .None
+        assert due == .Some(Answer { ticket, outcome: .NoAnswer })
+    }
+}
+
+test "a result that arrives at the time limit is too late" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("share.test", 0u64)
+        Control.answer(ticket, found("192.0.2.7")?)
+
+        let answer = questions.take(LIMIT_NS)
+
+        assert answer == .Some(Answer { ticket, outcome: .NoAnswer })
+    }
+}
+
+test "a late result is not taken for the next question" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let old = questions.ask("share.test", 0u64)
+        let _ = questions.take(LIMIT_NS)
+        let next = questions.ask("share.test", LIMIT_NS)
+        Control.answer(old, found("192.0.2.1")?)
+
+        let before = questions.take(LIMIT_NS + 1u64)
+        Control.answer(next, found("192.0.2.2")?)
+        let after = questions.take(LIMIT_NS + 2u64)
+
+        assert before == .None
+        assert after == .Some(Answer { ticket: next, outcome: found("192.0.2.2")? })
+    }
+}
+
+test "a third lookup waits until one of the two ends" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let first = questions.ask("one.test", 0u64)
+        let _ = questions.ask("two.test", 0u64)
+        let _ = questions.ask("three.test", 0u64)
+        let before = hosts(Control.started())
+        Control.answer(first, .Other)
+
+        let _ = questions.take(1u64)
+
+        assert before == ["one.test", "two.test"]
+        assert hosts(Control.started()) == ["one.test", "two.test", "three.test"]
+    }
+}
+
+test "a lookup that hangs keeps its place after its question ran out of time" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let _ = questions.ask("one.test", 0u64)
+        let _ = questions.ask("two.test", 0u64)
+        let _ = questions.take(LIMIT_NS)
+        let _ = questions.take(LIMIT_NS)
+
+        let _ = questions.ask("three.test", LIMIT_NS)
+
+        assert hosts(Control.started()) == ["one.test", "two.test"]
+    }
+}
+
+test "a question that ran out of time while it waited starts no lookup" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let first = questions.ask("one.test", 0u64)
+        let _ = questions.ask("two.test", 0u64)
+        let waiting = questions.ask("three.test", 0u64)
+        Control.answer(first, .Other)
+
+        let answers: Vec<Option<Answer>> = [questions.take(LIMIT_NS), questions.take(LIMIT_NS), questions.take(LIMIT_NS)]
+
+        assert answers[2u64] == .Some(Answer { ticket: waiting, outcome: .NoAnswer })
+        assert hosts(Control.started()) == ["one.test", "two.test"]
+    }
+}
+
+test "a second result for the same lookup changes nothing" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("share.test", 0u64)
+        Control.answer(ticket, .NotFound)
+        Control.answer(ticket, found("192.0.2.7")?)
+
+        let first = questions.take(1u64)
+        let second = questions.take(1u64)
+
+        assert first == .Some(Answer { ticket, outcome: .NotFound })
+        assert second == .None
+    }
+}
+
+test "the next time to take is the nearest time limit" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let idle = questions.next_take_ns()
+        let _ = questions.ask("one.test", 7u64)
+        let _ = questions.ask("two.test", 3u64)
+
+        let waiting = questions.next_take_ns()
+
+        assert idle == .None
+        assert waiting == .Some(3u64 + LIMIT_NS)
+    }
+}
+
+test "an answer that is ready can be taken now" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let _ = questions.ask("share.test", 7u64)
+        let _ = questions.ask("localhost", 7u64)
+
+        let ready = questions.next_take_ns()
+
+        assert ready == .Some(0u64)
+    }
+}
+
+priv struct Asked {
+    ticket: Ticket,
+    at_ns: u64,
+    sent: Option<Outcome>,
+    answered: bool,
+}
+
+priv fn some_outcome(choice: u64) -> Outcome fails { std.Malformed } {
+    if choice == 0u64 { found("192.0.2.1")? } else if choice == 1u64 { found("2001:db8::2")? } else if choice == 2u64 { .NotFound } else { .Other }
+}
+
+test "random questions, results and times agree with a plain list" (seed: u64, mut t: std.Tape) {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let asked: Vec<Asked> = []
+        let unfinished: Vec<Ticket> = []
+        let seen: u64 = 0u64
+        let now_ns: u64 = 0u64
+        for _ in 0u64..60u64 {
+            now_ns = now_ns + t.pick(3u64) * (LIMIT_NS / 4u64)
+            let choice = t.pick(3u64)
+            if choice == 0u64 {
+                let ticket = questions.ask("share.test", now_ns)
+                asked.push(Asked { ticket, at_ns: now_ns, sent: .None, answered: false })
+            } else if choice == 1u64 && unfinished.len() > 0u64 {
+                let at = t.pick(unfinished.len())
+                let ticket = unfinished[at]
+                let _ = try unfinished.swap_remove(at)
+                let outcome = some_outcome(t.pick(4u64))?
+                for i in 0u64..asked.len() {
+                    if asked[i].ticket == ticket { asked[i].sent = .Some(outcome.clone()) }
+                }
+                Control.answer(ticket, outcome)
+            } else if questions.take(now_ns) is .Some(answer) {
+                for i in 0u64..asked.len() {
+                    if asked[i].ticket != answer.ticket { continue }
+                    assert !asked[i].answered
+                    asked[i].answered = true
+                    if answer.outcome == .NoAnswer {
+                        assert now_ns >= asked[i].at_ns + LIMIT_NS
+                    } else {
+                        assert asked[i].sent == .Some(answer.outcome.clone())
+                    }
+                }
+            }
+            let started = Control.started()
+            for i in seen..started.len() {
+                unfinished.push(started[i].0)
+            }
+            seen = started.len()
+            assert unfinished.len() <= AT_ONCE
+        }
+        while questions.take(now_ns + LIMIT_NS) is .Some(answer) {
+            for i in 0u64..asked.len() {
+                if asked[i].ticket == answer.ticket {
+                    assert !asked[i].answered
+                    asked[i].answered = true
+                }
+            }
+        }
+
+        for question in asked {
+            assert question.answered
+        }
+        assert questions.next_take_ns() == .None
+        assert questions.open.len() == 0u64 && questions.running.len() <= AT_ONCE
+    }
+}
+
+test "two lookups for the local site never run at once, so the server still gets one" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let first = questions.ask_for_the_local_site("one.local", 0u64)
+        let _ = questions.take(LIMIT_NS)
+        let _ = questions.ask_for_the_local_site("two.local", LIMIT_NS)
+
+        let _ = questions.ask("share.test", LIMIT_NS)
+        let beside = hosts(Control.started())
+        Control.answer(first, .NotFound)
+        let _ = questions.take(LIMIT_NS + 1u64)
+
+        assert beside == ["one.local", "share.test"]
+        assert hosts(Control.started()) == ["one.local", "share.test", "two.local"]
+    }
+}
+
+test "a lookup runs until its answer is taken, also after its question gave up" {
+    provide { Resolver.Manual } {
+        let questions = Questions.new()
+        let ticket = questions.ask("share.test", 0u64)
+        let _ = questions.take(LIMIT_NS)
+
+        let hanging = questions.is_running()
+        Control.answer(ticket, .NotFound)
+        let _ = questions.take(LIMIT_NS + 1u64)
+
+        assert hanging && !questions.is_running()
+    }
+}

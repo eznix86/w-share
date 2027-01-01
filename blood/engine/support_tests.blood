@@ -1,0 +1,116 @@
+namespace engine
+
+priv const SECRET: str = "secret-token"
+priv const SECOND_NS: u64 = 1_000_000_000u64
+priv const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+priv const VISITOR: u32 = 0xcb007107u32
+
+priv const UPGRADE_HEADERS: str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+priv const ACCEPT_LINE: str = "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+
+priv fn ipv4(bits: u32) -> Option<std.sys.IpAddr> {
+    .Some(.V4(std.sys.Ipv4Addr.from_bits(bits)))
+}
+
+priv layer Counted(call: u64): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(call, n)
+    }
+}
+
+priv struct Driver {
+    engine: Engine,
+    now_ns: u64,
+    calls: u64,
+}
+
+priv struct Frame {
+    opcode: u8,
+    payload: Vec<u8>,
+}
+
+priv fn driver() -> Driver {
+    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks }
+    Driver { engine: provide { Counted(1u64), names.Names.Listed(["name-1"]) } { Engine.new(move settings) }, now_ns: SECOND_NS, calls: 1u64 }
+}
+
+priv fn connect(mut d: Driver, serial: u64) {
+    d.engine.connected(ConnectionId { serial }, ipv4(VISITOR), d.now_ns)
+}
+
+priv fn feed_bytes(mut d: Driver, serial: u64, bytes: [u8]) -> Vec<Output> {
+    d.calls += 1u64
+    provide { names.Names.Listed(["name-${d.calls}"]) } { d.engine.received(ConnectionId { serial }, bytes, d.now_ns) }
+}
+
+priv fn feed(mut d: Driver, serial: u64, text: str) -> Vec<Output> {
+    let bytes = std.bytes.of_str(text)
+    feed_bytes(mut d, serial, bytes.view_of())
+}
+
+priv fn resumes(mut d: Driver, serial: u64) -> Vec<Output> {
+    d.calls += 1u64
+    provide { names.Names.Listed(["name-${d.calls}"]) } { d.engine.resumed(ConnectionId { serial }, d.now_ns) }
+}
+
+priv fn leaves(mut d: Driver, serial: u64) -> Vec<Output> {
+    d.engine.disconnected(ConnectionId { serial }, d.now_ns)
+}
+
+priv fn pass(mut d: Driver, seconds: u64) -> Vec<Output> {
+    d.now_ns += seconds * SECOND_NS
+    d.engine.time_passed(d.now_ns)
+}
+
+priv fn bytes_to(outputs: Vec<Output>, serial: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for output in outputs {
+        if output is .Send { to, bytes } && to.serial == serial {
+            for index in 0u64..bytes.len() {
+                out.push(bytes[index])
+            }
+        }
+    }
+    out
+}
+
+priv fn sent_to(outputs: Vec<Output>, serial: u64) -> str {
+    let bytes = bytes_to(outputs, serial)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn finished(outputs: Vec<Output>, serial: u64) -> bool {
+    for output in outputs {
+        if output is .Finish { connection } && connection.serial == serial { return true }
+    }
+    false
+}
+
+priv fn logs(outputs: Vec<Output>) -> str {
+    let out: str = ""
+    for output in outputs {
+        if output is .Log { entry } {
+            out.push(untimed(logline.line(entry, 0u64)))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn untimed(line: str) -> str {
+    let time = "\"time\":\"1970-01-01T00:00:00.000Z\","
+    let at = std.text.find(line, time) ?? 0u64
+    "${line[0u64..at]}${line[at + time.len()..line.len()]}"
+}
+
+priv fn get(host: str, path: str, headers: str) -> str {
+    "GET $path HTTP/1.1\r\nHost: $host\r\n$headers\r\n"
+}
+
+priv fn visit(path: str) -> str {
+    get("alpha.share.test", path, "")
+}
+
+priv fn upgrade(host: str, path: str) -> str {
+    get(host, path, UPGRADE_HEADERS)
+}

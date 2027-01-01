@@ -1,0 +1,33 @@
+namespace qr.draw
+
+priv const QUIET: u64 = 1u64
+
+pub fn half_blocks(modules: qr.matrix.Matrix) -> str {
+    let width = modules.side() + QUIET * 2u64
+    let out = ""
+    let row = 0u64
+    while row < width {
+        if row > 0u64 { out.push("\n") }
+        for column in 0u64..width {
+            out.push(glyph(shade(modules, column, row), shade(modules, column, row + 1u64)))
+        }
+        row = row + 2u64
+    }
+    out
+}
+
+priv fn shade(modules: qr.matrix.Matrix, column: u64, row: u64) -> bool {
+    let width = modules.side() + QUIET * 2u64
+    if row >= width { return true }
+    let inside = column >= QUIET && row >= QUIET && column < width - QUIET && row < width - QUIET
+    inside && modules.is_dark(column - QUIET, row - QUIET)
+}
+
+priv fn glyph(upper: bool, lower: bool) -> str {
+    match (upper, lower) {
+        (false, false) => "█"
+        (false, true) => "▀"
+        (true, false) => "▄"
+        (true, true) => " "
+    }
+}

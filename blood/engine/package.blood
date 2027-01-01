@@ -1,0 +1,23 @@
+Package {
+    name: "engine"
+    caps: [.Random]
+    deps: [
+        Dep { name: "headers", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "access", caps: [] }
+        Dep { name: "routing", caps: [] }
+        Dep { name: "lifecycle", caps: [] }
+        Dep { name: "http1", caps: [] }
+        Dep { name: "http1.server", caps: [] }
+        Dep { name: "websocket", caps: [] }
+        Dep { name: "activity", caps: [] }
+        Dep { name: "logline", caps: [] }
+        Dep { name: "answers", caps: [] }
+        Dep { name: "names", caps: [.Random] }
+        Dep { name: "alarms", caps: [] }
+        Dep { name: "link", caps: [] }
+        Dep { name: "http_link", caps: [] }
+        Dep { name: "frame_meter", caps: [] }
+        Dep { name: "budget", caps: [] }
+    ]
+}

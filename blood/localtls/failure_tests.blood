@@ -1,0 +1,25 @@
+namespace localtls
+
+test "a bad record after the handshake is not reported as a missing TLS server" {
+    let error = tls.Error.Protocol { rule: .BadRecord, at: .Connected }
+
+    let failure = Failure.from_tls(move error)
+
+    assert failure == .Refused { error: tls.Error.Protocol { rule: .BadRecord, at: .Connected } }
+}
+
+test "a version downgrade is reported as an unsupported version" {
+    let error = tls.Error.Protocol { rule: .VersionDowngrade, at: .ServerHello }
+
+    let failure = Failure.from_tls(move error)
+
+    assert failure == .VersionNotSupported
+}
+
+test "an alert other than protocol_version keeps the TLS error" {
+    let error = tls.Error.Alert { code: 40, at: .ServerHello }
+
+    let failure = Failure.from_tls(move error)
+
+    assert failure == .Refused { error: tls.Error.Alert { code: 40, at: .ServerHello } }
+}

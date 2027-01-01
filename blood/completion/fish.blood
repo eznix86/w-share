@@ -1,0 +1,34 @@
+namespace completion
+
+priv fn fish_script() -> str {
+    let entries = table()
+    let script: str = "# fish completion for w-share\n"
+    for entry in entries {
+        for name in entry.names {
+            script.push("complete -c w-share -f -n '__fish_use_subcommand' -a '$name' -d '${entry.summary}'\n")
+        }
+    }
+    for entry in entries {
+        if completes_something(entry) {
+            script.push("\n")
+            script.push(fish_arm(entry))
+        }
+    }
+    script
+}
+
+priv fn fish_arm(entry: Entry) -> str {
+    let names = std.text.join(entry.names, " ")
+    let prefix: str = "complete -c w-share -n '__fish_seen_subcommand_from $names'"
+    if entry.operand is .Shells { return "$prefix -a '$SHELLS'\n" }
+    let lines: str = ""
+    for choice in entry.choices {
+        let taken: str = match choice.value {
+            .Flag => "",
+            .Text { .. } => " -r",
+            .OneOf { choices, .. } => " -r -a '$choices'",
+        }
+        lines.push("$prefix -l ${choice.name}$taken -d '${choice.summary}'\n")
+    }
+    lines
+}

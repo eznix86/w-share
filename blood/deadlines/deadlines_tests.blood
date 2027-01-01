@@ -1,0 +1,122 @@
+namespace deadlines
+
+test "an answer that moves no byte is due after exactly the stall time" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+
+    let early = deadlines.take_due(STALL_NS - 1u64)
+    let due = deadlines.take_due(STALL_NS)
+
+    assert early == .None
+    assert due == .Some(1u64)
+}
+
+test "bytes that leave start the stall time again" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+
+    deadlines.progressed(1u64, STALL_NS - 1u64)
+
+    assert deadlines.take_due(2u64 * STALL_NS - 2u64) == .None
+    assert deadlines.take_due(2u64 * STALL_NS - 1u64) == .Some(1u64)
+}
+
+test "an answer that keeps moving ends at exactly the answer time" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+    for step in 1u64..30u64 {
+        deadlines.progressed(1u64, step * (STALL_NS - 1u64))
+    }
+    deadlines.progressed(1u64, ANSWER_NS - 1u64)
+
+    let early = deadlines.take_due(ANSWER_NS - 1u64)
+    let due = deadlines.take_due(ANSWER_NS)
+
+    assert early == .None
+    assert due == .Some(1u64)
+}
+
+test "a lingering connection is due after exactly the linger time" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+    deadlines.linger(1u64, 100u64)
+    deadlines.progressed(1u64, 200u64)
+
+    let early = deadlines.take_due(100u64 + LINGER_NS - 1u64)
+    let due = deadlines.take_due(100u64 + LINGER_NS)
+
+    assert early == .None
+    assert due == .Some(1u64)
+}
+
+test "waiting output of an open connection is due after exactly the stall time" {
+    let deadlines = Deadlines.new()
+    deadlines.waits(1u64, 0u64)
+    deadlines.waits(1u64, 10u64)
+
+    let early = deadlines.take_due(STALL_NS - 1u64)
+    let due = deadlines.take_due(STALL_NS)
+
+    assert early == .None
+    assert due == .Some(1u64)
+}
+
+test "output that has all left sets no deadline" {
+    let deadlines = Deadlines.new()
+    deadlines.waits(1u64, 0u64)
+
+    deadlines.drained(1u64)
+
+    assert deadlines.next_due() == .None
+}
+
+test "a finish does not give waiting output more time" {
+    let deadlines = Deadlines.new()
+    deadlines.waits(1u64, 0u64)
+
+    deadlines.begin(1u64, STALL_NS - 1u64)
+
+    assert deadlines.next_due() == .Some(STALL_NS)
+}
+
+test "a lingering connection stays due when it has nothing to send" {
+    let deadlines = Deadlines.new()
+    deadlines.linger(1u64, 0u64)
+
+    deadlines.drained(1u64)
+
+    assert deadlines.next_due() == .Some(LINGER_NS)
+}
+
+test "bytes of a connection with nothing waiting set no deadline" {
+    let deadlines = Deadlines.new()
+
+    deadlines.progressed(1u64, 0u64)
+
+    assert deadlines.next_due() == .None
+}
+
+test "a forgotten connection is never due" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+
+    deadlines.forget(1u64)
+    deadlines.progressed(1u64, 1u64)
+
+    assert deadlines.next_due() == .None
+}
+
+test "a stalled connection may be tried again until its answer time is over" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+
+    assert deadlines.may_try_again(1u64, ANSWER_NS - 1u64)
+    assert !deadlines.may_try_again(1u64, ANSWER_NS)
+}
+
+test "a lingering connection is not tried again" {
+    let deadlines = Deadlines.new()
+    deadlines.linger(1u64, 0u64)
+
+    assert !deadlines.may_try_again(1u64, LINGER_NS)
+}

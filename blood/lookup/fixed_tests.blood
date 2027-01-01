@@ -1,0 +1,29 @@
+namespace lookup
+
+test "a typed address is itself" {
+    let cases: Vec<str> = ["127.0.0.1", "10.1.2.3", "::1", "fe80::1", "2001:db8::7", "::ffff:192.0.2.1"]
+    for host in cases {
+        let addresses = fixed(host)
+
+        assert addresses == .Some([ip(host)?])
+    }
+}
+
+test "a name of this machine is both loopback addresses, IPv4 first" {
+    let cases: Vec<str> = ["localhost", "LocalHost", "app.localhost", "a.b.LOCALHOST", ".localhost"]
+    for host in cases {
+        let addresses = fixed(host)
+
+        let loopback: Vec<std.sys.IpAddr> = [ip("127.0.0.1")?, ip("::1")?]
+        assert addresses == .Some(loopback)
+    }
+}
+
+test "any other name needs a lookup" {
+    let cases: Vec<str> = ["example.test", "mylocalhost", "localhost.example", "localhost.", "app.localhost.test", "127.0.0", "1.2.3.4.test", "[::1]", "host", ""]
+    for host in cases {
+        let addresses = fixed(host)
+
+        assert addresses == .None
+    }
+}

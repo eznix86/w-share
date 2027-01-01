@@ -1,0 +1,127 @@
+namespace protocol
+
+pub fn encode_client_message(message: ClientMessage) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    match message {
+        .Register { token, auth, name } => {
+            writer.field_str("type", "register")
+            writer.field_str("token", token)
+            if auth is .Some(credentials) {
+                writer.key("basicAuth")
+                writer.begin_object()
+                writer.field_str("username", credentials.username)
+                writer.field_str("password", credentials.password)
+                writer.end_object()
+            }
+            if name is .Some(requested) { writer.field_str("subdomain", requested) }
+        }
+        .AuthCheck { token } => {
+            writer.field_str("type", "auth-check")
+            writer.field_str("token", token)
+        }
+        .Response { response } => {
+            writer.field_str("type", "response")
+            writer.field_str("id", response.id)
+            writer.field_u64("status", response.status.to_u64())
+            write_response_headers(mut writer, response.headers)
+            write_body(mut writer, response.body.view_of())
+            if response.content_length is .Some(length) { writer.field_u64("contentLength", length) }
+        }
+        .ProxyData { id, kind, data } => write_proxy_data(mut writer, id, kind, data.view_of())
+        .ProxyClose { id, code, reason } => {
+            writer.field_str("type", "ws-proxy-close")
+            writer.field_str("id", id)
+            if code is .Some(number) { writer.field_i64("code", number) }
+            if reason is .Some(text) { writer.field_str("reason", text) }
+        }
+        .Ping => writer.field_str("type", "ping")
+        .Pong => writer.field_str("type", "pong")
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+pub fn encode_server_message(message: ServerMessage) -> str {
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    match message {
+        .AuthOk => writer.field_str("type", "auth-ok")
+        .Registered { subdomain, url } => {
+            writer.field_str("type", "registered")
+            writer.field_str("subdomain", subdomain)
+            writer.field_str("url", url)
+        }
+        .Request { id, method, path, headers, body } => {
+            writer.field_str("type", "request")
+            writer.field_str("id", id)
+            writer.field_str("method", method)
+            writer.field_str("path", path)
+            write_headers(mut writer, headers)
+            write_body(mut writer, body.view_of())
+        }
+        .ProxyOpen { id, path, headers } => {
+            writer.field_str("type", "ws-proxy-open")
+            writer.field_str("id", id)
+            writer.field_str("path", path)
+            write_headers(mut writer, headers)
+        }
+        .ProxyData { id, kind, data } => write_proxy_data(mut writer, id, kind, data.view_of())
+        .ProxyClose { id, code, reason } => {
+            writer.field_str("type", "ws-proxy-close")
+            writer.field_str("id", id)
+            if code is .Some(number) { writer.field_i64("code", number) }
+            if reason is .Some(text) { writer.field_str("reason", text) }
+        }
+        .Failure { code, message: text } => {
+            writer.field_str("type", "error")
+            if code is .Some(name) { writer.field_str("code", name) }
+            writer.field_str("message", text)
+        }
+        .Ping => writer.field_str("type", "ping")
+        .Pong => writer.field_str("type", "pong")
+    }
+    writer.end_object()
+    writer.finish()
+}
+
+priv fn write_headers(mut writer: std.json.Writer, headers: Vec<Header>) {
+    writer.key("headers")
+    writer.begin_object()
+    for header in headers { writer.field_str(header.name, header.value) }
+    writer.end_object()
+}
+
+priv fn write_response_headers(mut writer: std.json.Writer, headers: Vec<Header>) {
+    let cookies = [header.value.clone() for header in headers if is_set_cookie(header)]
+    let cookies_seen: u64 = 0
+    writer.key("headers")
+    writer.begin_object()
+    for header in headers {
+        if is_set_cookie(header) {
+            cookies_seen += 1u64
+            if cookies_seen < cookies.len() { continue }
+        }
+        writer.field_str(header.name, header.value)
+    }
+    writer.end_object()
+    if cookies.len() < 2u64 { return }
+    writer.key("setCookies")
+    writer.begin_array()
+    for cookie in cookies { writer.str(cookie) }
+    writer.end_array()
+}
+
+priv fn write_body(mut writer: std.json.Writer, body: [u8]) {
+    if body.len() == 0u64 { return }
+    let encoded = encode_base64(body)
+    writer.field_str("bodyBase64", encoded)
+}
+
+priv fn write_proxy_data(mut writer: std.json.Writer, id: str, kind: PayloadKind, data: [u8]) {
+    let encoded = encode_base64(data)
+    writer.field_str("type", "ws-proxy-data")
+    writer.field_str("id", id)
+    writer.field_str("dataBase64", encoded)
+    writer.field_bool("isBinary", kind is .Binary)
+}

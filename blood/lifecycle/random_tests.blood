@@ -1,0 +1,349 @@
+namespace lifecycle
+
+priv struct Waiting {
+    tunnel: u64,
+    id: str,
+    token: str,
+    deadline: u64,
+}
+
+priv struct Piped {
+    tunnel: u64,
+    id: str,
+}
+
+priv struct Issued {
+    id: str,
+    tunnel: u64,
+    token: str,
+}
+
+priv struct Record {
+    live: Map<u64, str>,
+    issued: Vec<Issued>,
+    waiting: Map<u64, Waiting>,
+    piped: Map<u64, Piped>,
+    delivered: u64,
+    refused: u64,
+    forwarded: u64,
+    ignored: u64,
+    share_full: u64,
+    server_full: u64,
+}
+
+priv const PENDING_REQUESTS: u64 = 3u64
+priv const PENDING_PER_TUNNEL: u64 = 2u64
+
+priv fn Record.was_issued(record: Record, id: str) -> bool {
+    let found = false
+    for issued in record.issued {
+        if issued.id == id { found = true }
+    }
+    found
+}
+
+priv fn pick_issued(record: Record, mut t: std.Tape) -> Issued {
+    let count = record.issued.len()
+    let recent = std.num.min(count, 12u64)
+    if count == 0u64 || t.pick(10u64) == 0u64 { return Issued { id: "r999999", tunnel: 1u64, token: "bogus" } }
+    let at = if t.pick(4u64) == 0u64 { t.pick(count) } else { count - 1u64 - t.pick(recent) }
+    let issued = record.issued.get_view(at)
+    if issued is .Some(found) { return Issued { id: found.id.clone(), tunnel: found.tunnel, token: found.token.clone() } }
+    Issued { id: "r999999", tunnel: 1u64, token: "bogus" }
+}
+
+priv fn Record.idle(record: Record, browser: u64) -> bool {
+    !record.waiting.contains(browser) && !record.piped.contains(browser)
+}
+
+priv fn Record.waiting_for(record: Record, tunnel: u64) -> u64 {
+    let count: u64 = 0
+    for browser in record.waiting.keys_view() {
+        if record.waiting.get_view(browser) is .Some(w) && w.tunnel == tunnel { count += 1u64 }
+    }
+    count
+}
+
+priv struct Wanted {
+    requested: Option<str>,
+    name: Option<str>,
+}
+
+priv fn pick_wanted(mut t: std.Tape) -> Wanted {
+    let choice = t.pick(6u64)
+    if choice == 0u64 { return Wanted { requested: .Some("alpha"), name: .Some("alpha") } }
+    if choice == 1u64 { return Wanted { requested: .Some(" ALPHA "), name: .Some("alpha") } }
+    if choice == 2u64 { return Wanted { requested: .Some("beta"), name: .Some("beta") } }
+    if choice == 3u64 { return Wanted { requested: .Some("x"), name: .None } }
+    if choice == 4u64 { return Wanted { requested: .Some(""), name: .Some("gen") } }
+    Wanted { requested: .None, name: .Some("gen") }
+}
+
+priv fn Record.name_taken(record: Record, name: str) -> bool {
+    let taken = false
+    for tunnel in record.live.keys_view() {
+        if record.live.get_view(tunnel) is .Some(held) && held == name { taken = true }
+    }
+    taken
+}
+
+priv fn step(mut state: Lifecycle, mut record: Record, mut now: u64, mut t: std.Tape) {
+    let tunnel = 1u64 + t.pick(4u64)
+    let browser = 10u64 + t.pick(5u64)
+    let kind = t.pick(16u64)
+    if kind == 0u64 {
+        step_register(mut state, mut record, tunnel, mut t)
+    } else if kind == 1u64 {
+        step_leave(mut state, mut record, tunnel)
+    } else if kind == 2u64 || kind == 3u64 || kind >= 14u64 {
+        step_request(mut state, mut record, browser, tunnel, now)
+    } else if kind == 4u64 || kind == 5u64 {
+        let issued = pick_issued(record, mut t)
+        let from = if t.pick(3u64) == 0u64 { tunnel } else { issued.tunnel }
+        step_response(mut state, mut record, from, move issued)
+    } else if kind == 6u64 {
+        step_open(mut state, mut record, browser, tunnel)
+    } else if kind == 7u64 {
+        step_browser_data(mut state, mut record, browser)
+    } else if kind == 8u64 || kind == 9u64 {
+        let issued = pick_issued(record, mut t)
+        let from = if t.pick(3u64) == 0u64 { tunnel } else { issued.tunnel }
+        if kind == 8u64 {
+            step_tunnel_data(mut state, mut record, from, issued.id)
+        } else {
+            step_tunnel_close(mut state, mut record, from, issued.id)
+        }
+    } else if kind == 10u64 {
+        step_browser_left(mut state, mut record, browser)
+    } else if kind == 11u64 {
+        now = now.saturating_add(t.pick(protocol.REQUEST_TIMEOUT_NS))
+        step_time(mut state, mut record, now)
+    } else if kind == 12u64 {
+        now = now.saturating_sub(t.pick(protocol.REQUEST_TIMEOUT_NS))
+        step_time(mut state, mut record, now)
+    } else if t.pick(20u64) == 0u64 {
+        now = std.u64.MAX - t.pick(3u64)
+    }
+}
+
+priv fn step_register(mut state: Lifecycle, mut record: Record, tunnel: u64, mut t: std.Tape) {
+    let Wanted { requested, name } = pick_wanted(mut t)
+    let expected: Option<str> = .None
+    if name is .Some(wanted) && !record.live.contains(tunnel) && !record.name_taken(wanted) { expected = .Some(wanted.clone()) }
+    let enrollment = register(mut state, tunnel, requested, "gen")
+    if expected is .Some(accepted) {
+        assert enrollment == registered(accepted)
+        record.live.insert(tunnel, accepted.clone())
+    } else {
+        assert enrollment is .Refused { error: _ }
+    }
+}
+
+priv fn step_leave(mut state: Lifecycle, mut record: Record, tunnel: u64) {
+    let actions = state.apply(.TunnelLeft { tunnel: tunnel_id(tunnel) })
+    for action in actions {
+        match action {
+            .Refuse { browser, refusal } => {
+                assert record.waiting.remove(browser.serial) is .Some(w) && w.tunnel == tunnel
+                assert refusal == .TunnelDisconnected
+                record.refused += 1u64
+            }
+            .CloseBrowser { browser, close: _ } => {
+                assert record.piped.remove(browser.serial) is .Some(p) && p.tunnel == tunnel
+            }
+            .SendToTunnel { tunnel: _, message: _ } | .SendToBrowser { browser: _, kind: _, data: _ } => assert false
+        }
+    }
+    if record.live.remove(tunnel) is .Some(name) {
+        assert state.route(name) is .None
+    }
+    for browser in record.waiting.keys_view() {
+        assert record.waiting.get_view(browser) is .Some(w) && w.tunnel != tunnel
+    }
+    for browser in record.piped.keys_view() {
+        assert record.piped.get_view(browser) is .Some(p) && p.tunnel != tunnel
+    }
+}
+
+priv fn step_request(mut state: Lifecycle, mut record: Record, browser: u64, tunnel: u64, now: u64) {
+    let idle = record.idle(browser)
+    let live = record.live.contains(tunnel)
+    let token = "token-${record.issued.len()}-${browser}"
+    let server_full = record.waiting.len() >= PENDING_REQUESTS
+    let share_full = record.waiting_for(tunnel) >= PENDING_PER_TUNNEL
+    let dispatch = request(mut state, browser, tunnel, token, now)
+    if !idle {
+        assert dispatch == Dispatch.Ignored
+    } else if !live {
+        assert dispatch == turned_away(.TunnelDisconnected)
+    } else if share_full || server_full {
+        assert dispatch == turned_away(.Busy)
+        if share_full { record.share_full += 1u64 } else { record.server_full += 1u64 }
+    } else {
+        assert dispatch is .Sent { id: _, message } && message is .Request { id: _, method: _, path: _, headers: _, body } && body == std.bytes.of_str(token)
+        let id = sent_id(dispatch)
+        assert !record.was_issued(id)
+        record.issued.push(Issued { id: id.clone(), tunnel, token: token.clone() })
+        record.waiting.insert(browser, Waiting { tunnel, id, token, deadline: now.saturating_add(protocol.REQUEST_TIMEOUT_NS) })
+    }
+}
+
+priv fn step_response(mut state: Lifecycle, mut record: Record, tunnel: u64, move issued: Issued) {
+    let owner: Option<u64> = .None
+    for browser in record.waiting.keys_view() {
+        if record.waiting.get_view(browser) is .Some(w) && w.id == issued.id && w.tunnel == tunnel {
+            assert w.token == issued.token
+            owner = .Some(browser)
+        }
+    }
+    let answered = state.respond(tunnel_id(tunnel), answer(issued.id, issued.token))
+    if !record.live.contains(tunnel) {
+        assert answered == Answer.NotRegistered
+    } else if owner is .Some(browser) {
+        assert answered == delivered_with(browser, issued.id, issued.token)
+        let _ = record.waiting.remove(browser)
+        record.delivered += 1u64
+    } else {
+        assert answered == Answer.Ignored
+        record.ignored += 1u64
+    }
+}
+
+priv fn delivered_with(browser: u64, id: str, token: str) -> Answer {
+    .Delivered { browser: browser_id(browser), response: answer(id, token) }
+}
+
+priv fn step_open(mut state: Lifecycle, mut record: Record, browser: u64, tunnel: u64) {
+    let idle = record.idle(browser)
+    let live = record.live.contains(tunnel)
+    let dispatch = open_browser_socket(mut state, browser, tunnel)
+    if !idle {
+        assert dispatch == Dispatch.Ignored
+    } else if live {
+        assert dispatch is .Sent { id: _, message } && message is .ProxyOpen { id: _, path: _, headers: _ }
+        let id = sent_id(dispatch)
+        assert !record.was_issued(id)
+        record.issued.push(Issued { id: id.clone(), tunnel, token: "socket" })
+        record.piped.insert(browser, Piped { tunnel, id })
+    } else {
+        assert dispatch == turned_away(.TunnelDisconnected)
+    }
+}
+
+priv fn step_browser_data(mut state: Lifecycle, mut record: Record, browser: u64) {
+    let actions = state.apply(.BrowserSocketData { browser: browser_id(browser), kind: .Text, data: [] })
+    if record.piped.get_view(browser) is .Some(p) {
+        assert actions == [Action.SendToTunnel { tunnel: tunnel_id(p.tunnel), message: protocol.ServerMessage.ProxyData { id: protocol.RequestId(p.id.clone()), kind: .Text, data: [] } }]
+        record.forwarded += 1u64
+    } else {
+        assert actions.is_empty()
+    }
+}
+
+priv fn Record.socket_owner(record: Record, tunnel: u64, id: str) -> Option<u64> {
+    let owner: Option<u64> = .None
+    for browser in record.piped.keys_view() {
+        if record.piped.get_view(browser) is .Some(p) && p.id == id && p.tunnel == tunnel { owner = .Some(browser) }
+    }
+    owner
+}
+
+priv fn step_tunnel_data(mut state: Lifecycle, mut record: Record, tunnel: u64, id: str) {
+    let actions = state.apply(.TunnelProxyData { tunnel: tunnel_id(tunnel), id: protocol.RequestId(id.clone()), kind: .Text, data: [] })
+    if record.socket_owner(tunnel, id) is .Some(browser) {
+        assert actions == [Action.SendToBrowser { browser: browser_id(browser), kind: .Text, data: [] }]
+    } else {
+        assert actions.is_empty()
+    }
+}
+
+priv fn step_tunnel_close(mut state: Lifecycle, mut record: Record, tunnel: u64, id: str) {
+    let actions = state.apply(.TunnelProxyClose { tunnel: tunnel_id(tunnel), id: protocol.RequestId(id.clone()), code: .None, reason: .None })
+    if record.socket_owner(tunnel, id) is .Some(browser) {
+        assert actions == [Action.CloseBrowser { browser: browser_id(browser), close: .NoStatus }]
+        let _ = record.piped.remove(browser)
+    } else {
+        assert actions.is_empty()
+    }
+}
+
+priv fn step_browser_left(mut state: Lifecycle, mut record: Record, browser: u64) {
+    let actions = state.apply(.BrowserLeft { browser: browser_id(browser) })
+    let _ = record.waiting.remove(browser)
+    if record.piped.remove(browser) is .Some(p) {
+        assert actions == [Action.SendToTunnel { tunnel: tunnel_id(p.tunnel), message: protocol.ServerMessage.ProxyClose { id: protocol.RequestId(p.id.clone()), code: .None, reason: .None } }]
+    } else {
+        assert actions.is_empty()
+    }
+}
+
+priv fn step_time(mut state: Lifecycle, mut record: Record, now: u64) {
+    let actions = state.apply(.TimePassed { now_ns: now })
+    for action in actions {
+        match action {
+            .Refuse { browser, refusal } => {
+                assert record.waiting.remove(browser.serial) is .Some(w) && w.deadline <= now
+                assert refusal == .TimedOut
+                record.refused += 1u64
+            }
+            .SendToTunnel { tunnel: _, message: _ }
+            | .SendToBrowser { browser: _, kind: _, data: _ } | .CloseBrowser { browser: _, close: _ } => assert false
+        }
+    }
+    for browser in record.waiting.keys_view() {
+        assert record.waiting.get_view(browser) is .Some(w) && w.deadline > now
+    }
+}
+
+priv fn check_sizes(state: Lifecycle, record: Record) {
+    let exchanges = record.waiting.len() + record.piped.len()
+    assert state.tunnels.len() == record.live.len()
+    assert state.names.len() == record.live.len()
+    assert state.exchanges.len() == exchanges
+    assert state.request_ids.len() == exchanges
+    assert state.tunnel_browsers.len() == exchanges
+    assert state.deadlines.len() == record.waiting.len()
+    for tunnel in record.live.keys_view() {
+        assert state.tunnels.get_view(tunnel) is .Some(held) && held.waiting == record.waiting_for(tunnel)
+    }
+}
+
+test "random events keep one answer per request, to its own browser, and nothing for a gone tunnel" (seed: u64, mut t: std.Tape) {
+    let delivered_total = 0u64
+    let refused_total = 0u64
+    let forwarded_total = 0u64
+    let ignored_total = 0u64
+    let share_full_total = 0u64
+    let server_full_total = 0u64
+
+    for round in 0u64..40u64 {
+        let state = server_with_limits(PENDING_REQUESTS, PENDING_PER_TUNNEL)
+        let record = Record { live: Map.new(), issued: [], waiting: Map.new(), piped: Map.new(), delivered: 0u64, refused: 0u64, forwarded: 0u64, ignored: 0u64, share_full: 0u64, server_full: 0u64 }
+        let now = 0u64
+        for index in 0u64..150u64 {
+            step(mut state, mut record, mut now, mut t)
+            check_sizes(state, record)
+            for browser in 10u64..15u64 {
+                assert state.is_busy(browser_id(browser)) != record.idle(browser)
+            }
+            for tunnel in record.live.keys_view() {
+                assert record.live.get_view(tunnel) is .Some(name) && state.route(name) is .Some(route) && route.tunnel.serial == tunnel
+            }
+        }
+        step_time(mut state, mut record, std.u64.MAX)
+        assert record.waiting.is_empty()
+        delivered_total += record.delivered
+        refused_total += record.refused
+        forwarded_total += record.forwarded
+        ignored_total += record.ignored
+        share_full_total += record.share_full
+        server_full_total += record.server_full
+    }
+
+    assert delivered_total > 0u64
+    assert refused_total > 0u64
+    assert forwarded_total > 0u64
+    assert ignored_total > 0u64
+    assert share_full_total > 0u64
+    assert server_full_total > 0u64
+}

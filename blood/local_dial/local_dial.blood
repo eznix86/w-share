@@ -1,0 +1,110 @@
+namespace local_dial
+
+pub enum Security {
+    Plain
+    Tls { name: tls.ServerName, roots: std.sync.Shared<tls.TrustStore> }
+}
+
+pub struct Site {
+    pub addresses: Vec<std.sys.SocketAddr>,
+    pub security: Security,
+}
+
+@derive(Copy)
+pub struct Moment {
+    pub now_ns: u64,
+    pub wall: std.time.Timestamp,
+}
+
+pub struct Dial {
+    priv attempts: site_attempts.Attempts<localtls.LocalName>,
+    priv security: Security,
+    priv wall: std.time.Timestamp,
+    priv shaking_ns: u64,
+}
+
+pub enum Dialed {
+    Started { line: line.Line, dial: Dial, until_ns: u64 }
+    GaveUp { failure: line_failure.Failure }
+}
+
+pub fn start(move site: Site, moment: Moment) -> Dialed needs { std.sys.Net } {
+    let Site { addresses, security } = move site
+    let (secure, local) = rules(security)
+    let attempts = site_attempts.Attempts.new<localtls.LocalName>(addresses.view_of(), secure, move local, moment.now_ns)
+    let step = attempts.first(moment.now_ns)
+    open(Dial { attempts: move attempts, security: move security, wall: moment.wall, shaking_ns: 0u64 }, move step, moment.now_ns)
+}
+
+pub fn Site.release(move site: Site) {
+    let Site { security, .. } = move site
+    release_roots(move security)
+}
+
+pub fn Dial.after(
+    move dial: Dial,
+    failure: line_failure.Failure,
+    shaking_ns: u64,
+    now_ns: u64,
+) -> Dialed needs { std.sys.Net } {
+    let Dial { attempts, security, wall, shaking_ns: before } = move dial
+    let total = before.saturating_add(shaking_ns)
+    let step = attempts.after(failure, now_ns.saturating_sub(total))
+    open(Dial { attempts: move attempts, security: move security, wall, shaking_ns: total }, move step, now_ns)
+}
+
+pub fn Dial.release(move dial: Dial) {
+    let Dial { security, .. } = move dial
+    release_roots(move security)
+}
+
+priv fn open(move dial: Dial, move step: site_attempts.Step<localtls.LocalName>, now_ns: u64) -> Dialed needs { std.sys.Net } {
+    let Dial { attempts, security, wall, shaking_ns } = move dial
+    let connect_now_ns = now_ns.saturating_sub(shaking_ns)
+    loop (next: site_attempts.Step<localtls.LocalName> = step) {
+        let (opened, until_ns): (Result<line.Line, line_failure.Failure>, u64) = match move next {
+            .Plain { address, until_ns } => (try line.start(address, .Plain, wall), until_ns)
+            .Checked { address, until_ns } => (try line.start(address, checked(security), wall), until_ns)
+            .Local { target, name, until_ns } => (try line.start_local(target, move name, wall), until_ns)
+            .GiveUp { failure } => {
+                release_roots(move security)
+                break .GaveUp { failure: move failure }
+            }
+        }
+        match move opened {
+            .Ok(line) => break .Started {
+                line: move line,
+                dial: Dial { attempts: move attempts, security: move security, wall, shaking_ns },
+                until_ns: until_ns.saturating_add(shaking_ns),
+            }
+            .Err(failure) => continue(attempts.after(failure, connect_now_ns))
+        }
+    }
+}
+
+priv fn rules(security: Security) -> (bool, Option<localtls.LocalName>) {
+    match security {
+        .Plain => (false, .None)
+        .Tls { name, .. } => (true, local_of(name))
+    }
+}
+
+priv fn local_of(name: tls.ServerName) -> Option<localtls.LocalName> {
+    match name {
+        .Dns { name: host } => localtls.parse_local_name(host)
+        .Ip4 { .. } | .Ip6 { .. } => .None
+    }
+}
+
+priv fn checked(security: Security) -> line.Security {
+    match security {
+        .Plain => .Plain
+        .Tls { name, roots } => .Checked { name: name.clone(), roots: roots.share() }
+    }
+}
+
+priv fn release_roots(move security: Security) {
+    if move security is .Tls { roots, .. } {
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+    }
+}

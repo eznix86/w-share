@@ -1,0 +1,154 @@
+namespace engine
+
+priv fn input_ends(mut d: Driver, serial: u64) -> Vec<Output> {
+    d.engine.input_ended(ConnectionId { serial }, d.now_ns)
+}
+
+test "a waiting request keeps its answer after the end of the input" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+
+    let ended = input_ends(mut d, 2u64)
+    let answered = reply(mut d, id, "page")
+
+    assert ended.len() == 0u64
+    assert sent_to(answered, 2u64).ends_with("\r\n\r\npage")
+    assert finished(answered, 2u64)
+}
+
+test "a pipelined request is still answered after the end of the input" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+    let _ = input_ends(mut d, 2u64)
+
+    let after_first = goes_on(mut d, 2u64, reply(mut d, first, "one"))
+    let second = request_ids_to(after_first, 1u64).get_cloned(0u64) ?? "none"
+    let after_second = reply(mut d, second, "two")
+
+    assert !finished(after_first, 2u64)
+    assert sent_to(after_second, 2u64).ends_with("\r\n\r\ntwo")
+    assert finished(after_second, 2u64)
+}
+
+test "an idle connection ends at the end of its input" {
+    let d = driver()
+    connect(mut d, 1u64)
+
+    let outputs = input_ends(mut d, 1u64)
+
+    assert finished(outputs, 1u64)
+    assert sent_to(outputs, 1u64) == ""
+}
+
+test "a half request gets nothing and ends" {
+    let d = driver()
+    add_body_tunnel(mut d)
+    connect(mut d, 1u64)
+    let _ = feed(mut d, 1u64, "${POST_HEAD}abc")
+
+    let outputs = input_ends(mut d, 1u64)
+
+    assert finished(outputs, 1u64)
+    assert sent_to(outputs, 1u64) == ""
+    assert d.engine.unfinished.total() == 0u64
+}
+
+test "a visitor socket ends at the end of its input and the tunnel hears of it" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+
+    let outputs = input_ends(mut d, 2u64)
+
+    assert finished(outputs, 2u64)
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}
+
+test "a tunnel ends at the end of its input" {
+    let d = with_tunnel("alpha")
+
+    let outputs = input_ends(mut d, 1u64)
+
+    assert finished(outputs, 1u64)
+    assert d.engine.lifecycle.route("alpha").is_none()
+}
+
+test "a congested tunnel gets no new request and the visitor gets 503" {
+    let d = with_tunnel("alpha")
+    d.engine.congested(ConnectionId { serial: 1u64 }, true)
+    connect(mut d, 2u64)
+    connect(mut d, 3u64)
+
+    let page = feed(mut d, 2u64, visit("/"))
+    let socket = feed(mut d, 3u64, upgrade("alpha.share.test", "/live"))
+
+    assert sent_to(page, 2u64).starts_with("HTTP/1.1 503 \r\n")
+    assert sent_to(socket, 3u64).starts_with("HTTP/1.1 503 \r\n")
+    assert messages_to(page, 1u64) == ""
+    assert messages_to(socket, 1u64) == ""
+}
+
+test "a congested tunnel still answers what it had accepted" {
+    let d = with_tunnel("alpha")
+    let id = visiting(mut d, 2u64, visit("/"))
+    d.engine.congested(ConnectionId { serial: 1u64 }, true)
+
+    let outputs = reply(mut d, id, "page")
+
+    assert sent_to(outputs, 2u64).ends_with("\r\n\r\npage")
+}
+
+test "a visitor socket that sends into a congested tunnel is closed with 1013" {
+    let d = with_tunnel("alpha")
+    let _ = open_socket(mut d, 2u64)
+    d.engine.congested(ConnectionId { serial: 1u64 }, true)
+    let frame = text_frame("more")
+
+    let outputs = feed_bytes(mut d, 2u64, frame.view_of())
+
+    assert close_code_to(outputs, 2u64) == .Some(1013u16)
+    assert !messages_to(outputs, 1u64).contains("ws-proxy-data")
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+}
+
+test "a tunnel that is no longer congested gets requests again" {
+    let d = with_tunnel("alpha")
+    d.engine.congested(ConnectionId { serial: 1u64 }, true)
+    d.engine.congested(ConnectionId { serial: 1u64 }, false)
+    connect(mut d, 2u64)
+
+    let outputs = feed(mut d, 2u64, visit("/"))
+
+    assert request_ids_to(outputs, 1u64).len() == 1u64
+}
+
+test "stopping answers what waits and closes every socket with 1001" {
+    let d = with_tunnel("alpha")
+    let _ = visiting(mut d, 2u64, visit("/"))
+    let _ = open_socket(mut d, 3u64)
+    connect(mut d, 4u64)
+    open_tunnel(mut d, 5u64)
+    let _ = auth_check(mut d, 5u64, SECRET)
+
+    let outputs = d.engine.stopping(d.now_ns)
+
+    assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 502 \r\n")
+    assert close_code_to(outputs, 3u64) == .Some(1001u16)
+    assert close_code_to(outputs, 1u64) == .Some(1001u16)
+    for serial in 1u64..=5u64 {
+        assert finished(outputs, serial)
+    }
+    assert sent_to(outputs, 4u64) == ""
+    assert held(d, 5u64) == 0u64
+}
+
+test "a socket that opens after the end of the input ends at once" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${upgrade("alpha.share.test", "/live")}")
+    let _ = input_ends(mut d, 2u64)
+
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
+
+    assert messages_to(outputs, 1u64).contains("ws-proxy-open")
+    assert messages_to(outputs, 1u64).contains("ws-proxy-close")
+    assert finished(outputs, 2u64)
+}

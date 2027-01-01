@@ -1,0 +1,40 @@
+namespace w
+
+pub const TOKEN_VARIABLE: str = "W_SHARE_TOKEN"
+
+pub const LOG_LEVEL_VARIABLE: str = "LOG_LEVEL"
+
+pub enum Command {
+    Help { topic: Topic },
+    Version { format: VersionFormat },
+    Serve { settings: server.Settings },
+    Completion { shell: completion.Shell },
+    Uninstall { purge: bool },
+    Update { tag: Option<str> },
+    Config,
+    Http { request: tunnel_request.Request },
+    Refused { refusal: Refusal },
+}
+
+pub fn parse_command(words: [str], token: Option<str>, log_level: Option<str>) -> Command {
+    if asks_for_version(words) { return version_from(words) }
+    if words.len() == 0u64 { return .Refused { refusal: .NoCommand } }
+    let name: str = words[0u64].clone()
+    let rest = words[1u64..words.len()]
+    match name {
+        "serve" => parse_serve(rest, token, log_level),
+        "version" => parse_version(rest),
+        "completion" => parse_completion(rest),
+        "uninstall" => parse_uninstall(rest),
+        "update" => parse_update(rest),
+        "config" => parse_config(rest),
+        "http" | "share" => parse_http(rest),
+        "help" => parse_help(rest),
+        "-h" | "--help" => .Help { topic: .Root },
+        _ => if name.starts_with("-") {
+            .Refused { refusal: .UnknownRootOption }
+        } else {
+            .Refused { refusal: .UnknownCommand }
+        },
+    }
+}

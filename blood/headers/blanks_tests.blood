@@ -1,0 +1,25 @@
+namespace headers
+
+test "spaces and tabs are trimmed from both ends only" {
+    let value = std.bytes.of_str(" \ta \tb\t ")
+
+    let trimmed = trim_blanks(value.view_of())
+
+    assert std.bytes.to_str(trimmed)? == "a \tb"
+}
+
+test "only blanks trim to nothing" {
+    let value = std.bytes.of_str(" \t ")
+
+    let trimmed = trim_blanks(value.view_of())
+
+    assert trimmed.len == 0u64
+}
+
+test "a line break is not a blank" {
+    let value = std.bytes.of_str("\r\na\r\n")
+
+    let trimmed = trim_blanks(value.view_of())
+
+    assert trimmed.len == 5u64
+}

@@ -1,0 +1,26 @@
+namespace local_wire_probe
+
+pub fn main() -> u8 fails { std.sys.IoError, tls.Error, tls.BadServerName, std.Malformed } {
+    provide { std.sys.Host, tls.awslc.Sys, localtls.Sys } {
+        let args = std.os.args()
+        if args.len() < 6u64 { return 2u8 }
+        let .Some(local) = localtls.parse_local_name(args[1u64]) else { return 2u8 }
+        let checked = tls.ServerName.parse(args[3u64])?
+        let found: Vec<std.sys.SocketAddr> = []
+        for i in 5u64..args.len() { found.push(std.sys.SocketAddr.parse(args[i])?) }
+        let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.from_pem(std.sys.Fs.read(args[0u64])?.view_of())?)
+        provide { tls.awslc.Live, localtls.Live(local), masks.Masks.Random } {
+            let security: local_dial.Security = if args[2u64] == "https" {
+                .Tls {
+                    name: move checked,
+                    roots: roots.share(),
+                }
+            } else {
+                .Plain
+            }
+            drive(local_dial.Site { addresses: move found, security: move security }, args[4u64].clone()) ?? say("the loop failed")
+        }
+        std.sync.Shared.release<tls.TrustStore>(move roots)
+        0u8
+    }
+}

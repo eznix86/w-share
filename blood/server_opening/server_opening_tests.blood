@@ -1,0 +1,139 @@
+namespace server_opening
+
+priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+priv const REQUEST: str = "GET /ws HTTP/1.1\r\nHost: share.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+priv fn server() -> addresses.Server {
+    try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        server()
+    } }
+}
+
+priv fn nonce() -> [u8; 16] {
+    let bytes = std.bytes.of_str("the sample nonce")
+    let nonce: [u8; 16] = [0u8; 16]
+    for index in 0u64..16u64 { nonce[index] = bytes[index] }
+    nonce
+}
+
+priv struct Started {
+    opening: ServerOpening,
+    request: str,
+}
+
+priv fn started() -> Option<Started> {
+    let wire = send_queue.SendQueue.new()
+    let .Some(opening) = ServerOpening.new(server(), nonce(), mut wire) else { return .None }
+    .Some(Started { opening, request: std.text.from_utf8_lossy(wire.unsent()) })
+}
+
+priv fn failure_of(progress: Progress) -> Option<reconnect.Outcome> {
+    match progress {
+        .Failed { outcome } => .Some(outcome)
+        .Waiting | .Opened { .. } => .None
+    }
+}
+
+priv fn answered(answer: str) -> Option<reconnect.Outcome> {
+    let .Some(started) = started() else { return .None }
+    failure_of(started.opening.received(std.bytes.of_str(answer).view_of()))
+}
+
+priv fn refusal(status: str) -> Option<reconnect.Outcome> {
+    answered("HTTP/1.1 $status\r\nContent-Length: 0\r\n\r\n")
+}
+
+priv fn switch_with(extra: str, accept: str) -> str {
+    "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n$extra\r\n"
+}
+
+test "the request asks for a WebSocket on the server path without an origin" {
+    let wire = send_queue.SendQueue.new()
+
+    let opening = ServerOpening.new(server(), nonce(), mut wire)
+
+    assert opening is .Some(_)
+    assert std.text.from_utf8_lossy(wire.unsent()) == REQUEST
+}
+
+test "a switch opens in any two pieces and keeps the bytes behind it" {
+    let answer = std.bytes.of_str("${SWITCH}xy")
+    for cut in 0u64..SWITCH.len() {
+        let .Some(Started { opening, .. }) = move started() else { assert false; return }
+
+        let first = opening.received(answer.view_range(0u64, cut))
+        let second = opening.received(answer.view_range(cut, answer.len()))
+
+        assert first is .Waiting
+        assert second is .Opened { rest } && rest == std.bytes.of_str("xy")
+    }
+}
+
+test "a wrong accept value is another protocol" {
+    let answer = switch_with("", "AAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+
+    let found = answered(answer)
+
+    assert found == .Some(.OtherProtocol)
+}
+
+test "an extension is refused" {
+    let answer = switch_with("Sec-WebSocket-Extensions: permessage-deflate\r\n", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+    let found = answered(answer)
+
+    assert found == .Some(.OtherProtocol)
+}
+
+test "a subprotocol that nobody asked for is refused" {
+    let answer = switch_with("Sec-WebSocket-Protocol: chat\r\n", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+    let found = answered(answer)
+
+    assert found == .Some(.OtherProtocol)
+}
+
+test "a redirect is reported and not followed" {
+    let answer = "HTTP/1.1 301 Moved\r\nLocation: https://other.example.com/ws\r\nContent-Length: 0\r\n\r\n"
+
+    let found = answered(answer)
+
+    assert found == .Some(.Redirected)
+}
+
+test "a refused upgrade tells why by its status" {
+    let limited = refusal("429 Too Many Requests")
+    let origin = refusal("403 Forbidden")
+    let elsewhere = refusal("200 OK")
+    let down = refusal("502 Bad Gateway")
+
+    assert limited == .Some(.UpgradeRateLimited)
+    assert origin == .Some(.OriginRefused)
+    assert elsewhere == .Some(.WrongAddress)
+    assert down == .Some(.CouldNotConnect)
+}
+
+test "a page larger than the limit is a wrong address" {
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n"
+
+    let found = answered(answer)
+
+    assert found == .Some(.WrongAddress)
+}
+
+test "a connection lost before the answer could not connect" {
+    let .Some(Started { opening, .. }) = move started() else { assert false; return }
+
+    let found = failure_of(opening.connection_lost())
+
+    assert found == .Some(.CouldNotConnect)
+}
+
+test "an answer that is not HTTP is another protocol" {
+    let answer = "SSH-2.0-OpenSSH\r\n\r\n"
+
+    let found = answered(answer)
+
+    assert found == .Some(.OtherProtocol)
+}

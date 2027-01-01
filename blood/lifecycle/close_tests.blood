@@ -1,0 +1,83 @@
+namespace lifecycle
+
+priv struct CloseCase {
+    code: Option<i64>,
+    reason: Option<str>,
+    close: BrowserClose,
+}
+
+priv fn status(code: u16, reason: str) -> BrowserClose {
+    .Status { code: CloseCode(code), reason: CloseReason(reason.clone()) }
+}
+
+priv fn coded(code: i64, sent: u16) -> CloseCase {
+    CloseCase { code: .Some(code), reason: .Some("why"), close: status(sent, "why") }
+}
+
+priv fn reasoned(reason: str, sent: str) -> CloseCase {
+    CloseCase { code: .Some(1000i64), reason: .Some(reason.clone()), close: status(1000u16, sent) }
+}
+
+priv fn repeated(part: str, times: u64) -> str {
+    let text = ""
+    for _ in 0u64..times { text.push(part) }
+    text
+}
+
+priv fn check_close(move case: CloseCase) {
+    let state = server_with_tunnel()
+    let id = accept_socket(mut state, 10u64, 1u64)
+    let CloseCase { code, reason, close } = move case
+
+    let actions = state.apply(.TunnelProxyClose { tunnel: tunnel_id(1u64), id: protocol.RequestId(id), code, reason })
+
+    assert actions == [Action.CloseBrowser { browser: browser_id(10u64), close }]
+    assert !state.is_busy(browser_id(10u64))
+}
+
+test "a close code from the tunnel reaches the browser only when it may be sent" {
+    let cases = [
+        CloseCase { code: .None, reason: .None, close: .NoStatus },
+        CloseCase { code: .None, reason: .Some("why"), close: .NoStatus },
+        CloseCase { code: .Some(1005i64), reason: .Some("why"), close: .NoStatus },
+        CloseCase { code: .Some(1000i64), reason: .None, close: status(1000u16, "") },
+        coded(std.i64.MIN, 1011u16),
+        coded(-1i64, 1011u16),
+        coded(0i64, 1011u16),
+        coded(999i64, 1011u16),
+        coded(1000i64, 1000u16),
+        coded(1003i64, 1003u16),
+        coded(1004i64, 1011u16),
+        coded(1006i64, 1011u16),
+        coded(1007i64, 1007u16),
+        coded(1009i64, 1009u16),
+        coded(1010i64, 1011u16),
+        coded(1014i64, 1014u16),
+        coded(1015i64, 1011u16),
+        coded(2999i64, 1011u16),
+        coded(3000i64, 3000u16),
+        coded(4999i64, 4999u16),
+        coded(5000i64, 1011u16),
+        coded(65_535i64, 1011u16),
+        coded(66_536i64, 1011u16),
+        coded(std.i64.MAX, 1011u16),
+    ]
+
+    for case in move cases {
+        check_close(move case)
+    }
+}
+
+test "a close reason is cut to 123 bytes on a character boundary" {
+    let cases = [
+        reasoned(repeated("a", 123u64), repeated("a", 123u64)),
+        reasoned(repeated("a", 124u64), repeated("a", 123u64)),
+        reasoned("${repeated("a", 121u64)}é", "${repeated("a", 121u64)}é"),
+        reasoned("${repeated("a", 122u64)}é", repeated("a", 122u64)),
+        reasoned("${repeated("a", 120u64)}😀", repeated("a", 120u64)),
+    ]
+
+    for case in move cases {
+        check_close(move case)
+    }
+}

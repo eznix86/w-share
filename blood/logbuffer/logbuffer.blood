@@ -1,0 +1,91 @@
+namespace logbuffer
+
+pub const CAPACITY: u64 = 1_048_576u64
+
+@derive(Copy, std.Eq)
+priv enum Tail {
+    Whole,
+    Open,
+    Torn,
+}
+
+pub struct LogBuffer {
+    priv queued: outbox.Outbox,
+    priv capacity: u64,
+    priv dropped: u64,
+    priv report: Option<Report>,
+    priv tail: Tail,
+}
+
+pub fn LogBuffer.holding(capacity: u64) -> LogBuffer {
+    LogBuffer { queued: outbox.Outbox.new(), capacity, dropped: 0u64, report: .None, tail: .Whole }
+}
+
+pub fn LogBuffer.push(mut log: LogBuffer, line: str, at_ms: u64) {
+    log.report_dropped(at_ms)
+    if log.unreported() > 0u64 || !log.append(line) { log.dropped += 1u64 }
+}
+
+pub fn LogBuffer.front(log: LogBuffer, most: u64) -> Vec<u8> {
+    if log.tail != .Torn || most == 0u64 || log.queued.is_empty() { return log.queued.front(most) }
+    let piece: Vec<u8> = ['\n']
+    let rest = log.queued.front(most - 1u64)
+    piece.push_bytes(rest.view_of())
+    piece
+}
+
+pub fn LogBuffer.has_pending(log: LogBuffer) -> bool {
+    !log.queued.is_empty()
+}
+
+pub fn LogBuffer.unwritten(log: LogBuffer) -> u64 {
+    let lines = line_breaks(log.queued.front(log.queued.queued()))
+    if log.report is .Some(_) { return lines - 1u64 + log.dropped }
+    lines + log.dropped
+}
+
+pub fn LogBuffer.written(mut log: LogBuffer, count: u64, at_ms: u64) {
+    if count == 0u64 {
+        log.report_dropped(at_ms)
+        return
+    }
+    let taken = count - log.owed_line_break()
+    log.tail = .Whole
+    if taken > 0u64 {
+        let bytes = log.queued.front(taken)
+        if bytes[taken - 1u64] != '\n' { log.tail = .Open }
+        log.advance(taken)
+    }
+    log.report_dropped(at_ms)
+}
+
+fn LogBuffer.owed_line_break(log: LogBuffer) -> u64 {
+    if log.tail == .Torn { 1u64 } else { 0u64 }
+}
+
+fn LogBuffer.advance(mut log: LogBuffer, count: u64) {
+    log.queued.advance(count)
+    if log.report is .Some(report) {
+        if count >= report.ends_in {
+            log.report = .None
+            log.dropped -= report.count
+        } else {
+            log.report = .Some(report.after(count))
+        }
+    }
+}
+
+priv fn line_breaks(bytes: Vec<u8>) -> u64 {
+    let found: u64 = 0u64
+    for byte in bytes {
+        if byte == '\n' { found += 1u64 }
+    }
+    found
+}
+
+fn LogBuffer.append(mut log: LogBuffer, line: str) -> bool {
+    let entry = "$line\n"
+    if log.queued.queued() + entry.len() > log.capacity { return false }
+    log.queued.push(std.bytes.of_str(entry).view_of())
+    true
+}

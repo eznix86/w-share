@@ -1,0 +1,34 @@
+namespace budget
+
+pub struct Budget {
+    priv limit: u64,
+    priv total: u64,
+    priv held: std.BTreeMap<u64, u64>,
+}
+
+pub fn Budget.new(limit: u64) -> Budget {
+    Budget { limit, total: 0u64, held: std.BTreeMap.new() }
+}
+
+pub fn Budget.hold(mut budget: Budget, holder: u64, bytes: u64) -> bool
+    ensures { _ => budget.total <= budget.limit }
+{
+    let before = budget.held.get_cloned(holder) ?? 0u64
+    let others = budget.total - before
+    if bytes > budget.limit - others { return false }
+    if bytes == 0u64 {
+        let _ = budget.held.remove(holder)
+    } else {
+        budget.held.insert(holder, bytes)
+    }
+    budget.total = others + bytes
+    true
+}
+
+pub fn Budget.release(mut budget: Budget, holder: u64) {
+    if budget.held.remove(holder) is .Some(bytes) { budget.total -= bytes }
+}
+
+pub fn Budget.total(budget: Budget) -> u64 {
+    budget.total
+}

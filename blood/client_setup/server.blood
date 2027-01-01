@@ -1,0 +1,34 @@
+namespace client_setup
+
+priv fn ask_server(current: Option<str>) -> Chosen needs { prompts.Prompts } fails { Stopped } {
+    loop {
+        match prompts.Prompts.text("Your w-share server URL", PLACEHOLDER, current) {
+            .Given { text } => {
+                let typed: str = text.trim()
+                if typed.is_empty() {
+                    prompts.Prompts.tell("Server URL is required")
+                } else {
+                    match parsed(typed) {
+                        .Ok(address) => break Chosen { typed, address },
+                        .Err(problem) => prompts.Prompts.tell(problem.text()),
+                    }
+                }
+            }
+            .Cancelled => fail Stopped { setup: .Cancelled },
+            .NoTerminal => fail Stopped { setup: .NoTerminal },
+            .Unreadable => fail Stopped { setup: .Unreadable },
+        }
+    }
+}
+
+priv fn parsed(typed: str) -> Result<addresses.Server, addresses.AddressError> {
+    try addresses.parse_server(typed)
+}
+
+priv fn check_reach(address: addresses.Server) needs { prompts.Prompts, server_check.ServerCheck } fails { Stopped } {
+    prompts.Prompts.tell("Checking server reachability")
+    let found = server_check.ServerCheck.reach(address)
+    if found == .Cancelled { fail Stopped { setup: .Cancelled } }
+    if found != .Reached { fail Stopped { setup: .ServerNotReached { reach: found } } }
+    prompts.Prompts.tell("Server is reachable")
+}

@@ -1,0 +1,42 @@
+namespace engine
+
+priv fn register(mut engine: Engine, mut turn: Turn, serial: u64, move requested: Option<str>, move auth: Option<protocol.Credentials>) {
+    let unnamed = match requested {
+        .Some(text) => text.trim().is_empty()
+        .None => true
+    }
+    let generated: Option<protocol.RequestedName> = .None
+    if unnamed && !has_name(engine, serial) { generated = std.mem.replace(mut engine.spare, .None) }
+    let registration = lifecycle.Registration { requested: move requested, auth: move auth, generated: move generated }
+    match move engine.lifecycle.register(lifecycle.TunnelId { serial }, move registration) {
+        .Accepted { subdomain, url } => {
+            name_tunnel(mut engine, mut turn, serial, subdomain, url)
+            send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.Registered { subdomain, url })
+        }
+        .Refused { error } => send_to_tunnel(mut engine, mut turn, serial, protocol.ServerMessage.failure(error))
+    }
+}
+
+priv fn name_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, subdomain: str, url: str) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let named: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            meter.lift()
+            engine.unfinished.release(serial)
+            turn.outputs.push(Output.Registered { connection: ConnectionId { serial } })
+            tunnel.subdomain = .Some(subdomain.clone())
+            note(mut turn, .TunnelRegistered { client_ip: tunnel.client_ip.clone(), subdomain: subdomain.clone(), url: url.clone() })
+            .Tunnel { socket, meter, tunnel }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move named)
+}
+
+priv fn has_name(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Tunnel { tunnel, .. } => tunnel.subdomain.is_some()
+        .Http { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}

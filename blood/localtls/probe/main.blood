@@ -1,0 +1,47 @@
+namespace probe
+
+priv fn ports_from(args: Vec<str>, first: u64) -> Vec<u16> {
+    let ports: Vec<u16> = []
+    for i in first..args.len() { ports.push(number(args[i]).to_u16()) }
+    ports
+}
+
+priv fn number(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, localtls.Failure } {
+    provide { std.sys.Host, tls.awslc.Sys, localtls.Sys } {
+        let args = std.os.args()
+        if args.len() < 3 { return 2 }
+        let mode = args[0].clone()
+        let host = args[1].clone()
+        let port = number(args[2]).to_u16()
+        if mode == "verified" {
+            provide { tls.awslc.Live } { verified(host, args[3], port)? }
+            return 0
+        }
+        let .Some(local) = localtls.parse_local_name(host) else {
+            say("not local $host")?
+            return 1
+        }
+        match mode {
+            "get" => provide { localtls.Live(local), AsTls } { get(local, port)? }
+            "guard" => provide { localtls.Live(local), AsTls } { other_host(local, args[3], port)? }
+            "upload" => provide { localtls.Live(local), AsTls } { upload(local, port, number(args[3]))? }
+            "small" => provide { localtls.Live(local), AsTls } { small(local, port, number(args[3]))? }
+            "churn" => provide { localtls.Live(local), AsTls } { churn(local, port, number(args[3]))? }
+            "both" => verify_while_local_is_open(local, port, args[3], ports_from(args, 4))?
+            "both-inside-awslc" => provide { tls.awslc.Live } {
+                verify_while_local_is_open(local, port, args[3], ports_from(args, 4))?
+                for verified_port in ports_from(args, 4) { verified("localhost", args[3], verified_port)? }
+            }
+            "inspect" => provide { localtls.Live(local), AsTls } { inspect(local, port)? }
+            _ => return 2
+        }
+        0
+    }
+}

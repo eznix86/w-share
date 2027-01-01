@@ -1,0 +1,62 @@
+namespace completion
+
+priv fn zsh_script() -> str {
+    let described: str = ""
+    let arms: str = ""
+    for entry in table() {
+        for name in entry.names {
+            described.push("    '$name:${entry.summary}'\n")
+        }
+        if completes_something(entry) { arms.push(zsh_arm(entry)) }
+    }
+    described.push("    'help:$HELP_SUMMARY'\n")
+    """
+        #compdef w-share
+
+        _w_share() {
+          local -a commands
+
+          commands=(
+        $described  )
+
+          local verb=$$words[2]
+          if (( CURRENT > 2 )); then shift words; (( CURRENT-- )); fi
+
+          case $$verb in
+        $arms    *)
+              _arguments '1:command:->command' '--help[Display help]'
+              if [[ $$state == command ]]; then
+                _describe 'command' commands
+              fi
+              ;;
+          esac
+        }
+
+        _w_share "$$@"
+
+        """
+}
+
+priv fn zsh_arm(entry: Entry) -> str {
+    let pattern = std.text.join(entry.names, "|")
+    if entry.operand is .Shells {
+        return "    $pattern)\n      _arguments '1:shell:($SHELLS)' '--help[Display help]'\n      ;;\n"
+    }
+    let specs: Vec<str> = []
+    for choice in entry.choices {
+        specs.push(zsh_spec(choice))
+    }
+    specs.push("'--help[Display help]'")
+    if entry.operand is .Targets { specs.push("'*:target:'") }
+    let lines = std.text.join(specs, " \\\n        ")
+    "    $pattern)\n      _arguments \\\n        $lines\n      ;;\n"
+}
+
+priv fn zsh_spec(choice: Choice) -> str {
+    let described: str = "--${choice.name}[${choice.summary}]"
+    match choice.value {
+        .Flag => "'$described'",
+        .Text { label } => "'$described:$label:'",
+        .OneOf { label, choices } => "'$described:$label:($choices)'",
+    }
+}

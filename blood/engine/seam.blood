@@ -1,0 +1,109 @@
+namespace engine
+
+pub fn Engine.input_ended(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    if end_input(mut engine, connection.serial) {
+        turn.resume.push(connection.serial)
+    } else {
+        finish(mut engine, mut turn, connection.serial)
+    }
+    settle(mut engine, move turn)
+}
+
+pub fn Engine.resumed(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> needs { names.Names } {
+    let turn = new_turn(now_ns)
+    turn.resume.push(connection.serial)
+    settle_and_name_ahead(mut engine, move turn)
+}
+
+pub fn Engine.congested(mut engine: Engine, connection: ConnectionId, is_congested: bool) {
+    let .Some(state) = engine.connections.remove(connection.serial) else { return }
+    let marked: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            tunnel.congested = is_congested
+            .Tunnel { socket, meter, tunnel }
+        }
+        other => other
+    }
+    keep(mut engine, connection.serial, move marked)
+}
+
+pub fn Engine.took_bytes(mut engine: Engine, connection: ConnectionId, now_ns: u64) {
+    let .Some(state) = engine.connections.remove(connection.serial) else { return }
+    let alive: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            socket.heard(now_ns)
+            .Tunnel { socket, meter, tunnel }
+        }
+        .Browser { socket, meter } => {
+            socket.heard(now_ns)
+            .Browser { socket, meter }
+        }
+        .Http { http } => {
+            if http.stage is .Receiving { .. } || http.reader.has_unread() { http.reader.output_progressed(now_ns) }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, connection.serial, move alive)
+}
+
+pub fn Engine.overflowed(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    if is_browser(engine, connection.serial) { drop_socket(mut engine, mut turn, connection.serial, CLOSE_TRY_AGAIN) }
+    settle(mut engine, move turn)
+}
+
+pub fn Engine.stopping(mut engine: Engine, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    for serial in open_serials(engine) {
+        if is_browser(engine, serial) { drop_socket(mut engine, mut turn, serial, CLOSE_GOING_AWAY) }
+    }
+    for serial in open_serials(engine) {
+        answer_waiting(mut engine, mut turn, serial)
+    }
+    for serial in open_serials(engine) {
+        drop_socket(mut engine, mut turn, serial, CLOSE_GOING_AWAY)
+    }
+    settle(mut engine, move turn)
+}
+
+priv fn end_input(mut engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.remove(serial) else { return false }
+    let is_http = false
+    let marked: State = match move state {
+        .Http { http } => {
+            http.reader.end_input()
+            is_http = true
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move marked)
+    is_http
+}
+
+priv fn is_congested(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Tunnel { tunnel, .. } => tunnel.congested
+        .Http { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}
+
+priv fn is_browser(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    state is .Browser { .. }
+}
+
+priv fn open_serials(engine: Engine) -> Vec<u64> {
+    let serials = [serial for serial in engine.connections.keys_view()]
+    serials.sort()
+    serials
+}
+
+priv fn answer_waiting(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let .Some(exchange) = take_exchange(mut engine, serial) else { return }
+    exchange.framing.persistence = .Close
+    complete(mut engine, mut turn, serial, move exchange, answers.plain(502u16, "Bad gateway"))
+}

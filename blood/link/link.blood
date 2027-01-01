@@ -1,0 +1,34 @@
+namespace link
+
+priv const PING_AFTER_NS: u64 = 30_000_000_000u64
+priv const SILENCE_LIMIT_NS: u64 = 120_000_000_000u64
+priv const CLOSE_WAIT_NS: u64 = 5_000_000_000u64
+
+@derive(Copy)
+priv enum Phase {
+    Open { silence: heartbeat.Heartbeat },
+    Closing { until_ns: u64 },
+}
+
+pub struct Link {
+    priv frames: websocket.Connection,
+    priv phase: Phase,
+}
+
+pub fn Link.open(max_message_bytes: u64, now_ns: u64) -> Link requires max_message_bytes > 0u64 {
+    let limits = websocket.Limits { max_frame_bytes: max_message_bytes, max_message_bytes }
+    let silence = heartbeat.Heartbeat.new(heartbeat.Limits { ping_after_ns: PING_AFTER_NS, silence_limit_ns: SILENCE_LIMIT_NS }, now_ns)
+    Link { frames: websocket.Connection.new(limits), phase: .Open { silence } }
+}
+
+pub fn Link.is_open(socket: Link) -> bool {
+    socket.phase is .Open { .. }
+}
+
+pub fn Link.close(mut socket: Link, status: websocket.CloseStatus, now_ns: u64) -> Vec<u8>
+    requires socket.is_open()
+    ensures { _ => !socket.is_open() }
+{
+    socket.phase = .Closing { until_ns: now_ns.saturating_add(CLOSE_WAIT_NS) }
+    close_frame(status)
+}

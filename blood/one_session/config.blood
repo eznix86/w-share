@@ -1,0 +1,53 @@
+namespace one_session
+
+pub struct Config {
+    pub server: addresses.Server,
+    pub token: std.Redacted<str>,
+    pub auth: Option<protocol.Credentials>,
+    pub site: local_site.LocalSite,
+    pub site_certificate: Option<tls.ServerName>,
+    pub roots: std.sync.Shared<tls.TrustStore>,
+    pub open_files: u64,
+}
+
+pub struct Kit {
+    pub poller: std.sys.Poller,
+    pub questions: lookup.Questions,
+    pub screen: screen.Screen,
+    pub session: session.Session,
+    pub last_attempt: socket_watch.LastAttempt,
+}
+
+pub const SIGNAL_TOKEN: u64 = 0xffff_0000u64
+
+pub const WAKE_TOKEN: u64 = 0xffff_0001u64
+
+priv fn credentials_of(auth: Option<protocol.Credentials>) -> Option<protocol.Credentials> {
+    match auth {
+        .Some(found) => .Some(protocol.Credentials { username: found.username.clone(), password: found.password.clone() })
+        .None => .None
+    }
+}
+
+fn login_of(config: Config, move name: Option<str>) -> server_link.Login {
+    .Tunnel {
+        token: std.Redacted.new(config.token.expose().to_owned()),
+        auth: credentials_of(config.auth),
+        name,
+    }
+}
+
+fn security_of(config: Config) -> local_dial.Security {
+    match config.site_certificate {
+        .Some(name) => .Tls { name: name.clone(), roots: config.roots.share() }
+        .None => .Plain
+    }
+}
+
+fn site_of(config: Config) -> local_site.LocalSite {
+    local_site.LocalSite {
+        target: config.site.target.clone(),
+        host_mode: config.site.host_mode.clone(),
+        tunnel_auth: config.site.tunnel_auth,
+    }
+}

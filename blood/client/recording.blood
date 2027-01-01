@@ -1,0 +1,57 @@
+namespace client
+
+pub service ClientRuns {
+    fn seen() -> str;
+}
+
+pub layer Client.Recording(code: u8): Client, ClientRuns {
+    let record: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn run(settings: Settings) -> u8 {
+        let told = described(settings)
+        std.sync.Shared.with_mutex<str, ()>(record, |mut all: str| {
+            all.push(told)
+        })
+        code
+    }
+    fn seen() -> str {
+        let told: str = ""
+        std.sync.Shared.with_mutex<str, ()>(record, |mut all: str| {
+            told.push(all)
+        })
+        told
+    }
+}
+
+priv fn described(settings: Settings) -> str {
+    let server_port: u16 = settings.server.port()
+    let login: str = match settings.login {
+        .Some(found) => "${found.username} ${found.password.expose()}",
+        .None => "open",
+    }
+    let host: str = match settings.host_mode {
+        .Rewrite => "rewrite",
+        .Preserve => "preserve",
+        .Fixed { host } => {
+            let fixed: str = host.clone()
+            "fixed $fixed"
+        }
+    }
+    let name: str = match settings.name {
+        .Some(chosen) => chosen.clone(),
+        .None => "any",
+    }
+    let qr: str = match settings.qr {
+        .Shown => "qr",
+        .Hidden => "no qr",
+    }
+    """
+        server ${settings.server.host()}:$server_port
+        token ${settings.token.expose()}
+        target ${settings.target.address()}
+        host $host
+        login $login
+        name $name
+        $qr
+
+        """
+}

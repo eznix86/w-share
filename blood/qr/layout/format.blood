@@ -1,0 +1,53 @@
+namespace qr.layout
+
+priv const FORMAT_POLYNOMIAL: u32 = 1335u32
+
+priv const FORMAT_MASK: u32 = 21522u32
+
+priv const LEVEL_L_BITS: u32 = 1u32
+
+pub type Mask = u8 where self <= 7u8
+
+pub fn write_format(mut modules: qr.matrix.Matrix, mask: Mask) {
+    let number: u8 = mask
+    let bits = format_bits(number.to_u32())
+    for index in 0u64..15u64 {
+        let dark = (bits >> index.to_u32()) & 1u32 == 1u32
+        let (x, y) = first_copy(index)
+        modules.set(x, y, dark)
+        let (other_x, other_y) = second_copy(index, modules.side())
+        modules.set(other_x, other_y, dark)
+    }
+    modules.set(8u64, modules.side() - 8u64, true)
+}
+
+priv fn reserve_format(mut layout: Layout) {
+    for index in 0u64..15u64 {
+        let (x, y) = first_copy(index)
+        reserve(mut layout, x, y, false)
+        let (other_x, other_y) = second_copy(index, layout.modules.side())
+        reserve(mut layout, other_x, other_y, false)
+    }
+    reserve(mut layout, 8u64, layout.modules.side() - 8u64, true)
+}
+
+priv fn format_bits(mask: u32) -> u32 {
+    let data = (LEVEL_L_BITS << 3u32) | mask
+    let rest = data
+    for _ in 0u64..10u64 {
+        rest = (rest << 1u32) ^ ((rest >> 9u32) * FORMAT_POLYNOMIAL)
+    }
+    ((data << 10u32) | rest) ^ FORMAT_MASK
+}
+
+priv fn first_copy(index: u64) -> (u64, u64) {
+    if index < 6u64 { return (8u64, index) }
+    if index < 8u64 { return (8u64, index + 1u64) }
+    if index == 8u64 { return (7u64, 8u64) }
+    (14u64 - index, 8u64)
+}
+
+priv fn second_copy(index: u64, side: u64) -> (u64, u64) {
+    if index < 8u64 { return (side - 1u64 - index, 8u64) }
+    (8u64, side - 15u64 + index)
+}

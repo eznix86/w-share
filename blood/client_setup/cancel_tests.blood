@@ -1,0 +1,28 @@
+namespace client_setup
+
+test "a cancel at the server question keeps the saved values" {
+    let replies: Vec<prompts.Reply> = [.CancelledHere]
+
+    let result = ran(move replies)?
+
+    assert result.outcome == "Cancelled"
+    assert result.file == OLD
+}
+
+test "a cancel at the token question keeps the saved values" {
+    let replies: Vec<prompts.Reply> = [.Typed { text: "https://share.example" }, .CancelledHere]
+
+    let result = ran(move replies)?
+
+    assert result.outcome == "Cancelled"
+    assert result.file == OLD
+}
+
+test "an input that is not a terminal asks to run in one" {
+    let replies: Vec<prompts.Reply> = [.NoTerminalHere]
+
+    let result = ran(move replies)?
+
+    assert result.outcome == "w-share config asks questions, run it in a terminal"
+    assert result.file == OLD
+}

@@ -1,0 +1,28 @@
+namespace idle_order
+
+pub struct IdleOrder {
+    priv waiting: std.BTreeMap<u64, u64>,
+    priv places: Map<u64, u64>,
+    priv next_place: u64,
+}
+
+pub fn IdleOrder.new() -> IdleOrder {
+    IdleOrder { waiting: std.BTreeMap.new(), places: Map.new<u64, u64>(), next_place: 0u64 }
+}
+
+pub fn IdleOrder.enter(mut order: IdleOrder, serial: u64) {
+    if order.places.contains(serial) { return }
+    order.places.insert(serial, order.next_place)
+    order.waiting.insert(order.next_place, serial)
+    order.next_place += 1u64
+}
+
+pub fn IdleOrder.leave(mut order: IdleOrder, serial: u64) {
+    let .Some(place) = order.places.remove(serial) else { return }
+    let _ = order.waiting.remove(place)
+}
+
+pub fn IdleOrder.first(order: IdleOrder) -> Option<u64> {
+    let .Some((_, serial)) = order.waiting.first_key_value_cloned() else { return .None }
+    .Some(serial)
+}

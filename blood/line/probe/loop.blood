@@ -1,0 +1,211 @@
+namespace line_probe
+
+priv const PIECE: u64 = 65_536u64
+priv const BUDGET_NS: u64 = 20_000_000_000u64
+priv const QUIET_NS: u64 = 3_000_000_000u64
+
+priv fn wanted(job: Job) -> line.Want {
+    let listening = !job.spec.deaf_until_refused || job.refused
+    line.Want { read: listening, write: job.sent < job.spec.send && !job.refused }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") ?? ()
+}
+
+priv fn finish(move job: Job, outcome: str) needs { std.sys.Net, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
+    let Job { spec, line, attempt, token, sent, received, same, .. } = move job
+    let accepted = if spec.finish_when_blocked { " accepted=$sent" } else { "" }
+    let used = rule_name(attempt)
+    let lost = line.close()
+    let dropped = if lost > 0u64 { " lost=$lost" } else { "" }
+    say("$token $used received=$received same=$same$accepted end=$outcome$dropped")
+}
+
+priv fn failed(
+    move job: Job,
+    failure: line_failure.Failure,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> After needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    let _ = line.close()
+    let used = rule_name(attempt)
+    match move next_attempt(move attempt, failure) {
+        .Again { attempt: next } => {
+            say("$token $used refused $failure")
+            let reopened: Option<line.Line> = try open_line(next, spec, roots)
+            match move reopened {
+                .Some(fresh) => .Going { job: Job { spec: move spec, line: move fresh, attempt: move next, token, sent: 0u64, received: 0u64, same: true, refused: false } }
+                .None => {
+                    say("$token no second attempt")
+                    .Finished
+                }
+            }
+        }
+        .End { failure: last } => {
+            let accepted = if spec.cut_second_record { " accepted=$sent" } else { "" }
+            say("$token $used received=$received same=$same$accepted end=$last")
+            .Finished
+        }
+    }
+}
+
+priv fn push(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    if sent >= spec.send || refused { return Job { spec: move spec, line: move line, attempt: move attempt, token, sent, received, same, refused } }
+    let piece: Vec<u8> = []
+    for position in sent..std.num.min(spec.send, sent + PIECE) { piece.push(byte_at(position, spec.send)) }
+    let (next, result) = line.write(piece.view_of())
+    let (accepted, failed_write): (u64, bool) = match result {
+        .Accepted { n } => (n, false)
+        .Failed { .. } => (0u64, true)
+    }
+    Job { spec: move spec, line: move next, attempt: move attempt, token, sent: sent + accepted, received, same, refused: refused || failed_write }
+}
+
+priv fn push_until_refused(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let before = job.sent
+    let pushed = push(move job)
+    if pushed.sent == before || pushed.line.unsent() > 0u64 { return move pushed }
+    push_until_refused(move pushed)
+}
+
+priv fn finish_when_due(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let phase = job.line.phase()
+    let after_sending = job.spec.finish_when_sent && phase is .Open && job.sent >= job.spec.send
+    let in_handshake = job.spec.finish_in_handshake && phase is .Handshake
+    let while_blocked = job.spec.finish_when_blocked && phase is .Open && job.line.unsent() > 0u64
+    if !after_sending && !in_handshake && !while_blocked { return move job }
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    Job { spec: move spec, line: line.finish(), attempt: move attempt, token, sent, received, same, refused }
+}
+
+priv fn pull(
+    move job: Job,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> After needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    let into = std.bytes.Bytes.new()
+    let (next, result) = line.read(mut into, spec.max)
+    assert into.len() <= spec.max
+    let ok = same
+    let seen = into.view_of()
+    for i in 0u64..seen.len() {
+        if spec.send > 0u64 && seen[i] != byte_at(received + i, spec.send) { ok = false }
+    }
+    let now = Job { spec: move spec, line: move next, attempt: move attempt, token, sent, received: received + seen.len(), same: ok, refused }
+    match result {
+        .Data { .. } => if now.spec.expect > 0u64 && now.received >= now.spec.expect {
+            finish(move now, "enough")
+            .Finished
+        } else {
+            .Going { job: move now }
+        }
+        .Waiting => .Going { job: move now }
+        .Ended => {
+            finish(move now, "clean")
+            .Finished
+        }
+        .Failed { failure } => failed(move now, failure, roots)
+    }
+}
+
+priv fn step(
+    move job: Job,
+    events: Vec<std.sys.PollEvent>,
+    roots: std.sync.Shared<tls.TrustStore>,
+) -> After needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
+    let ready: Option<std.sys.PollEvent> = .None
+    for event in events {
+        if event.token.raw == job.token {
+            ready = .Some(match ready {
+                .Some(seen) => std.sys.PollEvent {
+                    token: seen.token,
+                    readable: seen.readable || event.readable,
+                    writable: seen.writable || event.writable,
+                    hangup: seen.hangup || event.hangup,
+                    error: seen.error || event.error,
+                }
+                .None => event
+            })
+        }
+    }
+    let now = job.line.interest(wanted(job)) is .Now
+    if ready is .None && !now { return .Going { job: move job } }
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    let advanced = match ready {
+        .Some(event) => line.advance(event)
+        .None => move line
+    }
+    let moved = Job { spec: move spec, line: move advanced, attempt: move attempt, token, sent, received, same, refused }
+    let written = finish_when_due(push_until_refused(move moved))
+    if written.line.phase() is .Finished {
+        finish(move written, "finished")
+        return .Finished
+    }
+    if written.spec.deaf_until_refused && !written.refused && written.line.phase() is .Open { return .Going { job: move written } }
+    pull(move written, roots)
+}
+
+priv fn discard(move jobs: Vec<Job>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    jobs.drain_with { move job => { let _ = job.line.close() } }
+}
+
+priv fn run(
+    move jobs: Vec<Job>,
+    roots: std.sync.Shared<tls.TrustStore>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls }{
+    let poller = std.sys.Poll.open() catch {
+        std.sys.IoError { .. } => {
+            discard(move jobs)
+            return
+        }
+    }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let deadline = std.sys.Clock.now() + BUDGET_NS
+    let progress_at = std.sys.Clock.now()
+    loop (live: Vec<Job> = jobs) {
+        if live.len() == 0u64 {
+            discard(move live)
+            break ()
+        }
+        let watched: Vec<i32> = []
+        let urgent = false
+        let waiting = Vec.new_linear<Job>()
+        while live.len() > 0u64 {
+            let job = live.pop_linear() ?? break
+            match job.line.interest(wanted(job)) {
+                .Now => urgent = true
+                .Ready { interest } => {
+                    std.sys.Poll.register(mut poller, job.line.raw_fd(), std.sys.Token { raw: job.token }, interest) ?? ()
+                    watched.push(job.line.raw_fd())
+                }
+                .Nothing => ()
+            }
+            waiting.push_linear(move job)
+        }
+        events.clear()
+        let limit = if urgent { 0u64 } else { 100_000_000u64 }
+        std.sys.Poll.wait(mut poller, mut events, .Some(limit)) ?? 0u64
+        for fd in watched { std.sys.Poll.deregister(mut poller, fd) ?? () }
+        if urgent || !events.is_empty() { progress_at = std.sys.Clock.now() }
+        let now = std.sys.Clock.now()
+        let stuck = now > deadline || now - progress_at > QUIET_NS
+        discard(move live)
+        let next = Vec.new_linear<Job>()
+        while waiting.len() > 0u64 {
+            let job = waiting.pop_linear() ?? break
+            if stuck {
+                finish(move job, "timeout")
+                continue
+            }
+            match step(move job, events, roots) {
+                .Going { job: going } => next.push_linear(move going)
+                .Finished => ()
+            }
+        }
+        discard(move waiting)
+        continue(next)
+    }
+}

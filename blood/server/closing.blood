@@ -1,0 +1,28 @@
+namespace server
+
+priv fn close_server(move server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } {
+    for serial in server.table.serials() {
+        drop_connection(mut server, serial)
+        apply_outputs(mut server)
+    }
+    let Server { listener, poller, signals, table, log, .. } = move server
+    close_listener(move listener)
+    close_signals(move signals, mut log)
+    drain_log(mut poller, mut log)
+    close_poller(mut poller, mut log)
+    flush_log(mut log)
+    warn_of_unwritten(log)
+    table.discard()
+}
+
+priv fn close_listener(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
+    if move listener is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+priv fn close_poller(mut poller: std.sys.Poller, mut log: Journal) needs { std.sys.Clock, std.sys.Poll } {
+    try { std.sys.Poll.close(mut poller)? } catch { std.sys.IoError { kind, .. } => report(mut log, "cannot close the poller", kind) }
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher, mut log: Journal) needs { std.sys.Clock, std.sys.Signals } {
+    try { std.sys.Signals.close(move signals)? } catch { std.sys.IoError { kind, .. } => report(mut log, "cannot stop watching signals", kind) }
+}

@@ -1,0 +1,77 @@
+namespace lifecycle_model
+
+priv const VISITOR_SERIAL: u64 = 100u64
+priv const PROBE_SERIAL: u64 = 200u64
+
+priv struct Run {
+    limits: Limits,
+    code: lifecycle.Lifecycle,
+    world: World,
+    ids: Vec<str>,
+    ticks: u64,
+    differs: bool,
+}
+
+priv fn new_run(limits: Limits) -> Run {
+    let bounds = lifecycle.Limits { pending_requests: limits.total, pending_per_tunnel: limits.per_tunnel, sockets_per_tunnel: limits.sockets }
+    let code = lifecycle.Lifecycle.new(std.crypto.SipKey.from_bytes([0u8; 16]), "share.test", bounds)
+    Run { limits, code, world: empty_world(), ids: [], ticks: 0u64, differs: false }
+}
+
+priv fn tunnel_serial(peer: Peer) -> u64 {
+    peer.slot * 10u64 + peer.life + 1u64
+}
+
+priv fn id_of(run: Run, request: u64) -> str {
+    run.ids.get_cloned(request) ?? "unknown"
+}
+
+priv fn play(mut run: Run, act: Act) -> Seen {
+    let seen = silence()
+    match act {
+        .Register { slot, name } => {
+            let registration = lifecycle.Registration { requested: .Some(name_text(name)), auth: .None, generated: .None }
+            let tunnel = lifecycle.TunnelId { serial: tunnel_serial(peer_of(run.world, slot)) }
+            seen.reply = match run.code.register(tunnel, move registration) {
+                .Accepted { .. } => .Enrolled
+                .Refused { error } => if error is .AlreadyRegistered { .AlreadyRegistered } else { .NameRefused }
+            }
+        }
+        .Drop { slot } => event(mut run, .TunnelLeft { tunnel: lifecycle.TunnelId { serial: tunnel_serial(peer_of(run.world, slot)) } }, mut seen)
+        .Ask { visitor, slot } => {
+            let now_ns = run.ticks * (protocol.REQUEST_TIMEOUT_NS / TICKS_PER_LIMIT)
+            let request = lifecycle.Request { method: "GET", path: "/", headers: [], body: [], now_ns }
+            let dispatch = run.code.forward(lifecycle.BrowserId { serial: VISITOR_SERIAL + visitor }, lifecycle.TunnelId { serial: tunnel_serial(peer_of(run.world, slot)) }, move request)
+            dispatched(mut run, slot, move dispatch, mut seen)
+        }
+        .Open { visitor, slot } => {
+            let request = lifecycle.SocketRequest { path: "/", headers: [] }
+            let dispatch = run.code.open_socket(lifecycle.BrowserId { serial: VISITOR_SERIAL + visitor }, lifecycle.TunnelId { serial: tunnel_serial(peer_of(run.world, slot)) }, move request)
+            dispatched(mut run, slot, move dispatch, mut seen)
+        }
+        .HangUp { visitor } => event(mut run, .BrowserLeft { browser: lifecycle.BrowserId { serial: VISITOR_SERIAL + visitor } }, mut seen)
+        .VisitorSends { visitor } => event(mut run, .BrowserSocketData { browser: lifecycle.BrowserId { serial: VISITOR_SERIAL + visitor }, kind: .Text, data: [] }, mut seen)
+        .Answer { from, request } => {
+            let response = protocol.TunnelResponse { id: protocol.parse_request_id(id_of(run, request)) ?? protocol.RequestId("unknown"), status: 200u16, headers: [], body: [], content_length: .None }
+            match run.code.respond(lifecycle.TunnelId { serial: tunnel_serial(from) }, move response) {
+                .Delivered { browser, response: delivered } => {
+                    seen.reply = .Delivered
+                    let id: str = delivered.id.clone()
+                    seen.visitors[browser.serial - VISITOR_SERIAL] = .Answer { request: request_of(run, id) }
+                }
+                .NotRegistered => { seen.reply = .NotRegistered }
+                .Ignored => { seen.reply = .Ignored }
+            }
+        }
+        .ClientSends { from, request } => event(mut run, .TunnelProxyData { tunnel: lifecycle.TunnelId { serial: tunnel_serial(from) }, id: protocol.parse_request_id(id_of(run, request)) ?? protocol.RequestId("unknown"), kind: .Text, data: [] }, mut seen)
+        .ClientCloses { from, request } => event(mut run, .TunnelProxyClose { tunnel: lifecycle.TunnelId { serial: tunnel_serial(from) }, id: protocol.parse_request_id(id_of(run, request)) ?? protocol.RequestId("unknown"), code: .None, reason: .None }, mut seen)
+        .Tick => {
+            run.ticks += 1u64
+            event(mut run, .TimePassed { now_ns: run.ticks * (protocol.REQUEST_TIMEOUT_NS / TICKS_PER_LIMIT) }, mut seen)
+        }
+    }
+    let (world, expected) = after(run.limits, run.world, act)
+    run.world = retired(world)
+    if seen != expected { run.differs = true }
+    seen
+}

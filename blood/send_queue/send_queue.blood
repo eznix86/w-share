@@ -1,0 +1,48 @@
+namespace send_queue
+
+@derive(Copy)
+priv enum Sink { Taking, Shut }
+
+pub struct SendQueue {
+    priv bytes: Vec<u8>,
+    priv written: u64,
+    priv sink: Sink,
+}
+
+pub fn SendQueue.new() -> SendQueue {
+    SendQueue { bytes: [], written: 0u64, sink: .Taking }
+}
+
+pub fn SendQueue.of(move bytes: Vec<u8>) -> SendQueue {
+    SendQueue { bytes, written: 0u64, sink: .Taking }
+}
+
+pub fn SendQueue.queued(queue: SendQueue) -> u64 {
+    queue.bytes.len() - queue.written
+}
+
+pub fn SendQueue.unsent(queue: SendQueue) -> [u8] {
+    queue.bytes.view_of()[queue.written..queue.bytes.len()]
+}
+
+pub fn SendQueue.push(mut queue: SendQueue, bytes: [u8]) {
+    if queue.sink is .Taking { std.Vec.push_bytes(mut queue.bytes, bytes) }
+}
+
+pub fn SendQueue.advance(mut queue: SendQueue, count: u64) requires count <= queue.queued() {
+    queue.written += count
+    if queue.written >= queue.queued() {
+        queue.bytes.consume(queue.written)
+        queue.written = 0u64
+    }
+}
+
+pub fn SendQueue.clear(mut queue: SendQueue) {
+    queue.bytes = []
+    queue.written = 0u64
+}
+
+pub fn SendQueue.shut(mut queue: SendQueue) {
+    queue.clear()
+    queue.sink = .Shut
+}

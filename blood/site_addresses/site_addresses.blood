@@ -1,0 +1,94 @@
+namespace site_addresses
+
+pub const KEPT_NS: u64 = 10_000_000_000u64
+pub const ASKED_NS: u64 = 10_000_000_000u64
+
+@derive(std.Eq, std.Show)
+pub enum Found {
+    Addresses { addresses: Vec<std.sys.IpAddr> }
+    NameNotFound
+    Unreachable
+}
+
+pub enum Joined {
+    Known { found: Found }
+    MustAsk
+    Waiting
+}
+
+priv enum State {
+    Typed { address: std.sys.IpAddr }
+    Unknown
+    Asked { until_ns: u64 }
+    Kept { found: Found, until_ns: u64 }
+}
+
+pub struct Book {
+    priv state: State,
+    priv waiting: std.BTreeSet<u64>,
+}
+
+pub fn Book.new(host: str) -> Book {
+    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(host)?) } catch { std.Malformed { .. } => .None }
+    let state: State = match typed {
+        .Some(address) => .Typed { address }
+        .None => .Unknown
+    }
+    Book { state: move state, waiting: std.BTreeSet.new() }
+}
+
+pub fn Book.join(mut book: Book, key: u64, now_ns: u64) -> Joined {
+    match book.state {
+        .Typed { address } => return .Known { found: .Addresses { addresses: [address] } }
+        .Kept { found, until_ns } => if now_ns < until_ns { return .Known { found: found.clone() } }
+        .Asked => {
+            let _ = book.waiting.insert(key)
+            return .Waiting
+        }
+        .Unknown => {}
+    }
+    book.state = .Asked { until_ns: now_ns.saturating_add(ASKED_NS) }
+    let _ = book.waiting.insert(key)
+    .MustAsk
+}
+
+pub fn Book.answer(mut book: Book, outcome: lookup.Outcome, now_ns: u64) -> (Vec<u64>, Found) {
+    let found: Found = match outcome {
+        .Found { addresses } => .Addresses { addresses: addresses.clone() }
+        .NotFound => .NameNotFound
+        .NoAnswer | .Other => .Unreachable
+    }
+    if !(book.state is .Asked { .. }) { return ([], move found) }
+    book.state = if found is .Unreachable { .Unknown } else { .Kept { found: found.clone(), until_ns: now_ns.saturating_add(KEPT_NS) } }
+    (book.release_waiting(), move found)
+}
+
+pub fn Book.due_ns(book: Book) -> Option<u64> {
+    if book.state is .Asked { until_ns } && !book.waiting.is_empty() { return .Some(until_ns) }
+    .None
+}
+
+pub fn Book.expire(mut book: Book, now_ns: u64) -> Vec<u64> {
+    if !(book.state is .Asked { until_ns } && now_ns >= until_ns) { return [] }
+    book.state = .Unknown
+    book.release_waiting()
+}
+
+priv fn Book.release_waiting(mut book: Book) -> Vec<u64> {
+    let released = book.waiting.to_vec_cloned()
+    book.waiting.clear()
+    move released
+}
+
+pub fn Book.leave(mut book: Book, key: u64) {
+    let _ = book.waiting.remove(key)
+}
+
+pub fn Book.forget_question(mut book: Book) {
+    book.waiting.clear()
+    if book.state is .Asked { .. } { book.state = .Unknown }
+}
+
+pub fn Book.waiting_len(book: Book) -> u64 {
+    book.waiting.len()
+}

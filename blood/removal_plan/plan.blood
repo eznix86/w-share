@@ -1,0 +1,41 @@
+namespace removal_plan
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Item {
+    Binary,
+    LegacyBinary,
+    Completion,
+    ZshSetup,
+    Settings,
+}
+
+pub enum Program {
+    Missing,
+    Foreign { path: str },
+    Ours { path: str, legacy: Option<str> },
+}
+
+pub enum Step {
+    Tell { note: Note },
+    Remove { item: Item, path: str },
+    EditZshrc { path: str },
+}
+
+pub fn plan(home: places.Home, program: Program, purge: bool) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    match program {
+        .Missing => steps.push(.Tell { note: .NotInPath }),
+        .Foreign { path } => steps.push(.Tell { note: .NotWShare { path: path.clone() } }),
+        .Ours { path, legacy } => {
+            steps.push(.Remove { item: .Binary, path: path.clone() })
+            if legacy is .Some(old) { steps.push(.Remove { item: .LegacyBinary, path: old.clone() }) }
+        },
+    }
+    for file in home.completion_files() {
+        steps.push(.Remove { item: .Completion, path: file.clone() })
+    }
+    steps.push(.EditZshrc { path: home.zshrc() })
+    if purge { steps.push(.Remove { item: .Settings, path: home.settings_folder() }) }
+    steps.push(.Tell { note: .Finished })
+    steps
+}

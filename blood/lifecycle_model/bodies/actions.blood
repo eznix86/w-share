@@ -1,0 +1,68 @@
+namespace lifecycle_model.bodies
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Act {
+    Register { slot: u64 },
+    Drop { slot: u64 },
+    Begin { visitor: u64, slot: u64 },
+    Part { visitor: u64 },
+    HangUp { visitor: u64 },
+    Answer { slot: u64, request: u64 },
+    Tick,
+    Stop,
+}
+
+@derive(Copy, std.Eq)
+pub enum Scope {
+    Everything,
+    OneName,
+    Answers,
+}
+
+pub fn acts_in(scope: Scope, world: World) -> Vec<Act> {
+    [act for act in every_act(world) if belongs(scope, act)]
+}
+
+priv fn belongs(scope: Scope, act: Act) -> bool {
+    match scope {
+        .Everything => true
+        .OneName => match act {
+            .Register { slot } => slot == 0u64
+            .Begin { visitor: _, slot } => slot == 0u64
+            .Answer { slot: _, request: _ } => false
+            .Drop { slot: _ } | .Part { visitor: _ } | .HangUp { visitor: _ } | .Tick | .Stop => true
+        }
+        .Answers => match act {
+            .Register { slot: _ } | .Begin { visitor: _, slot: _ } | .Part { visitor: _ } | .Answer { slot: _, request: _ } | .Stop => true
+            .Drop { slot: _ } | .HangUp { visitor: _ } | .Tick => false
+        }
+    }
+}
+
+priv fn every_act(world: World) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    if world.stopped { return acts }
+    acts.push(.Tick)
+    acts.push(.Stop)
+    for slot in 0u64..TUNNELS {
+        if world.tunnels[slot].live {
+            acts.push(.Drop { slot })
+            for request in 0u64..world.minted {
+                acts.push(.Answer { slot, request })
+            }
+        } else if world.tunnels[slot].life < LIVES {
+            acts.push(.Register { slot })
+        }
+    }
+    for visitor in 0u64..VISITORS {
+        if holder_of(world, visitor) is .Some(request) {
+            acts.push(.HangUp { visitor })
+            if world.records[request].phase is .Receiving { sent: _, age: _ } { acts.push(.Part { visitor }) }
+        } else if world.minted < REQUESTS {
+            for slot in 0u64..TUNNELS {
+                acts.push(.Begin { visitor, slot })
+            }
+        }
+    }
+    acts
+}

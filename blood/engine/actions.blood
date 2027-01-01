@@ -1,0 +1,35 @@
+namespace engine
+
+priv fn apply(mut engine: Engine, mut turn: Turn, move event: lifecycle.Event) {
+    let actions = engine.lifecycle.apply(move event)
+    for action in move actions {
+        perform(mut engine, mut turn, move action)
+    }
+}
+
+priv fn perform(mut engine: Engine, mut turn: Turn, move action: lifecycle.Action) {
+    match move action {
+        .SendToTunnel { tunnel, message } => send_to_tunnel(mut engine, mut turn, tunnel.serial, move message)
+        .Refuse { browser, refusal } => refuse(mut engine, mut turn, browser.serial, refusal)
+        .SendToBrowser { browser, kind, data } => send_to_browser(engine, mut turn, browser.serial, kind, data.view_of())
+        .CloseBrowser { browser, close } => close_browser(mut engine, mut turn, browser.serial, move close)
+    }
+}
+
+priv fn send_to_browser(engine: Engine, mut turn: Turn, serial: u64, kind: protocol.PayloadKind, data: [u8]) {
+    let .Some(state) = engine.connections.get_view(serial) else { return }
+    if !(state is .Browser { .. }) { return }
+    let frame = match kind {
+        .Text => websocket.encode_server_text(std.text.from_utf8_lossy(data))
+        .Binary => websocket.encode_server_binary(data)
+    }
+    send(mut turn, serial, move frame)
+}
+
+priv fn close_browser(mut engine: Engine, mut turn: Turn, serial: u64, move close: lifecycle.BrowserClose) {
+    let status: websocket.CloseStatus = match move close {
+        .NoStatus => .NoStatus
+        .Status { code, reason } => .Status { code, reason: reason.clone() }
+    }
+    begin_close(mut engine, mut turn, serial, status)
+}

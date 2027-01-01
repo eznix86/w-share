@@ -1,0 +1,91 @@
+namespace lifecycle
+
+priv fn server_with_limits(pending_requests: u64, pending_per_tunnel: u64) -> Lifecycle {
+    Lifecycle.new(std.crypto.SipKey.from_bytes([0u8; 16]), "share.test", Limits { pending_requests, pending_per_tunnel, sockets_per_tunnel: 1_000u64 })
+}
+
+priv fn empty_server() -> Lifecycle {
+    server_with_limits(protocol.MAX_PENDING_REQUESTS, protocol.MAX_PENDING_REQUESTS_PER_TUNNEL)
+}
+
+priv fn tunnel_with_limits(pending_requests: u64, pending_per_tunnel: u64) -> Lifecycle {
+    let state = server_with_limits(pending_requests, pending_per_tunnel)
+    let _ = register(mut state, 1u64, .Some("alpha"), "gen")
+    state
+}
+
+priv fn server_with_tunnel() -> Lifecycle {
+    let state = empty_server()
+    let _ = register(mut state, 1u64, .Some("alpha"), "gen")
+    state
+}
+
+priv fn tunnel_id(serial: u64) -> TunnelId {
+    TunnelId { serial }
+}
+
+priv fn browser_id(serial: u64) -> BrowserId {
+    BrowserId { serial }
+}
+
+priv fn register(mut state: Lifecycle, tunnel: u64, requested: Option<str>, generated: str) -> Enrollment {
+    state.register(tunnel_id(tunnel), Registration { requested: requested.clone(), auth: .None, generated: .Some(protocol.RequestedName(generated.clone())) })
+}
+
+priv fn request(mut state: Lifecycle, browser: u64, tunnel: u64, token: str, now_ns: u64) -> Dispatch {
+    state.forward(browser_id(browser), tunnel_id(tunnel), Request { method: "GET", path: "/", headers: [], body: std.bytes.of_str(token), now_ns })
+}
+
+priv fn open_browser_socket(mut state: Lifecycle, browser: u64, tunnel: u64) -> Dispatch {
+    state.open_socket(browser_id(browser), tunnel_id(tunnel), SocketRequest { path: "/live", headers: [] })
+}
+
+priv fn sent_id(dispatch: Dispatch) -> str {
+    let found = ""
+    if dispatch is .Sent { id, message: _ } {
+        let text: str = id.clone()
+        found = text
+    }
+    assert !found.is_empty()
+    found
+}
+
+priv fn accept(mut state: Lifecycle, browser: u64, tunnel: u64, now_ns: u64) -> str {
+    sent_id(request(mut state, browser, tunnel, "token", now_ns))
+}
+
+priv fn accept_socket(mut state: Lifecycle, browser: u64, tunnel: u64) -> str {
+    sent_id(open_browser_socket(mut state, browser, tunnel))
+}
+
+priv fn answer(id: str, token: str) -> protocol.TunnelResponse {
+    protocol.TunnelResponse { id: protocol.RequestId(id.clone()), status: 200u16, headers: [], body: std.bytes.of_str(token), content_length: .None }
+}
+
+priv fn respond(mut state: Lifecycle, tunnel: u64, id: str) -> Answer {
+    state.respond(tunnel_id(tunnel), answer(id, id))
+}
+
+priv fn delivered(browser: u64, id: str) -> Answer {
+    .Delivered { browser: browser_id(browser), response: answer(id, id) }
+}
+
+priv fn turned_away(refusal: Refusal) -> Dispatch {
+    .Refused { refusal }
+}
+
+priv fn refused(browser: u64, refusal: Refusal) -> Vec<Action> {
+    [Action.Refuse { browser: browser_id(browser), refusal }]
+}
+
+priv fn closed(browser: u64, code: u16, reason: str) -> Action {
+    Action.CloseBrowser { browser: browser_id(browser), close: .Status { code: CloseCode(code), reason: CloseReason(reason.clone()) } }
+}
+
+priv fn failed(move error: protocol.TunnelError) -> Enrollment {
+    .Refused { error }
+}
+
+priv fn registered(name: str) -> Enrollment {
+    .Accepted { subdomain: name.clone(), url: "https://${name}.share.test" }
+}

@@ -1,0 +1,118 @@
+namespace engine
+
+priv struct Http {
+    peer: Option<std.sys.IpAddr>,
+    reader: http_link.Link,
+    stage: Stage,
+}
+
+priv enum Stage {
+    Reading,
+    Receiving { admitted_by: lifecycle.TunnelId },
+    Waiting { exchange: Exchange },
+}
+
+priv struct Incoming {
+    peer: Option<std.sys.IpAddr>,
+    event: http1.server.Event,
+    last: bool,
+    admitted_by: Option<lifecycle.TunnelId>,
+}
+
+priv fn new_http(peer: Option<std.sys.IpAddr>, now_ns: u64) -> Http {
+    Http { peer, reader: http_link.Link.open(protocol.MAX_HTTP_BODY_BYTES, now_ns), stage: .Reading }
+}
+
+priv fn advance(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let answered = false
+    while true {
+        if answered && has_more(engine, serial) {
+            turn.outputs.push(Output.Resume { connection: ConnectionId { serial } })
+            return
+        }
+        let found = take_incoming(mut engine, mut turn, serial)
+        if !screen_body(mut engine, mut turn, serial) || !hold_body(mut engine, mut turn, serial) { return }
+        let .Some(incoming) = move found else { break }
+        let Incoming { peer, event, last, admitted_by } = move incoming
+        if !(event is .Continue) { answered = true }
+        match move event {
+            .Continue => send(mut turn, serial, http1.server.encode_continue())
+            .Complete { request } => serve(mut engine, mut turn, serial, peer, move request, .None, admitted_by)
+            .Upgrade { request, rest } => {
+                serve(mut engine, mut turn, serial, peer, move request, .Some(move rest), admitted_by)
+                if last { finish(mut engine, mut turn, serial) }
+            }
+            .Refused { status } => reject(mut engine, mut turn, serial, status)
+        }
+    }
+    if is_spent(engine, serial) {
+        finish(mut engine, mut turn, serial)
+    } else if is_between_requests(engine, serial) {
+        turn.outputs.push(Output.Idle { connection: ConnectionId { serial } })
+    }
+}
+
+priv fn has_more(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Http { http } => !(http.stage is .Waiting { .. }) && http.reader.has_unread()
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}
+
+priv fn is_between_requests(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Http { http } => http.stage is .Reading && !http.reader.has_unread() && http.reader.pending_head() is .None
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}
+
+priv fn take_incoming(mut engine: Engine, mut turn: Turn, serial: u64) -> Option<Incoming> {
+    let .Some(state) = engine.connections.remove(serial) else { return .None }
+    let incoming: Option<Incoming> = .None
+    let overflowing = false
+    let read: State = match move state {
+        .Http { http } => {
+            if http.stage is .Waiting { .. } {
+                overflowing = http.reader.is_flooded()
+            } else {
+                match move http.reader.next(turn.now_ns) {
+                    .Some(event) => {
+                        let admitted_by: Option<lifecycle.TunnelId> = .None
+                        if event is .Complete { .. } && http.stage is .Receiving { admitted_by: tunnel } {
+                            admitted_by = .Some(tunnel)
+                            http.stage = .Reading
+                        }
+                        incoming = .Some(Incoming { peer: http.peer, event: move event, last: http.reader.input_has_ended(), admitted_by })
+                    }
+                    .None => {}
+                }
+            }
+            .Http { http }
+        }
+        other => other
+    }
+    keep(mut engine, serial, move read)
+    if overflowing { finish(mut engine, mut turn, serial) }
+    incoming
+}
+
+priv fn hold_body(mut engine: Engine, mut turn: Turn, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return true }
+    let body_bytes = match state {
+        .Http { http } => http.reader.body_bytes()
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => return true
+    }
+    if engine.unfinished.hold(serial, body_bytes) { return true }
+    answer_and_close(mut engine, mut turn, serial, 503u16, "Server is busy")
+    false
+}
+
+priv fn is_spent(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Http { http } => !(http.stage is .Waiting { .. }) && http.reader.input_has_ended()
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}

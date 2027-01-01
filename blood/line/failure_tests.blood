@@ -1,0 +1,21 @@
+namespace line
+
+test "a refused version is its own failure, from the alert of the peer or from our own check" {
+    let found: Vec<line_failure.Failure> = [
+        from_tls(.Alert { code: 70u8, at: .ServerHello }),
+        from_tls(.Protocol { rule: .VersionDowngrade, at: .ServerHello }),
+    ]
+
+    for failure in found { assert failure is .Version { .. } }
+}
+
+test "other TLS failures are not version failures, also a version alert after the handshake" {
+    let found: Vec<line_failure.Failure> = [
+        from_tls(.Alert { code: 40u8, at: .ServerHello }),
+        from_tls(.Alert { code: 70u8, at: .Connected }),
+        from_tls(.Protocol { rule: .BadRecord, at: .ServerHello }),
+        from_tls(.Disabled),
+    ]
+
+    for failure in found { assert failure is .Tls { .. } }
+}

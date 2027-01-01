@@ -1,0 +1,59 @@
+namespace server_opening
+
+priv const MAX_HEAD_BYTES: u64 = 65_536u64
+priv const MAX_REFUSAL_BODY_BYTES: u64 = 1_048_576u64
+
+pub enum Progress {
+    Waiting,
+    Opened { rest: Vec<u8> },
+    Failed { outcome: reconnect.Outcome },
+}
+
+pub struct ServerOpening {
+    priv reader: http1.client.ResponseReader,
+}
+
+pub fn ServerOpening.new(server: addresses.Server, nonce: [u8; 16], mut wire: send_queue.SendQueue) -> Option<ServerOpening> {
+    let key = websocket.client_key(nonce)
+    let accept: str = try { websocket.accept_key(key)? } catch { websocket.InvalidKey { .. } => return .None }
+    let request = http1.client.ClientRequest {
+        method: "GET",
+        target: server.path(),
+        headers: [http1.Header { name: "Host", value: server.host_header() }],
+        form: .Websocket { key: key.clone(), protocols: [] },
+    }
+    let head: Vec<u8> = try { http1.client.encode_request(request)? } catch {
+        http1.client.RequestError.BadMethod | http1.client.RequestError.BadTarget | http1.client.RequestError.BadHeaderName { .. } | http1.client.RequestError.BadHeaderValue { .. } | http1.client.RequestError.ReservedHeader { .. } | http1.client.RequestError.MissingHost | http1.client.RequestError.SecondHost { .. } | http1.client.RequestError.BadKey | http1.client.RequestError.BadProtocol { .. } => return .None
+    }
+    let limits = http1.Limits { max_head: MAX_HEAD_BYTES, max_body: MAX_REFUSAL_BODY_BYTES }
+    wire.push(head.view_of())
+    .Some(ServerOpening { reader: http1.client.ResponseReader.upgrading(accept, [], limits) })
+}
+
+pub fn ServerOpening.received(mut opening: ServerOpening, bytes: [u8]) -> Progress {
+    opening.reader.push(bytes)
+    opening.progress()
+}
+
+pub fn ServerOpening.connection_lost(mut opening: ServerOpening) -> Progress {
+    opening.reader.ended()
+    opening.progress()
+}
+
+priv fn ServerOpening.progress(mut opening: ServerOpening) -> Progress {
+    let .Some(event) = opening.reader.next() else { return .Waiting }
+    match move event {
+        .Upgrade { rest, .. } => .Opened { rest }
+        .Complete { response } => .Failed { outcome: reconnect.outcome_of_upgrade_status(response.status) }
+        .Failed { error } => .Failed { outcome: outcome_of_broken_answer(error) }
+    }
+}
+
+priv fn outcome_of_broken_answer(error: http1.client.ResponseError) -> reconnect.Outcome {
+    match error {
+        .NoResponse | .Cut { .. } => .CouldNotConnect
+        .BodyTooLarge { .. } => .WrongAddress
+        .BadStatusLine | .BadHeader | .BadFraming | .UnsupportedCoding | .BadChunk => .OtherProtocol
+        .HeadTooLarge { .. } | .UnexpectedUpgrade | .BadUpgrade { .. } => .OtherProtocol
+    }
+}

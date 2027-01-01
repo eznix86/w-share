@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "NOT_REGISTERED",
+  "message": "Client is not registered"
+}

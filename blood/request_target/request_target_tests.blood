@@ -1,0 +1,36 @@
+namespace request_target
+
+test "a path becomes a target that starts with one slash or keeps its own" {
+    let cases: [(str, str); 9] = [
+        ("", "/"),
+        ("/", "/"),
+        ("page", "/page"),
+        ("/a//b?q=//c", "/a//b?q=//c"),
+        ("//evil.test/x", "//evil.test/x"),
+        ("?n=1", "/?n=1"),
+        ("/%2f%2fhost", "/%2f%2fhost"),
+        ("/a/../b/./c", "/a/../b/./c"),
+        ("/~!$$&'()*+,;=:@|{}^`\\\"<>[]", "/~!$$&'()*+,;=:@|{}^`\\\"<>[]"),
+    ]
+    for (path, expected) in cases {
+        let target = from_path(path)
+
+        assert target == expected
+    }
+}
+
+test "bytes that cannot stand on a request line are percent encoded" {
+    let cases: [(str, str); 6] = [
+        ("/a b", "/a%20b"),
+        ("/a\r\nHost: evil.test", "/a%0D%0AHost:%20evil.test"),
+        ("/\t/host/x", "/%09/host/x"),
+        ("/a\0b\x7f", "/a%00b%7F"),
+        ("/é", "/%C3%A9"),
+        ("/page#part", "/page%23part"),
+    ]
+    for (path, expected) in cases {
+        let target = from_path(path)
+
+        assert target == expected
+    }
+}

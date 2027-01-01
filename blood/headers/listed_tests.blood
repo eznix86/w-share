@@ -1,0 +1,23 @@
+namespace headers
+
+test "the names listed in any Connection value are found in any case" {
+    let listed = listed_in(["keep-alive, X-One", " x-two"])
+    let names = ["Keep-Alive", "x-one", "X-TWO"]
+
+    for name in names {
+        let found = listed.has(name)
+
+        assert found
+    }
+}
+
+test "a name that no Connection value lists is not found" {
+    let listed = listed_in(["keep-alive, x-one"])
+    let names = ["x-on", "x-one-more", "connection", "keep"]
+
+    for name in names {
+        let found = listed.has(name)
+
+        assert !found
+    }
+}

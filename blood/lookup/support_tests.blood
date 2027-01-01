@@ -1,0 +1,13 @@
+namespace lookup
+
+priv fn ip(text: str) -> std.sys.IpAddr fails { std.Malformed } {
+    std.sys.IpAddr.parse(text)?
+}
+
+priv fn found(text: str) -> Outcome fails { std.Malformed } {
+    .Found { addresses: [ip(text)?] }
+}
+
+priv fn hosts(jobs: Vec<(Ticket, str)>) -> Vec<str> {
+    [job.1.clone() for job in jobs]
+}

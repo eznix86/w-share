@@ -1,0 +1,14 @@
+namespace one_session
+
+priv fn watch_server(mut kit: Kit, mut running: Running) needs { std.sys.Poll } {
+    let carried = try {
+        match running.wire.watch() {
+            .Register { attempt, fd, interest } => std.sys.Poll.register(mut kit.poller, fd, std.sys.Token { raw: attempt }, interest)?
+            .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut kit.poller, fd, std.sys.Token { raw: attempt }, interest)?
+            .Deregister { fd } => std.sys.Poll.deregister(mut kit.poller, fd)?
+            .Keep => {}
+        }
+    }
+    if carried.is_ok() { return }
+    running.ended = .Some(.CouldNotConnect)
+}

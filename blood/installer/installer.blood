@@ -1,0 +1,14 @@
+namespace installer
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Ended {
+    Succeeded,
+    Failed { code: u8 },
+    Interrupted,
+    NotStarted,
+    NotDelivered,
+}
+
+pub service Installer {
+    fn run(script: str, tag: Option<str>) -> Ended;
+}

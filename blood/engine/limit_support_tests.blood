@@ -1,0 +1,52 @@
+namespace engine
+
+priv const WRONG_AUTH: str = "Authorization: Basic YWRhOndyb25n\r\n"
+priv const RIGHT_AUTH: str = "Authorization: Basic YWRhOnMzY3JldA==\r\n"
+priv const POST_HEAD: str = "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 100\r\n\r\n"
+
+priv fn limited_driver(max_unfinished_bytes: u64) -> Driver {
+    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks }
+    Driver { engine: provide { Counted(1u64), names.Names.Listed(["name-1"]) } { Engine.with_unfinished_limit(move settings, max_unfinished_bytes) }, now_ns: SECOND_NS, calls: 1u64 }
+}
+
+priv fn add_body_tunnel(mut d: Driver) {
+    open_tunnel(mut d, 100u64)
+    let _ = register_as(mut d, 100u64, "alpha")
+}
+
+priv fn head_only(first: u8, length: u64) -> Vec<u8> {
+    let out: Vec<u8> = [first, 0xffu8]
+    for index in 0u64..8u64 {
+        out.push(((length >> ((7u64 - index) * 8u64)) & 0xffu64).to_u8())
+    }
+    for index in 0u64..4u64 {
+        out.push(MASK[index])
+    }
+    out
+}
+
+priv fn fragment(first: u8, payload_bytes: u64) -> Vec<u8> {
+    let payload = Vec.filled(payload_bytes, 'a')
+    let frame = client_frame(0x1u8, payload.view_of())
+    frame[0u64] = first
+    frame
+}
+
+priv fn attempt(mut d: Driver, serial: u64, peer: u32, host: str, headers: str) -> str {
+    d.engine.connected(ConnectionId { serial }, ipv4(peer), d.now_ns)
+    let outputs = feed(mut d, serial, get(host, "/", headers))
+    if request_ids_to(outputs, 1u64).len() == 1u64 { return "forwarded" }
+    sent_to(outputs, serial)
+}
+
+priv fn guess(mut d: Driver, serial: u64, headers: str) -> str {
+    attempt(mut d, serial, VISITOR, "alpha.share.test", headers)
+}
+
+priv fn wrong_guesses(mut d: Driver, first_serial: u64, times: u64) -> u64 {
+    let challenged: u64 = 0
+    for index in 0u64..times {
+        if guess(mut d, first_serial + index, WRONG_AUTH).starts_with("HTTP/1.1 401 ") { challenged += 1u64 }
+    }
+    challenged
+}

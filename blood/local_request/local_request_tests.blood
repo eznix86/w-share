@@ -1,0 +1,161 @@
+namespace local_request
+
+test "a tunnel request becomes a request to the target that asks for an unencoded body" {
+    let local = site(":8000", .Rewrite)?
+    let headers: Vec<protocol.Header> = [header("x-a", "1"), header("cookie", "a=1; b=2")]
+    let incoming = Incoming { method: "POST", path: "/p?q=1", headers, body: std.bytes.of_str("hello") }
+
+    let text = written(local, move incoming)?
+
+    assert text == "POST /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nx-a: 1\r\ncookie: a=1; b=2\r\nAccept-Encoding: identity\r\nContent-Length: 5\r\n\r\nhello"
+}
+
+test "a path never changes the host of the request" {
+    let cases: [(str, str); 12] = [
+        ("/docs/page?n=1", "/docs/page?n=1"),
+        ("/page?", "/page?"),
+        ("//evil.test/x", "//evil.test/x"),
+        ("/\\127.0.0.1:9/x", "/\\127.0.0.1:9/x"),
+        ("\\\\host/x", "/\\\\host/x"),
+        ("///host/x", "///host/x"),
+        ("http://evil.test/x", "/http://evil.test/x"),
+        ("@evil.test/", "/@evil.test/"),
+        ("", "/"),
+        ("/%2f%2fhost", "/%2f%2fhost"),
+        ("/\t/host/x", "/%09/host/x"),
+        ("/\n/host/x", "/%0A/host/x"),
+    ]
+    let local = site("https://my-app.test", .Rewrite)?
+    for (path, expected) in cases {
+        let text = written(local, get(path))?
+
+        assert text == "GET $expected HTTP/1.1\r\nHost: my-app.test\r\nAccept-Encoding: identity\r\n\r\n"
+    }
+}
+
+test "an encoded request body is sent as it is with its content-encoding" {
+    let local = site(":8000", .Rewrite)?
+    let headers: Vec<protocol.Header> = [header("content-encoding", "gzip")]
+    let body: Vec<u8> = [31u8, 139u8, 0u8, 255u8]
+    let incoming = Incoming { method: "PUT", path: "/", headers, body }
+
+    let request = local_request(local, move incoming)
+
+    assert request.form is .Ordinary { body: sent } && sent == [31u8, 139u8, 0u8, 255u8]
+    assert protocol_value(request.headers, "content-encoding") == .Some("gzip")
+}
+
+priv fn protocol_value(fields: Vec<http1.Header>, name: str) -> Option<str> {
+    for field in fields {
+        if field.name == name { return .Some(field.value.clone()) }
+    }
+    .None
+}
+
+test "the host mode picks the Host of the request" {
+    let cases: Vec<(host_header.HostMode, str)> = [
+        (.Rewrite, "127.0.0.1:8000"),
+        (.Preserve, "name.share.test"),
+        (.Fixed { host: host_header.HostText("storage.internal:9000") }, "storage.internal:9000"),
+    ]
+    for (mode, expected) in cases {
+        let local = site(":8000", mode.clone())?
+        let headers: Vec<protocol.Header> = [header("x-forwarded-host", "name.share.test")]
+        let incoming = Incoming { method: "GET", path: "/", headers, body: [] }
+
+        let text = written(local, move incoming)?
+
+        assert text == "GET / HTTP/1.1\r\nHost: $expected\r\nx-forwarded-host: name.share.test\r\nAccept-Encoding: identity\r\n\r\n"
+    }
+}
+
+test "preserve without a forwarded host keeps the target host" {
+    let local = site(":8000", .Preserve)?
+
+    let text = written(local, get("/"))?
+
+    assert text == "GET / HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\n\r\n"
+}
+
+test "a header with a line break makes a request that cannot be written" {
+    let local = site(":8000", .Rewrite)?
+    let headers: Vec<protocol.Header> = [header("x-a", "1\r\nHost: evil.test")]
+    let incoming = Incoming { method: "GET", path: "/", headers, body: [] }
+
+    let request = local_request(local, move incoming)
+
+    assert !((try http1.client.encode_request(request)) is .Ok { .. })
+}
+
+test "any path gives one request line to the host of the target" (seed: u64, mut t: std.Tape) {
+    let pieces = ["a", "/", "//", "\\", "?", "#", " ", "\r", "\n", "\t", "\0", "@", ":", ".", "é", "evil.test", "HTTP/1.1"]
+    let local = site(":8000", .Rewrite)?
+    let head = "GET "
+    let tail = " HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nAccept-Encoding: identity\r\n\r\n"
+    for _ in 0u64..16u64 {
+        let path = ""
+        for _ in 0u64..t.pick(8u64) {
+            path.push(pieces[t.pick(pieces.len())])
+        }
+
+        let text = written(local, get(path))?
+
+        assert std.text.starts_with(text, "GET /")
+        assert std.text.ends_with(text, tail)
+        let target = text[head.len()..text.len() - tail.len()].clone()
+        assert std.text.find_byte_from(target, 0u64, { byte => byte <= 32u8 || byte >= 127u8 || byte == '#' }) is .None
+        let rooted = if std.text.starts_with(path, "/") { path.clone() } else { "/$path" }
+        assert percent_decoded(target) == std.bytes.of_str(rooted)
+    }
+}
+
+priv fn percent_decoded(target: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let index: u64 = 0u64
+    while index < target.len() {
+        if target.byte(index) == '%' {
+            let high = std.enc.HEX_VALUES[target.byte(index + 1u64).to_u64()]
+            let low = std.enc.HEX_VALUES[target.byte(index + 2u64).to_u64()]
+            bytes.push(high * 16u8 + low)
+            index += 3u64
+        } else {
+            bytes.push(target.byte(index))
+            index += 1u64
+        }
+    }
+    bytes
+}
+
+test "a request from the tunnel protocol reaches the target unchanged" {
+    let local = site(":8000", .Rewrite)?
+    let message = protocol.ServerMessage.Request {
+        id: protocol.RequestId("r1"),
+        method: "PATCH",
+        path: "//evil.test/a\"b",
+        headers: [header("x-a", "é \"q\"")],
+        body: [0u8, 13u8, 10u8, 255u8],
+    }
+    let encoded = protocol.encode_server_message(message)
+    let wire = std.bytes.of_str(encoded)
+
+    let decoded = protocol.decode_server_message(wire.view_of())
+
+    let .Accepted { message: received } = decoded else {
+        std.test.fail_msg("the message did not decode")
+        return
+    }
+    let .Request { method, path, headers, body, .. } = received else {
+        std.test.fail_msg("the message is not a request")
+        return
+    }
+    let incoming = Incoming { method: method.clone(), path: path.clone(), headers: headers.clone(), body: body.clone() }
+    let request = local_request(local, move incoming)
+    let out = http1.client.encode_request(request)?
+    let expected = std.bytes.of_str("PATCH //evil.test/a\"b HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nx-a: ")
+    expected.push(233u8)
+    expected.append_move(std.bytes.of_str(" \"q\"\r\nAccept-Encoding: identity\r\nContent-Length: 4\r\n\r\n"))
+    for byte in [0u8, 13u8, 10u8, 255u8] {
+        expected.push(byte)
+    }
+    assert out == expected
+}

@@ -1,0 +1,24 @@
+Package {
+    name: "server"
+    caps: [.Clock, .Net, .Process, .Random, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "listening", caps: [.Net] }
+        Dep { name: "peer_address", allow_ffi: true, caps: [.Net] }
+        Dep { name: "outbox", caps: [] }
+        Dep { name: "watermark", caps: [] }
+        Dep { name: "backlog", caps: [] }
+        Dep { name: "probation", caps: [] }
+        Dep { name: "idle_order", caps: [] }
+        Dep { name: "deadlines", caps: [] }
+        Dep { name: "logbuffer", caps: [] }
+        Dep { name: "loglevel", caps: [] }
+        Dep { name: "logline", caps: [] }
+        Dep { name: "activity", caps: [] }
+        Dep { name: "logsink", caps: [.Net, .Stdio] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "access", caps: [] }
+        Dep { name: "engine", caps: [.Random] }
+        Dep { name: "names", caps: [.Random] }
+    ]
+}

@@ -1,0 +1,49 @@
+namespace engine
+
+priv struct Visit {
+    request: http1.server.Request,
+    headers: Vec<protocol.Header>,
+    client_ip: str,
+    path: str,
+    framing: answers.Framing,
+}
+
+priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<std.sys.IpAddr>, move request: http1.server.Request, move upgrade: Option<Vec<u8>>, admitted_by: Option<lifecycle.TunnelId>) {
+    let visit = visit_of(engine, peer, move request)
+    if visit.path == protocol.WS_PATH {
+        serve_tunnel_upgrade(mut engine, mut turn, serial, visit, move upgrade)
+        return
+    }
+    let .Some(admission) = screen(mut engine, mut turn, serial, visit, admitted_by) else { return }
+    let Admission { tunnel, subdomain, host } = move admission
+    if upgrade is .Some(rest) {
+        if handshake_of(visit.headers) is .Some(accept) {
+            open_browser_socket(mut engine, mut turn, serial, visit, tunnel, Handshake { accept: accept.clone(), subdomain: subdomain.clone(), host: host.clone() }, rest.view_of())
+            return
+        }
+    }
+    forward(mut engine, mut turn, serial, move visit, tunnel, move subdomain, move host)
+}
+
+priv fn visit_of(engine: Engine, peer: Option<std.sys.IpAddr>, move request: http1.server.Request) -> Visit {
+    let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in request.headers]
+    let headers = routing.combined_headers(raw)
+    let client_ip = access.client_ip(peer, headers, engine.settings.client_ip, engine.settings.trusted_proxies)
+    let path = path_of(request.target)
+    let framing = answers.framing_of(request)
+    Visit { request, headers, client_ip, path, framing }
+}
+
+priv fn path_of(target: str) -> str {
+    let end = std.text.find(target, "?") ?? target.len()
+    target[0u64..end].clone()
+}
+
+priv fn serve_root(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit) {
+    if visit.path == "/" || visit.path == "/health" {
+        let _ = respond(mut engine, mut turn, serial, visit.framing, answers.server_status(engine.settings.domain))
+        return
+    }
+    note(mut turn, .RootNotFound { client_ip: visit.client_ip.clone(), path: visit.path.clone() })
+    let _ = respond(mut engine, mut turn, serial, visit.framing, answers.not_found())
+}

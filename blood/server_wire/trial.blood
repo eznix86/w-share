@@ -1,0 +1,42 @@
+namespace server_wire
+
+priv const HEAD_END: str = "\r\n\r\n"
+
+@derive(Copy)
+struct Trial {
+    priv request_bytes: u64,
+    priv sent_bytes: u64,
+    priv head_matched: u64,
+}
+
+fn Trial.new(request_bytes: u64) -> Trial {
+    Trial { request_bytes, sent_bytes: 0u64, head_matched: 0u64 }
+}
+
+fn Trial.heard(mut trial: Trial, bytes: [u8]) {
+    let end = std.bytes.of_str(HEAD_END)
+    for byte in bytes {
+        if trial.head_matched == end.len() { return }
+        if byte == end[trial.head_matched] {
+            trial.head_matched += 1u64
+        } else {
+            trial.head_matched = if byte == end[0u64] { 1u64 } else { 0u64 }
+        }
+    }
+}
+
+fn Trial.sent(mut trial: Trial, count: u64) {
+    trial.sent_bytes = trial.sent_bytes.saturating_add(count)
+}
+
+fn Trial.answered(trial: Trial) -> bool {
+    trial.head_matched == HEAD_END.len()
+}
+
+fn Trial.upgraded(trial: Trial, queued: u64) -> bool {
+    trial.sent_bytes.saturating_add(queued) > trial.request_bytes
+}
+
+fn Trial.login_taken(trial: Trial) -> bool {
+    trial.sent_bytes > trial.request_bytes
+}

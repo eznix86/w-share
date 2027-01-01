@@ -1,0 +1,275 @@
+namespace protocol
+
+priv fn decode_as_server(text: str) -> Decoded<ClientMessage> {
+    let bytes = std.bytes.of_str(text)
+    decode_client_message(bytes.view_of())
+}
+
+priv fn accepted_from_client(move message: ClientMessage) -> Decoded<ClientMessage> {
+    Decoded.Accepted { message: move message }
+}
+
+test "register with every field decodes and encodes as the Bun client writes it" {
+    let wire = r#"{"type":"register","token":"test-token","basicAuth":{"username":"u","password":"p"},"subdomain":"probe"}"#
+    let message = ClientMessage.Register { token: "test-token", auth: .Some(Credentials { username: "u", password: "p" }), name: .Some("probe") }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "register without optional fields omits them" {
+    let wire = r#"{"type":"register","token":"test-token"}"#
+    let message = ClientMessage.Register { token: "test-token", auth: .None, name: .None }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "auth-check decodes and encodes" {
+    let wire = r#"{"type":"auth-check","token":"test-token"}"#
+    let message = ClientMessage.AuthCheck { token: "test-token" }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "response with a body and a content length decodes and encodes" {
+    let wire = r#"{"type":"response","id":"r1","status":201,"headers":{"x-kind":"a"},"bodyBase64":"aGk=","contentLength":2}"#
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 201u16, headers: [Header { name: "x-kind", value: "a" }], body: [104u8, 105u8], content_length: .Some(2u64) } }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "response without a body or content length omits them" {
+    let wire = r#"{"type":"response","id":"r1","status":204,"headers":{}}"#
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 204u16, headers: [], body: [], content_length: .None } }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "response header names are lowercased on decode" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"X-Kind":"a"}}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == accepted_from_client(ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: [Header { name: "x-kind", value: "a" }], body: [], content_length: .None } })
+}
+
+priv fn response_with_headers(move headers: Vec<Header>) -> Decoded<ClientMessage> {
+    accepted_from_client(ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: move headers, body: [], content_length: .None } })
+}
+
+test "two cookies travel in a list and the headers keep the last one" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"x-kind":"a","set-cookie":"b=2"},"setCookies":["a=1","b=2"]}"#
+    let message = ClientMessage.Response { response: TunnelResponse {
+        id: RequestId("r1"),
+        status: 200u16,
+        headers: [Header { name: "x-kind", value: "a" }, Header { name: "set-cookie", value: "a=1" }, Header { name: "set-cookie", value: "b=2" }],
+        body: [],
+        content_length: .None,
+    } }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "one cookie is written in the headers alone" {
+    let message = ClientMessage.Response { response: TunnelResponse { id: RequestId("r1"), status: 200u16, headers: [Header { name: "set-cookie", value: "a=1" }], body: [], content_length: .None } }
+
+    let encoded = encode_client_message(message)
+
+    assert encoded == r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"a=1"}}"#
+}
+
+test "the cookie list replaces the cookie of the headers and keeps its order" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"Set-Cookie":"old=1","x-kind":"a"},"setCookies":["z=1","a=2"]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "x-kind", value: "a" }, Header { name: "set-cookie", value: "z=1" }, Header { name: "set-cookie", value: "a=2" }])
+}
+
+test "a list with one cookie replaces the cookie of the headers" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"old=1"},"setCookies":["new=1"]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "set-cookie", value: "new=1" }])
+}
+
+test "an empty cookie list is ignored" {
+    let wire = r#"{"type":"response","id":"r1","status":200,"headers":{"set-cookie":"a=1"},"setCookies":[]}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == response_with_headers([Header { name: "set-cookie", value: "a=1" }])
+}
+
+test "a cookie list of the wrong type makes the response invalid" {
+    let text = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":"a=1"}"#)
+    let null_list = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":null}"#)
+    let object = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":{"a":"1"}}"#)
+    let number_item = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"setCookies":["a=1",2]}"#)
+
+    let results = [text, null_list, object, number_item]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
+test "proxy data from the client decodes and encodes" {
+    let wire = r#"{"type":"ws-proxy-data","id":"w1","dataBase64":"aGk=","isBinary":true}"#
+    let message = ClientMessage.ProxyData { id: RequestId("w1"), kind: .Binary, data: [104u8, 105u8] }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "proxy close from the client keeps its code and reason" {
+    let wire = r#"{"type":"ws-proxy-close","id":"w1","code":1001,"reason":"bye"}"#
+    let message = ClientMessage.ProxyClose { id: RequestId("w1"), code: .Some(1001i64), reason: .Some("bye") }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "proxy close after a local socket error carries only the id" {
+    let wire = r#"{"type":"ws-proxy-close","id":"w1"}"#
+    let message = ClientMessage.ProxyClose { id: RequestId("w1"), code: .None, reason: .None }
+
+    let decoded = decode_as_server(wire)
+    let encoded = encode_client_message(message)
+
+    assert encoded == wire
+    assert decoded == accepted_from_client(move message)
+}
+
+test "ping and pong from the client decode and encode" {
+    let ping = r#"{"type":"ping"}"#
+    let pong = r#"{"type":"pong"}"#
+
+    let decoded_ping = decode_as_server(ping)
+    let decoded_pong = decode_as_server(pong)
+    let encoded_ping = encode_client_message(ClientMessage.Ping)
+    let encoded_pong = encode_client_message(ClientMessage.Pong)
+
+    assert decoded_ping == accepted_from_client(ClientMessage.Ping)
+    assert decoded_pong == accepted_from_client(ClientMessage.Pong)
+    assert encoded_ping == ping
+    assert encoded_pong == pong
+}
+
+test "a well formed server message sent by a client is ignored" {
+    let auth_ok = decode_as_server(r#"{"type":"auth-ok"}"#)
+    let registered = decode_as_server(r#"{"type":"registered","subdomain":"a","url":"https://a.example"}"#)
+    let request = decode_as_server(r#"{"type":"request","id":"r","method":"GET","path":"/","headers":{}}"#)
+    let failure = decode_as_server(r#"{"type":"error","message":"m"}"#)
+
+    let results = [auth_ok, registered, request, failure]
+
+    for result in results { assert result == Decoded.Ignored }
+}
+
+test "an empty, null or missing field makes a client message invalid" {
+    let empty_token = decode_as_server(r#"{"type":"register","token":""}"#)
+    let no_token = decode_as_server(r#"{"type":"auth-check"}"#)
+    let null_auth = decode_as_server(r#"{"type":"register","token":"t","basicAuth":null}"#)
+    let empty_name = decode_as_server(r#"{"type":"register","token":"t","subdomain":""}"#)
+    let empty_password = decode_as_server(r#"{"type":"register","token":"t","basicAuth":{"username":"u","password":""}}"#)
+    let no_data = decode_as_server(r#"{"type":"ws-proxy-data","id":"w","isBinary":false}"#)
+    let null_data = decode_as_server(r#"{"type":"ws-proxy-data","id":"w","dataBase64":null,"isBinary":false}"#)
+    let empty_id = decode_as_server(r#"{"type":"ws-proxy-close","id":""}"#)
+
+    let results = [empty_token, no_token, null_auth, empty_name, empty_password, no_data, null_data, empty_id]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
+test "an empty data message is a message with no bytes, from either side" {
+    for is_binary in [false, true] {
+        let wire = "{\"type\":\"ws-proxy-data\",\"id\":\"w\",\"dataBase64\":\"\",\"isBinary\":$is_binary}"
+        let kind: PayloadKind = if is_binary { .Binary } else { .Text }
+        let id = RequestId("w")
+
+        let from_client = decode_client_message(std.bytes.of_str(wire).view_of())
+        let from_server = decode_server_message(std.bytes.of_str(wire).view_of())
+
+        let client_side: ClientMessage = .ProxyData { id: id.clone(), kind, data: [] }
+        let server_side: ServerMessage = .ProxyData { id: id.clone(), kind, data: [] }
+        assert from_client == .Accepted { message: move client_side }
+        assert from_server == .Accepted { message: move server_side }
+        assert encode_client_message(.ProxyData { id: id.clone(), kind, data: [] }) == wire
+    }
+}
+
+test "a response status outside 100 to 599 makes the message invalid" {
+    let low = decode_as_server(r#"{"type":"response","id":"r1","status":99,"headers":{}}"#)
+    let high = decode_as_server(r#"{"type":"response","id":"r1","status":600,"headers":{}}"#)
+    let wraps_to_200 = decode_as_server(r#"{"type":"response","id":"r1","status":65736,"headers":{}}"#)
+
+    let results = [low, high, wraps_to_200]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
+test "a response with a wrong field type is invalid" {
+    let number_header = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{"a":1}}"#)
+    let no_headers = decode_as_server(r#"{"type":"response","id":"r1","status":200}"#)
+    let negative_length = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"contentLength":-1}"#)
+    let bad_body = decode_as_server(r#"{"type":"response","id":"r1","status":200,"headers":{},"bodyBase64":"!!!!"}"#)
+
+    let results = [number_header, no_headers, negative_length, bad_body]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
+test "text that is not a typed JSON object is invalid" {
+    let inputs = ["", "{", "[]", "null", r#"{"type":1}"#, r#"{"type":"unknown"}"#]
+
+    let results = [decode_as_server(input) for input in inputs]
+
+    for result in results { assert result == Decoded.Invalid }
+}
+
+test "JSON nested far past the depth limit is refused without exhausting the stack" {
+    let text = std.bytes.Bytes.new()
+    text.push_str(r#"{"type":"ping","x":"#)
+    for _ in 0u64..100_000u64 { text.push_str("[") }
+
+    let decoded = decode_client_message(text.view_of())
+
+    assert decoded == Decoded.Invalid
+}
+
+test "the last duplicate key wins, as in JSON.parse" {
+    let wire = r#"{"type":"auth-check","token":"first","token":"second"}"#
+
+    let decoded = decode_as_server(wire)
+
+    assert decoded == accepted_from_client(ClientMessage.AuthCheck { token: "second" })
+}

@@ -1,0 +1,40 @@
+namespace reed_solomon
+
+priv const FIELD_POLYNOMIAL: u32 = 285u32
+
+pub fn remainder(data: [u8], count: u64) -> Vec<u8> requires count > 0u64 && count < 256u64 {
+    let divisor = generator(count)
+    let rest: Vec<u8> = Vec.filled(count, 0u8)
+    for byte in data {
+        let factor = byte ^ rest[0u64]
+        for index in 0u64..count {
+            let carried = if index + 1u64 < count { rest[index + 1u64] } else { 0u8 }
+            rest[index] = carried ^ multiply(divisor[index], factor)
+        }
+    }
+    rest
+}
+
+priv fn generator(degree: u64) -> Vec<u8> {
+    let coefficients: Vec<u8> = Vec.filled(degree, 0u8)
+    coefficients[degree - 1u64] = 1u8
+    let root = 1u8
+    for _ in 0u64..degree {
+        for index in 0u64..degree {
+            let lower = if index + 1u64 < degree { coefficients[index + 1u64] } else { 0u8 }
+            coefficients[index] = multiply(coefficients[index], root) ^ lower
+        }
+        root = multiply(root, 2u8)
+    }
+    coefficients
+}
+
+priv fn multiply(left: u8, right: u8) -> u8 {
+    let product = 0u32
+    for step in 0u64..8u64 {
+        let bit = 7u32 - step.to_u32()
+        product = (product << 1u32) ^ ((product >> 7u32) * FIELD_POLYNOMIAL)
+        product = product ^ (((right.to_u32() >> bit) & 1u32) * left.to_u32())
+    }
+    product.to_u8()
+}

@@ -1,0 +1,12 @@
+namespace request_line
+
+pub type SecondOfDay = u32 where self < 86_400u32
+
+priv fn clock(at: SecondOfDay) -> str {
+    let seconds: u32 = at
+    "${two_digits(seconds / 3600u32)}:${two_digits(seconds / 60u32 % 60u32)}:${two_digits(seconds % 60u32)}"
+}
+
+priv fn two_digits(value: u32) -> str {
+    if value < 10u32 { "0$value" } else { "$value" }
+}

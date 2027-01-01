@@ -1,0 +1,170 @@
+namespace local_wire
+
+priv const SECOND: u64 = 1_000_000_000u64
+priv const ANSWER: str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+priv const SWITCH: str = "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn moment(now_ns: u64) -> local_dial.Moment {
+    local_dial.Moment { now_ns, wall: std.time.Timestamp { ns: 0i64 } }
+}
+
+priv fn listener(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 4i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    std.sys.Net.set_nonblocking(server, true)?
+    move server
+}
+
+priv fn local(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn accepted(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let peer = std.sys.Net.accept(server)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.set_nonblocking(peer, true)?
+    move peer
+}
+
+priv fn joined(server: std.os.Fd, move wire: LocalWire) -> (LocalWire, std.os.Fd)
+    needs { std.sys.Net, tls.Tls, localtls.UncheckedTls }
+    fails { std.sys.IoError }
+{
+    let found = try accepted(server)
+    match move found {
+        .Ok(peer) => (move wire, move peer)
+        .Err(error) => {
+            wire.close()
+            fail error
+        }
+    }
+}
+
+priv fn pending(server: std.os.Fd) -> bool needs { std.sys.Net } {
+    let found = try std.sys.Net.accept(server)
+    match move found {
+        .Ok(peer) => {
+            std.sys.Net.close_quiet(move peer)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn call(body: str, now_ns: u64) -> local_work.Work {
+    let request = http1.client.ClientRequest {
+        method: "POST",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Ordinary { body: std.bytes.of_str(body) },
+    }
+    .Call { call: local_call.LocalCall.new(request, now_ns, local_call.Limits {}) }
+}
+
+priv fn stream(now_ns: u64) -> local_work.Work {
+    let request = http1.client.ClientRequest {
+        method: "GET",
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "site.test" }],
+        form: .Websocket { key: "dGhlIHNhbXBsZSBub25jZQ==", protocols: [] },
+    }
+    .Stream { stream: local_stream.LocalStream.new(protocol.RequestId("7"), move request, now_ns, local_stream.Limits {}) }
+}
+
+priv fn started(move found: Vec<std.sys.SocketAddr>, move work: local_work.Work, limits: Limits) -> LocalWire
+    needs { std.sys.Net, tls.Tls, localtls.UncheckedTls }
+{
+    LocalWire.start(local_dial.Site { addresses: found, security: .Plain }, move work, moment(0u64), limits)
+}
+
+@derive(Copy)
+struct Polled {
+    attempt: u64,
+    watched: Option<std.sys.Interest>,
+}
+
+fn Polled.new() -> Polled { Polled { attempt: 0u64, watched: .None } }
+
+fn Polled.apply(mut polled: Polled, step: socket_watch.Step) {
+    match step {
+        .Register { attempt, interest, .. } => {
+            polled.attempt = attempt
+            polled.watched = .Some(interest)
+        }
+        .Modify { interest, .. } => polled.watched = .Some(interest)
+        .Deregister { .. } => polled.watched = .None
+        .Keep => {}
+    }
+}
+
+priv fn asked(interest: std.sys.Interest, flag: std.sys.InterestFlag) -> bool {
+    interest.with(flag) == interest
+}
+
+priv fn event_for(interest: std.sys.Interest) -> std.sys.PollEvent {
+    std.sys.PollEvent {
+        token: std.sys.Token { raw: 1u64 },
+        readable: asked(interest, .Readable),
+        writable: asked(interest, .Writable),
+        hangup: false,
+        error: false,
+    }
+}
+
+priv fn turn(mut wire: LocalWire, mut polled: Polled, now_ns: u64) needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    polled.apply(wire.watch())
+    if polled.watched is .Some(interest) { wire.ready(polled.attempt, event_for(interest), now_ns) }
+    if wire.due_ns() is .Some(due) && due <= now_ns { wire.time_passed(now_ns) }
+}
+
+priv fn turns(mut wire: LocalWire, mut polled: Polled, count: u64) needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    for _ in 0u64..count { turn(mut wire, mut polled, SECOND) }
+}
+
+priv fn readable_only(mut wire: LocalWire, mut polled: Polled) -> bool {
+    polled.apply(wire.watch())
+    polled.watched == .Some(std.sys.Interest.of(.Readable))
+}
+
+priv fn reads(mut wire: LocalWire, mut polled: Polled) -> bool {
+    polled.apply(wire.watch())
+    if polled.watched is .Some(interest) { asked(interest, .Readable) } else { false }
+}
+
+priv fn arrived(peer: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break }
+            .Err(_) => break
+        }
+    }
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+priv fn closed_by_wire(peer: std.os.Fd) -> bool needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break true }
+            .Err(error) => break !(error.kind is .WouldBlock)
+        }
+    }
+}
+
+priv fn send(peer: std.os.Fd, text: str) needs { std.sys.Net } {
+    std.sys.Net.send(peer, std.bytes.of_str(text).view_of()) ?? ()
+}
+
+priv fn shown(mut wire: LocalWire) -> str {
+    match wire.take_outcome() {
+        .None => "none"
+        .Some(outcome) => match outcome {
+            .Received { response } => "${response.status} ${std.text.from_utf8_lossy(response.body.view_of())}"
+            .Failed { failure } => "$failure"
+        }
+    }
+}
+
+priv fn registers(step: socket_watch.Step) -> Option<u64> {
+    if step is .Register { attempt, .. } { return .Some(attempt) }
+    .None
+}

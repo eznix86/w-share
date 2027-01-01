@@ -1,0 +1,12 @@
+namespace not_found_image
+
+test "the generated text is the image file, so generate.sh has run since it changed" {
+    provide { std.sys.Host } {
+        let file = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("not_found_image/404.webp", mut file)?
+
+        let found = data_uri()
+
+        assert found == "data:image/webp;base64,${std.enc.base64_str(file.view_of(), .Standard)}"
+    }
+}

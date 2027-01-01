@@ -1,0 +1,203 @@
+namespace http1.server
+
+priv fn roomier() -> http1.Limits { http1.Limits { max_head: 4096, max_body: 4096 } }
+
+priv fn pick_text(mut tape: std.Tape, alphabet: str, least: u64, most: u64) -> str {
+    let out: Vec<u8> = []
+    for _ in 0..least + tape.pick(most - least + 1) {
+        out.push(alphabet.byte(tape.pick(alphabet.len())))
+    }
+    out.to_str() ?? "a"
+}
+
+priv fn pick_value(mut tape: std.Tape) -> str {
+    let choices = ["a", "Z", "0", " ", "\t", ":", ",", ";", "=", "\"", "é", "ÿ", "~", "/", "close", "websocket", "upgrade"]
+    let value = ""
+    for _ in 0..tape.pick(8) {
+        value.push(choices[tape.pick(choices.len)])
+    }
+    let framed = "v${value}v"
+    if tape.pick(6) == 0 { "" } else { framed }
+}
+
+priv fn pick_name(mut tape: std.Tape) -> str {
+    let choices = ["Accept", "Cookie", "Connection", "Expect", "X-Forwarded-Host"]
+    if tape.pick(2) == 0 {
+        choices[tape.pick(choices.len)].clone()
+    } else {
+        "X-${pick_text(mut tape, "abcXYZ019!#$%&'*+-.^_`|~", 1, 8)}"
+    }
+}
+
+priv fn pick_headers(mut tape: std.Tape) -> Vec<http1.Header> {
+    let headers: Vec<http1.Header> = []
+    for _ in 0..tape.pick(5) {
+        let name = pick_name(mut tape)
+        let value = if std.text.eq_ignore_ascii_case(name, "connection") { "x-one" } else { pick_value(mut tape) }
+        headers.push(http1.Header { name, value })
+    }
+    headers
+}
+
+priv fn pick_bytes(mut tape: std.Tape, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..tape.pick(most) {
+        out.push(tape.pick(256).to_u8())
+    }
+    out
+}
+
+priv fn received_by_conn(wire: Vec<u8>, piece: u64) -> Vec<Event> {
+    let conn = Conn.new(roomier())
+    let events: Vec<Event> = []
+    let at: u64 = 0
+    while at < wire.len() {
+        let end = std.num.min<u64>(at + piece, wire.len())
+        conn.push(wire.view_range(at, end))
+        while conn.next() is .Some(event) {
+            events.push(event.clone())
+        }
+        at = end
+    }
+    events
+}
+
+test "what the request encoder writes, Conn reads back as the same request" (seed: u64, mut tape: std.Tape) {
+    let methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND"]
+    for _ in 0..60 {
+        let method = methods[tape.pick(methods.len)]
+        let target = "/${pick_text(mut tape, "/ab%20?&=.:;+@[]{}|\\^`\"<>!$'()*,~-_", 0, 20)}"
+        let headers = pick_headers(mut tape)
+        headers.insert(tape.pick(headers.len() + 1), http1.Header { name: "Host", value: "app.test:8080" })?
+        let body = pick_bytes(mut tape, 40)
+        let expected = headers.clone()
+        if body.len() > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
+            expected.push(http1.Header { name: "Content-Length", value: "${body.len()}" })
+        }
+        let request = http1.client.ClientRequest {
+            method: method.clone(),
+            target: target.clone(),
+            headers,
+            form: .Ordinary { body: body.clone() },
+        }
+
+        let events = received_by_conn(http1.client.encode_request(request)?, 1 + tape.pick(64))
+
+        let read = Request { method: method.clone(), target, version: .Http11, headers: expected, body, keep_alive: true }
+        let complete = events.filter { event => !(event is .Continue) }
+        assert complete == [Event.Complete { request: read }]
+    }
+}
+
+test "what the upgrade encoder writes, Conn reads back as an upgrade" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..60 {
+        let key = "${pick_text(mut tape, "abcXYZ019+/", 22, 22)}=="
+        let protocols: Vec<str> = []
+        for _ in 0..tape.pick(4) {
+            protocols.push(pick_text(mut tape, "abc.012-", 1, 6))
+        }
+        let request = http1.client.ClientRequest {
+            method: "GET",
+            target: "/ws",
+            headers: [http1.Header { name: "Host", value: "app.test" }],
+            form: .Websocket { key: key.clone(), protocols: protocols.clone() },
+        }
+
+        let events = received_by_conn(http1.client.encode_request(request)?, 4096)
+
+        assert events.len() == 1
+        assert events[0] is .Upgrade { request: read, .. }
+            && read.headers[4] == http1.Header { name: "Sec-WebSocket-Key", value: key }
+            && read.headers.len() == (if protocols.len() > 0 { 6u64 } else { 5u64 })
+    }
+}
+
+priv fn read_back(method: str, wire: Vec<u8>, piece: u64) -> (Vec<http1.client.ResponseEvent>, bool) {
+    let reader = if method == "UPGRADE" {
+        http1.client.ResponseReader.upgrading("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", ["chat"], roomier())
+    } else {
+        http1.client.ResponseReader.new(method, roomier())
+    }
+    let events: Vec<http1.client.ResponseEvent> = []
+    let at: u64 = 0
+    while at < wire.len() {
+        let end = std.num.min<u64>(at + piece, wire.len())
+        reader.push(wire.view_range(at, end))
+        while reader.next() is .Some(event) {
+            events.push(event.clone())
+        }
+        at = end
+    }
+    let reusable = reader.reusable()
+    (events, reusable)
+}
+
+test "what the server encoder writes, the response reader reads back" (seed: u64, mut tape: std.Tape) {
+    let statuses: [u16; 8] = [200, 201, 204, 304, 301, 404, 500, 599]
+    for _ in 0..60 {
+        let status = statuses[tape.pick(statuses.len)]
+        let body = pick_bytes(mut tape, 64)
+        let head = tape.pick(3) == 0
+        let close = tape.pick(2) == 0
+        let headers: Vec<http1.Header> = []
+        for _ in 0..tape.pick(4) {
+            headers.push(http1.Header { name: "X-${pick_text(mut tape, "abc", 1, 4)}", value: pick_value(mut tape).trim().clone() })
+        }
+        let reply: Reply = if head { .HeadOnly } else { .Full }
+        let persistence: http1.Persistence = if close { .Close } else { .KeepAlive }
+        let wire = encode_continue()
+        wire.append_copy(encode(Response { status, headers: headers.clone(), body: body.clone() }, reply, persistence)?)
+
+        let (events, reusable) = read_back(if head { "HEAD" } else { "GET" }, wire, 1 + tape.pick(64))
+
+        let bodiless = status == 204 || status == 304
+        let length: Option<u64> = if head || bodiless { .None } else { .Some(body.len()) }
+        if close { headers.push(http1.Header { name: "Connection", value: "close" }) }
+        if length is .Some(size) { headers.push(http1.Header { name: "Content-Length", value: "$size" }) }
+        if head || bodiless { body.clear() }
+        let response = http1.client.Received { status, version: .Http11, headers, body, content_length: length }
+        assert events == [http1.client.ResponseEvent.Complete { response }]
+        assert reusable == !close
+    }
+}
+
+test "what the server writes to accept an upgrade, the response reader reads back" {
+    let wire = encode_upgrade("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", [http1.Header { name: "Sec-WebSocket-Protocol", value: "chat" }])?
+
+    let (events, _) = read_back("UPGRADE", wire, 7)
+
+    assert events.len() == 1
+    assert events[0] is .Upgrade { response, .. } && response.status == 101 && response.headers.len() == 4
+}
+
+priv fn hostile_text(mut tape: std.Tape) -> str {
+    let choices = ["GET", "/", "//", "a", "Host", "websocket", " ", "\r\n", "\n", "\0", ":", "é", "€", "#", "=", "[", "]", "%", ""]
+    let out = ""
+    for _ in 0..tape.pick(4) {
+        out.push(choices[tape.pick(choices.len)])
+    }
+    out
+}
+
+test "any request the encoder accepts is one request for Conn" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..200 {
+        let request = http1.client.ClientRequest {
+            method: if tape.pick(2) == 0 { "GET" } else { hostile_text(mut tape) },
+            target: "/${hostile_text(mut tape)}",
+            headers: [
+                http1.Header { name: "Host", value: if tape.pick(2) == 0 { "a" } else { hostile_text(mut tape) } },
+                http1.Header { name: hostile_text(mut tape), value: hostile_text(mut tape) },
+            ],
+            form: .Ordinary { body: pick_bytes(mut tape, 8) },
+        }
+
+        let written: Option<Vec<u8>> = try http1.client.encode_request(request)
+
+        let wire = written ?? []
+        let events = received_by_conn(wire, 4096).filter { event => !(event is .Continue) }
+        let completed = events.filter { event => event is .Complete }
+        let accepted: u64 = if wire.len() > 0 { 1 } else { 0 }
+        assert events.len() == accepted
+        assert completed.len() == accepted
+    }
+}

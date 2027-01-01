@@ -1,0 +1,114 @@
+namespace checked_line.proof
+
+priv const WITHIN_THE_CERTIFICATE_NS: i64 = 1_798_761_600_000_000_000i64
+priv const TURNS: u64 = 40u64
+
+priv fn local(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: WITHIN_THE_CERTIFICATE_NS } }
+
+priv fn writable() -> std.sys.PollEvent {
+    std.sys.PollEvent { token: std.sys.Token { raw: 1u64 }, readable: true, writable: true, hangup: false, error: false }
+}
+
+priv fn listener(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(local(port), std.sys.ListenOptions { backlog: 4i32 })?
+    errdefer std.sys.Net.close_quiet(move server)
+    std.sys.Net.set_nonblocking(server, true)?
+    move server
+}
+
+priv fn accepted(server: std.os.Fd) -> Option<tls_peer.TlsPeer> needs { std.sys.Net, tls.Tls } {
+    let found = try std.sys.Net.accept(server)
+    let .Ok(fd) = move found else { return .None }
+    let blocking = try std.sys.Net.set_nonblocking(fd, true)
+    if blocking is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let peer: Option<tls_peer.TlsPeer> = try tls_peer.accept(move fd)
+    move peer
+}
+
+priv fn exchanged(
+    move checked: checked_line.CheckedLine,
+    move peer: tls_peer.TlsPeer,
+) -> (checked_line.CheckedLine, tls_peer.TlsPeer) needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    loop (line: checked_line.CheckedLine = checked, other: tls_peer.TlsPeer = peer, left: u64 = TURNS) {
+        if left == 0u64 { break (move line, move other) }
+        let advanced = line.advance(writable())
+        continue(move advanced, other.turn(), left - 1u64)
+    }
+}
+
+priv fn outcome(trusted: str, server: str) -> str
+    needs { std.sys.Net, std.sys.Random, tls.Tls }
+    fails { std.sys.IoError, tls.Error, line_failure.Failure, addresses.AddressError }
+{
+    let listening = listener(8000u16)?
+    defer std.sys.Net.close_quiet(move listening)
+    let roots = std.sync.Shared.new<tls.TrustStore>(trust(trusted)?)
+    defer std.sync.Shared.release<tls.TrustStore>(move roots)
+    let started = try checked_line.start(addresses.parse_server(server)?, local(8000u16), roots, wall())
+    let line = match move started {
+        .Ok(line) => move line
+        .Err(failure) => fail failure.clone()
+    }
+    let peer = match accepted(listening) {
+        .Some(peer) => move peer
+        .None => {
+            line.close()
+            return "not accepted"
+        }
+    }
+    let (line, peer) = exchanged(move line, move peer)
+    let found = match line.phase() {
+        .Open => "open"
+        .Failed { failure } => if failure is .Certificate { .. } { "certificate refused" } else { "$failure" }
+        .Connecting | .Handshake | .Finishing | .Finished => "unfinished"
+    }
+    line.close()
+    peer.close()
+    found
+}
+
+priv fn trust(certificate: str) -> tls.TrustStore fails { tls.Error } {
+    if certificate == "" { return tls.TrustStore.new() }
+    tls.TrustStore.from_pem(std.bytes.of_str(certificate).view_of())?
+}
+
+test "a self-signed server is refused" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live } {
+        let found = outcome("", "wss://localhost:8000")?
+
+        assert found == "certificate refused"
+    }
+}
+
+test "the same server is reached when its certificate is a root" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live } {
+        let found = outcome(tls_peer.CERTIFICATE_PEM, "wss://localhost:8000")?
+
+        assert found == "open"
+    }
+}
+
+test "an address typed as plain is not encrypted" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.Disabled } {
+        let listening = listener(8000u16)?
+        defer std.sys.Net.close_quiet(move listening)
+        let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+        defer std.sync.Shared.release<tls.TrustStore>(move roots)
+        let started = try checked_line.start(addresses.parse_server("ws://localhost:8000")?, local(8000u16), roots, wall())
+        let line = match move started {
+            .Ok(line) => move line
+            .Err(failure) => fail failure.clone()
+        }
+
+        let open = line.advance(writable())
+        let phase = open.phase()
+        open.close()
+
+        assert phase is .Open
+    }
+}

@@ -1,0 +1,32 @@
+namespace qr.version
+
+test "each version holds the byte count of the standard table at level L" {
+    let expected: Vec<u64> = [17, 32, 53, 78, 106, 134, 154, 192, 230]
+
+    let capacities = [byte_capacity(Version(n)) for n in 1u8..=LARGEST]
+
+    assert capacities == expected
+}
+
+test "the smallest version that fits is chosen at each edge" {
+    let lengths: Vec<u64> = [1, 17, 18, 134, 135, 200, 230]
+    let expected: Vec<u8> = [1, 1, 2, 6, 7, 9, 9]
+
+    let chosen: Vec<u8> = []
+    for length in lengths {
+        if smallest_for(length) is .Some(version) {
+            let number: u8 = version
+            chosen.push(number)
+        }
+    }
+
+    assert chosen == expected
+}
+
+test "no version holds more than the last capacity" {
+    let length = 231u64
+
+    let chosen = smallest_for(length)
+
+    assert chosen.is_none()
+}

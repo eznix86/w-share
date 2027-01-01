@@ -1,0 +1,32 @@
+$ w-share nope
+error: unknown command, see 'w-share --help'
+$ w-share --nope
+error: unknown option, see 'w-share --help'
+$ w-share serve
+error: required option '--domain <domain>' not specified
+$ w-share serve --domain
+error: option '--domain <domain>' argument missing
+$ w-share serve --nope
+error: unknown option (argument 1 after 'serve')
+$ w-share serve extra
+error: too many arguments for 'serve' (argument 1 after 'serve')
+$ w-share serve --domain a --port 0
+error: --port must be a number from 1 to 65535
+$ w-share serve --domain a --client-ip-header bad name
+error: --client-ip-header must be a valid header name
+$ w-share serve --domain a
+error: W_SHARE_TOKEN is required
+$ w-share version --json=1
+error: option '--json' takes no value
+$ w-share completion
+error: missing required argument 'shell'
+$ w-share completion tcsh
+error: unsupported shell, expected one of: bash, zsh, fish
+$ w-share uninstall now
+error: too many arguments for 'uninstall' (argument 1 after 'uninstall')
+$ w-share update v1 v2
+error: too many arguments for 'update' (argument 2 after 'update')
+$ w-share config now
+error: too many arguments for 'config' (argument 1 after 'config')
+$ W_SHARE_TOKEN= w-share serve --domain a
+error: W_SHARE_TOKEN must not be empty

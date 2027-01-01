@@ -1,0 +1,185 @@
+namespace w
+
+priv fn sample() -> Shape {
+    Shape {
+        options: [
+            OptionShape { name: "--name", takes: .Value { placeholder: "<name>" } },
+            OptionShape { name: "--auth", takes: .OptionalValue { placeholder: "[credentials]" } },
+            OptionShape { name: "--qr", takes: .Nothing },
+        ],
+        positionals: [
+            PositionalShape { name: "target", required: true },
+            PositionalShape { name: "tag", required: false },
+        ],
+    }
+}
+
+priv fn read_sample(words: Vec<str>) -> Arguments {
+    match move read_arguments(sample(), words.view_of()) {
+        .Accepted { arguments } => move arguments,
+        _ => Arguments {},
+    }
+}
+
+priv fn verdict(words: Vec<str>) -> str {
+    match read_arguments(sample(), words.view_of()) {
+        .Accepted { .. } => "accepted",
+        .HelpWanted => "help",
+        .Rejected { mistake } => match mistake {
+            .UnknownOption { at } => "unknown option at $at",
+            .UnexpectedArgument { at } => "unexpected argument at $at",
+            .MissingValue { option, .. } => "no value for $option",
+            .UnwantedValue { option } => "no value wanted for $option",
+            .MissingPositional { name } => "no $name",
+        },
+    }
+}
+
+test "a value follows its option after a space" {
+    let words: Vec<str> = ["--name", "docs", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.value("--name") == .Some("docs")
+    assert arguments.positionals.len() == 1u64
+}
+
+test "a value follows its option after an equals sign and keeps its own equals signs" {
+    let words: Vec<str> = ["--name=a=b", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.value("--name") == .Some("a=b")
+}
+
+test "a flag takes no word after it" {
+    let words: Vec<str> = ["--qr", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.has("--qr")
+    assert arguments.value("--qr") == .None
+    assert arguments.positionals[0u64] == ":80"
+}
+
+test "a flag with a value is refused" {
+    let words: Vec<str> = ["--qr=yes", ":80"]
+
+    let found = verdict(words)
+
+    assert found == "no value wanted for --qr"
+}
+
+test "an optional value is read when one follows" {
+    let words: Vec<str> = ["--auth", "me:pw", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.value("--auth") == .Some("me:pw")
+}
+
+test "an optional value may be left out before another option" {
+    let words: Vec<str> = ["--auth", "--qr", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.has("--auth")
+    assert arguments.value("--auth") == .None
+    assert arguments.has("--qr")
+}
+
+test "a word that starts with two dashes is not taken as a value" {
+    let words: Vec<str> = ["--name", "--qr", ":80"]
+
+    let found = verdict(words)
+
+    assert found == "no value for --name"
+}
+
+test "an empty value is refused" {
+    let words: Vec<str> = ["--name=", ":80"]
+
+    let found = verdict(words)
+
+    assert found == "no value for --name"
+}
+
+test "the last value of an option given twice counts" {
+    let words: Vec<str> = ["--name", "a", "--name=b", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.value("--name") == .Some("b")
+    assert arguments.options.len() == 1u64
+}
+
+test "an optional value given before the same option without one is forgotten" {
+    let words: Vec<str> = ["--auth", "me:pw", ":80", "--auth"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.has("--auth")
+    assert arguments.value("--auth") == .None
+}
+
+priv fn given_name(reading: Reading) -> Option<str> {
+    match reading {
+        .Accepted { arguments } => arguments.value("--name"),
+        _ => .None,
+    }
+}
+
+test "an option that allows an empty value takes it after an equals sign or as the next word" {
+    let lines: Vec<Vec<str>> = [["--name="], ["--name", ""]]
+
+    let found = [read_arguments(Shape { options: [OptionShape { name: "--name", takes: .Value { placeholder: "<name>" }, empty_allowed: true }] }, line.view_of()) for line in lines]
+
+    for reading in found {
+        assert given_name(reading) == .Some("")
+    }
+}
+
+test "everything after two dashes is positional" {
+    let words: Vec<str> = ["--", "--qr", "--help"]
+
+    let arguments = read_sample(words)
+
+    assert !arguments.has("--qr")
+    assert arguments.positionals[0u64] == "--qr"
+    assert arguments.positionals[1u64] == "--help"
+}
+
+test "help wins over a mistake before it" {
+    let long: Vec<str> = ["--nope", "--help"]
+    let short: Vec<str> = ["-h"]
+
+    let from_long = verdict(long)
+    let from_short = verdict(short)
+
+    assert from_long == "help"
+    assert from_short == "help"
+}
+
+test "a missing required positional is named" {
+    let words: Vec<str> = ["--qr"]
+
+    let found = verdict(words)
+
+    assert found == "no target"
+}
+
+test "a positional too many is refused by its position" {
+    let words: Vec<str> = [":80", "v1", "extra"]
+
+    let found = verdict(words)
+
+    assert found == "unexpected argument at 3"
+}
+
+test "the first mistake is the one reported" {
+    let words: Vec<str> = [":80", "--nope", "--qr=1"]
+
+    let found = verdict(words)
+
+    assert found == "unknown option at 2"
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "tunnel_request"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "client", caps: [] }
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "style", caps: [] }
+        Dep { name: "welcome", caps: [] }
+    ]
+}

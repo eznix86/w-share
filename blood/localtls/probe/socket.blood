@@ -1,0 +1,22 @@
+namespace probe
+
+priv const TIMEOUT_MS: u64 = 3000
+
+priv const TOKEN: u64 = 1
+
+priv fn dial(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
+
+priv fn wait_for(mut poller: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, fd: std.os.BorrowedFd, writing: bool) -> bool needs { std.sys.Poll } {
+    let interest = std.sys.Interest.of(.Readable)
+    if writing { interest = interest.with(.Writable) }
+    try {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: TOKEN }, interest)?
+        let ready = std.sys.Poll.wait(mut poller, mut events, .Some(TIMEOUT_MS * 1_000_000))?
+        std.sys.Poll.deregister_fd(mut poller, fd)?
+        ready > 0 || poller.was_interrupted()
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

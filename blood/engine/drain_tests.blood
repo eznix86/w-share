@@ -1,0 +1,108 @@
+namespace engine
+
+priv const HELD_MOST: u64 = 1_048_576u64
+priv const TAKEN_AT_ONCE: u64 = 40_000u64
+
+priv struct SlowVisitor {
+    queued: u64 = 0u64,
+    most_queued: u64 = 0u64,
+    asked: bool = false,
+    paths: Vec<str> = [],
+    finished: bool = false,
+}
+
+priv fn missing(index: u64) -> str {
+    get("nobody.share.test", "/$index", "")
+}
+
+priv fn missing_pages(count: u64) -> str {
+    let requests: str = ""
+    for index in 0u64..count {
+        requests.push(missing(index))
+    }
+    requests
+}
+
+priv fn taken_in(mut visitor: SlowVisitor, outputs: Vec<Output>) {
+    visitor.queued += bytes_to(outputs, 2u64).len()
+    visitor.most_queued = std.num.max<u64>(visitor.most_queued, visitor.queued)
+    if outputs.contains(Output.Resume { connection: ConnectionId { serial: 2u64 } }) { visitor.asked = true }
+    if finished(outputs, 2u64) { visitor.finished = true }
+    let lines = logs(outputs)
+    for line in std.text.split(lines, "\n") {
+        let parts = std.text.split(line, "\"path\":\"")
+        if parts.len() < 2u64 { continue }
+        let end = std.text.find(parts[1u64], "\"") ?? 0u64
+        visitor.paths.push(parts[1u64][0u64..end].clone())
+    }
+}
+
+priv fn reads_slowly(mut d: Driver, mut visitor: SlowVisitor) {
+    while visitor.asked || visitor.queued > 0u64 {
+        if visitor.asked && visitor.queued < HELD_MOST {
+            visitor.asked = false
+            taken_in(mut visitor, resumes(mut d, 2u64))
+        } else {
+            visitor.queued -= std.num.min<u64>(visitor.queued, TAKEN_AT_ONCE)
+        }
+    }
+}
+
+priv fn wanted_paths(count: u64) -> Vec<str> {
+    let paths: Vec<str> = []
+    for index in 0u64..count {
+        paths.push("/$index")
+    }
+    paths
+}
+
+test "a thousand pipelined requests are answered in order while never much more than a page waits" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let visitor = SlowVisitor {}
+    taken_in(mut visitor, feed(mut d, 2u64, missing_pages(1_000u64)))
+    let page = visitor.queued
+
+    reads_slowly(mut d, mut visitor)
+
+    assert visitor.paths == wanted_paths(1_000u64)
+    assert visitor.most_queued < HELD_MOST + page
+    assert !visitor.finished
+}
+
+test "a visitor that has sent its end still gets every answer and is then finished" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let visitor = SlowVisitor {}
+    taken_in(mut visitor, feed(mut d, 2u64, missing_pages(20u64)))
+    taken_in(mut visitor, d.engine.input_ended(ConnectionId { serial: 2u64 }, d.now_ns))
+
+    reads_slowly(mut d, mut visitor)
+
+    assert visitor.paths == wanted_paths(20u64)
+    assert visitor.finished
+}
+
+test "a visitor that takes its answer slowly keeps its waiting requests" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, missing_pages(2u64))
+    let _ = pass(mut d, 59u64)
+    d.engine.took_bytes(ConnectionId { serial: 2u64 }, d.now_ns)
+
+    let later = pass(mut d, 59u64)
+
+    assert !finished(later, 2u64)
+}
+
+test "bytes taken by a visitor with nothing waiting do not keep an idle connection" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, missing_pages(1u64))
+    let _ = pass(mut d, 59u64)
+    d.engine.took_bytes(ConnectionId { serial: 2u64 }, d.now_ns)
+
+    let later = pass(mut d, 59u64)
+
+    assert finished(later, 2u64)
+}

@@ -1,0 +1,94 @@
+namespace line
+
+priv const SEAL_LIMIT: u64 = 16_384u64
+
+priv fn lost_of(stream: tls.io.Stream, queued: Queued) -> u64 {
+    still_queued(queued, stream.sent_bytes(), stream.pending_write()).plain
+}
+
+priv fn encrypted(move stream: tls.io.Stream, local: bool, queued: Queued) -> Channel {
+    let left = still_queued(queued, stream.sent_bytes(), stream.pending_write())
+    .Encrypted { stream: move stream, local, queued: left }
+}
+
+priv fn flushed(move stream: tls.io.Stream, local: bool, queued: Queued) -> Channel needs { std.sys.Net, tls.Tls } {
+    let at_risk = lost_of(stream, queued)
+    match stream.flush() {
+        .Failed { error } => broken(move stream, from_tls(move error), at_risk)
+        .Done | .Pending => encrypted(move stream, local, queued)
+    }
+}
+
+priv fn broken(move stream: tls.io.Stream, move failure: line_failure.Failure, lost: u64) -> Channel needs { tls.Tls } {
+    .Failed { wire: stream.close_notify(), failure, lost }
+}
+
+priv fn receive(
+    move stream: tls.io.Stream,
+    mut held: std.bytes.Bytes,
+    local: bool,
+    queued: Queued,
+) -> (Channel, bool) needs { std.sys.Net, tls.Tls } {
+    let at_risk = lost_of(stream, queued)
+    let (next, flow) = stream.read(mut held)
+    match move flow {
+        .Failed { error } => (broken(move next, from_tls(move error), at_risk), false)
+        .Ended => (encrypted(move next, local, queued), true)
+        .Moved { .. } | .Blocked => (encrypted(move next, local, queued), false)
+    }
+}
+
+priv fn send(
+    move stream: tls.io.Stream,
+    bytes: [u8],
+    local: bool,
+    queued: Queued,
+) -> (Channel, Write) needs { std.sys.Net, tls.Tls } {
+    let accepted = 0u64
+    let chunk = queued
+    loop (current: tls.io.Stream = stream) {
+        if accepted >= bytes.len() { break (encrypted(move current, local, chunk), .Accepted { n: accepted }) }
+        let end = std.num.min(bytes.len(), accepted + SEAL_LIMIT)
+        let at_risk = lost_of(current, chunk)
+        let (next, flow) = current.write(bytes[accepted..end])
+        match move flow {
+            .Moved { .. } => {
+                chunk = Queued { plain: end - accepted, mark: next.sent_bytes() + next.pending_write() }
+                accepted = end
+                continue(next)
+            }
+            .Blocked => break (encrypted(move next, local, chunk), .Accepted { n: accepted })
+            .Ended => break (encrypted(move next, local, chunk), .Accepted { n: accepted })
+            .Failed { error } => {
+                let failure = from_tls(move error)
+                let result: Write = if accepted == 0u64 { .Failed { failure: failure.clone() } } else { .Accepted { n: accepted } }
+                break (broken(move next, move failure, at_risk), move result)
+            }
+        }
+    }
+}
+
+priv fn finish_encrypted(move stream: tls.io.Stream, queued: Queued) -> Channel needs { std.sys.Net, tls.Tls } {
+    drain_finishing(stream.close_notify(), queued, false)
+}
+
+priv fn drain_finishing(move wire: tls.io.Wire, queued: Queued, peer_gone: bool) -> Channel needs { std.sys.Net } {
+    let left = still_queued(queued, wire.sent_bytes(), wire.pending_write())
+    let gone = peer_gone
+    if !gone {
+        match wire.receive() {
+            .Ended => gone = true
+            .Failed { error } => return .Failed { wire: move wire, failure: from_tls(move error), lost: left.plain }
+            .Moved { .. } | .Blocked => ()
+        }
+        wire.clear_read()
+    }
+    match wire.flush() {
+        .Failed { error } => .Failed { wire: move wire, failure: from_tls(move error), lost: left.plain }
+        .Pending => .Finishing { wire: move wire, queued: left, peer_gone: gone }
+        .Done => {
+            wire.half_close() ?? ()
+            .Finished { wire: move wire }
+        }
+    }
+}

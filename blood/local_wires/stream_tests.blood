@@ -1,0 +1,212 @@
+namespace local_wires
+
+test "a stream carries messages both ways and ends with the close of the site" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/live", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        said.append_move(wires.to_stream(mut poller, id("7"), visitor("early"), 0u64))
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        std.sys.Net.send(peer, websocket.encode_server_text("late").view_of())?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let heard = read_by_site(arrived(peer))
+        std.sys.Net.send(peer, [0x88u8, 0x00u8])?
+
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let sent: Vec<websocket.Event> = [.Text("early")]
+        let expected: Vec<str> = ["stream 7 says [late]", "stream 7 ends [close 0]"]
+        assert heard == sent
+        assert shown(said) == expected
+    }
+}
+
+test "an ended stream says nothing, tells the site that it goes away and is closed after five seconds" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        said.append_move(wires.end_stream(mut poller, id("7"), SECOND))
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let heard = read_by_site(arrived(peer))
+        rounds(mut wires, mut poller, 6u64 * SECOND - 1u64, mut said)
+        let before = wires.open_count()
+        rounds(mut wires, mut poller, 6u64 * SECOND, mut said)
+
+        let expected: Vec<websocket.Event> = [.Close(.Status { code: 1001u16, reason: "" })]
+        assert heard == expected
+        assert before == 1u64 && wires.open_count() == 0u64 && closed(peer)
+        assert said.len() == 0u64
+    }
+}
+
+test "at the end of a session calls go at once, streams get their last bytes and nothing is said" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/", [], moment(0u64))
+        let stream_peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move stream_peer)
+        said.append_move(wires.start_call(mut poller, id("8"), request("ping"), moment(0u64)))
+        let call_peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move call_peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(stream_peer, text_of(arrived(stream_peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let _ = arrived(call_peer)
+        said.append_move(wires.pause(mut poller, SECOND))
+
+        wires.end_all(mut poller, SECOND)
+        let call_closed = closed(call_peer)
+        let left = wires.open_count()
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let heard = read_by_site(arrived(stream_peer))
+        std.sys.Net.send(stream_peer, [0x88u8, 0x00u8])?
+        rounds(mut wires, mut poller, 2u64 * SECOND, mut said)
+
+        let expected: Vec<websocket.Event> = [.Close(.Status { code: 1001u16, reason: "" })]
+        assert call_closed && left == 1u64
+        assert heard == expected
+        assert wires.open_count() == 0u64
+        assert said.len() == 0u64
+    }
+}
+
+test "above the total of waiting bytes the stream that holds most is ended with 1013 until the total is below" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.waiting_bytes = 2_000u64
+        let wires = wires_to("site.test:8000", move limits)?
+        defer wires.close()
+        let _ = wires.start_call(mut poller, id("1"), request(filled(600u64)), moment(0u64))
+        let _ = wires.start_stream(mut poller, id("2"), "/", [], moment(0u64))
+        let _ = wires.start_stream(mut poller, id("3"), "/", [], moment(0u64))
+        let calm = wires.to_stream(mut poller, id("2"), visitor(filled(200u64)), 0u64)
+
+        let said = wires.to_stream(mut poller, id("3"), visitor(filled(2_000u64)), 0u64)
+
+        let expected: Vec<str> = ["stream 3 ends [close 1013]"]
+        assert calm.len() == 0u64
+        assert shown(said) == expected
+        assert wires.waiting_bytes() <= 2_000u64 && wires.open_count() == 2u64
+    }
+}
+
+test "a total that only calls hold ends none of them" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.waiting_bytes = 100u64
+        let wires = wires_to("site.test:8000", move limits)?
+        defer wires.close()
+        let _ = wires.start_call(mut poller, id("1"), request(filled(600u64)), moment(0u64))
+
+        let said = wires.start_call(mut poller, id("2"), request(filled(600u64)), moment(0u64))
+
+        assert said.len() == 0u64 && wires.open_count() == 2u64
+    }
+}
+
+test "a paused stream is not read while bytes of the visitor still reach the site" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        said.append_move(wires.pause(mut poller, SECOND))
+        std.sys.Net.send(peer, websocket.encode_server_text("held").view_of())?
+        said.append_move(wires.to_stream(mut poller, id("7"), visitor("down"), SECOND))
+
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let while_paused = said.len()
+        let heard = read_by_site(arrived(peer))
+        said.append_move(wires.go_on(mut poller, SECOND))
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let sent: Vec<websocket.Event> = [.Text("down")]
+        let expected: Vec<str> = ["stream 7 says [held]"]
+        assert while_paused == 0u64
+        assert heard == sent
+        assert shown(said) == expected
+    }
+}
+
+test "a close of the visitor ends the stream at once and reaches the site" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        said.append_move(wires.to_stream(mut poller, id("7"), .Close { code: .Some(4000i64), reason: .None }, SECOND))
+        let at_once = shown(said)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let heard = read_by_site(arrived(peer))
+        std.sys.Net.send(peer, [0x88u8, 0x00u8])?
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let expected: Vec<str> = ["stream 7 ends [close 4000]"]
+        let sent: Vec<websocket.Event> = [.Close(.Status { code: 4000u16, reason: "" })]
+        assert at_once == expected && shown(said) == expected
+        assert heard == sent
+        assert wires.open_count() == 0u64 && closed(peer)
+    }
+}
+
+test "a stream that ends no longer counts in the total of waiting bytes" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("site.test:8000", Limits {})?
+        defer wires.close()
+        let _ = wires.start_stream(mut poller, id("1"), "/", [], moment(0u64))
+        let _ = wires.to_stream(mut poller, id("1"), visitor(filled(500u64)), 0u64)
+        let held = wires.waiting_bytes()
+
+        let _ = wires.end_stream(mut poller, id("1"), 0u64)
+
+        assert held > 500u64
+        assert wires.waiting_bytes() == 0u64
+    }
+}

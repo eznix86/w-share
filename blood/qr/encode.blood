@@ -1,0 +1,18 @@
+namespace qr
+
+pub const MAX_TEXT_BYTES: u64 = 200u64
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Unfit {
+    Empty,
+    TooLong { bytes: u64 },
+}
+
+pub fn encode(text: str) -> qr.matrix.Matrix fails { Unfit } {
+    let bytes = std.bytes.of_str(text)
+    if bytes.is_empty() { fail .Empty }
+    if bytes.len() > MAX_TEXT_BYTES { fail .TooLong { bytes: bytes.len() } }
+    let .Some(version) = qr.version.smallest_for(bytes.len()) else { fail .TooLong { bytes: bytes.len() } }
+    let codewords = qr.codewords.of_bytes(bytes.view_of(), version)
+    qr.mask.best(qr.layout.lay_out(version, codewords.view_of()))
+}

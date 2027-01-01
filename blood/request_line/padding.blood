@@ -1,0 +1,27 @@
+namespace request_line
+
+priv fn columns_of(text: str) -> u64 {
+    let columns = 0u64
+    for c in text.chars() {
+        let scalar: u32 = c
+        columns = columns + if scalar > 65535u32 { 2u64 } else { 1u64 }
+    }
+    columns
+}
+
+priv fn padded_end(text: str, used: u64, width: u64) -> str {
+    let out = text.clone()
+    for _ in used..width {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn padded_start(text: str, width: u64) -> str {
+    let out = ""
+    for _ in text.len()..width {
+        out.push(" ")
+    }
+    out.push(text)
+    out
+}

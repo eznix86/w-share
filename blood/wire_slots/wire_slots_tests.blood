@@ -1,0 +1,102 @@
+namespace wire_slots
+
+priv fn taken(mut slots: Slots) -> u64 {
+    slots.reserve() ?? 0u64
+}
+
+priv fn event(token: u64, readable: bool, writable: bool) -> std.sys.PollEvent {
+    std.sys.PollEvent { token: std.sys.Token { raw: token }, readable, writable, hangup: false, error: false }
+}
+
+test "a slot that is used again has a new key, and the old key finds nothing" {
+    let slots: Slots = Slots.new(1u64)
+    let old = taken(mut slots)
+    slots.release(old)
+
+    let new = taken(mut slots)
+
+    assert new != old && slot_of(new) == slot_of(old)
+    assert !slots.holds(old) && slots.holds(new)
+}
+
+test "an event of the old owner of a slot is not given to the new one" {
+    let slots: Slots = Slots.new(1u64)
+    let old = taken(mut slots)
+    slots.release(old)
+    let new = taken(mut slots)
+
+    let ready = slots.batch([event(token(old, 1u64), true, false), event(token(new, 1u64), false, true)])
+
+    assert ready.len() == 1u64
+    assert ready[0u64].key == new && ready[0u64].event.writable && !ready[0u64].event.readable
+}
+
+test "the events of one socket in a batch become one, and those of the loop are left out" {
+    let slots: Slots = Slots.new(2u64)
+    let first = taken(mut slots)
+    let second = taken(mut slots)
+
+    let ready = slots.batch([
+        event(token(first, 2u64), true, false),
+        event(7u64, true, true),
+        event(token(second, 1u64), true, false),
+        event(token(first, 2u64), false, true),
+    ])
+
+    assert ready.len() == 2u64
+    assert ready[0u64].key == first && ready[0u64].attempt == 2u64 && ready[0u64].event.readable && ready[0u64].event.writable
+    assert ready[1u64].key == second && !ready[1u64].event.writable
+}
+
+test "every token of a socket is above the tokens of the loop" {
+    let slots: Slots = Slots.new(1u64)
+
+    let key = taken(mut slots)
+
+    assert token(key, 0u64) >= FIRST_TOKEN
+}
+
+test "a full table reserves nothing until a slot is released" {
+    let slots: Slots = Slots.new(1u64)
+    let key = taken(mut slots)
+
+    let full = slots.reserve()
+    slots.release(key)
+    let after = slots.reserve()
+
+    assert full == .None && after is .Some(_)
+}
+
+test "the keys come in the order in which they were reserved, whatever slot they have" {
+    let slots: Slots = Slots.new(3u64)
+    let first = taken(mut slots)
+    let second = taken(mut slots)
+    slots.release(first)
+    let third = taken(mut slots)
+
+    let keys = slots.keys()
+
+    assert keys == [second, third]
+}
+
+test "random use keeps each live key and forgets each released one" (seed: u64, mut t: std.Tape) {
+    let slots: Slots = Slots.new(8u64)
+    let live: Vec<u64> = []
+    let dead: Vec<u64> = []
+    for _ in 0u64..200u64 {
+        if t.pick(100u64) < 55u64 && live.len() < 8u64 {
+            let key = taken(mut slots)
+            assert key != 0u64
+            live.push(key)
+        } else if live.len() > 0u64 {
+            let key = live[t.pick(live.len())]
+            slots.release(key)
+            dead.push(key)
+            live.retain { other => other != key }
+        }
+
+        assert slots.len() == live.len()
+        for key in live { assert slots.holds(key) }
+        for key in dead { assert !slots.holds(key) }
+    }
+}

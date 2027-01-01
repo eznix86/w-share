@@ -1,0 +1,71 @@
+namespace engine
+
+priv enum Expiry {
+    Nothing,
+    Ping { bytes: Vec<u8> },
+    Silent,
+    SlowBody,
+    Unregistered,
+}
+
+priv fn due_of(state: State) -> u64 {
+    match state {
+        .Http { http } => if http.stage is .Waiting { .. } { std.u64.MAX } else { http.reader.due_ns() }
+        .Tunnel { socket, tunnel, .. } => if tunnel.subdomain is .None {
+            std.num.min<u64>(socket.due_ns(), tunnel.register_by_ns)
+        } else {
+            socket.due_ns()
+        }
+        .Browser { socket, .. } | .Closing { socket, .. } => socket.due_ns()
+    }
+}
+
+priv fn keep(mut engine: Engine, serial: u64, move state: State) {
+    engine.alarms.set(serial, due_of(state))
+    engine.connections.insert(serial, move state)
+}
+
+priv fn expire_connections(mut engine: Engine, mut turn: Turn) {
+    while engine.alarms.take_due(turn.now_ns) is .Some(serial) {
+        expire(mut engine, mut turn, serial)
+    }
+}
+
+priv fn expiry_of(tick: link.Tick) -> Expiry {
+    match tick {
+        .Quiet => .Nothing
+        .Ping { bytes } => .Ping { bytes: bytes.clone() }
+        .Over => .Silent
+    }
+}
+
+priv fn expire(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let .Some(state) = engine.connections.remove(serial) else { return }
+    let expiry: Expiry = .Silent
+    let checked: State = match move state {
+        .Tunnel { socket, meter, tunnel } => {
+            expiry = if tunnel.subdomain is .None && turn.now_ns >= tunnel.register_by_ns { .Unregistered } else { expiry_of(socket.beat(turn.now_ns)) }
+            .Tunnel { socket, meter, tunnel }
+        }
+        .Browser { socket, meter } => {
+            expiry = expiry_of(socket.beat(turn.now_ns))
+            .Browser { socket, meter }
+        }
+        .Closing { socket, meter } => {
+            expiry = expiry_of(socket.beat(turn.now_ns))
+            .Closing { socket, meter }
+        }
+        .Http { http } => {
+            if http.reader.is_reading_body() { expiry = .SlowBody }
+            .Http { http }
+        }
+    }
+    keep(mut engine, serial, move checked)
+    match move expiry {
+        .Ping { bytes } => send(mut turn, serial, move bytes)
+        .Silent => finish(mut engine, mut turn, serial)
+        .SlowBody => answer_and_close(mut engine, mut turn, serial, 408u16, "Request timeout")
+        .Unregistered => drop_socket(mut engine, mut turn, serial, CLOSE_POLICY)
+        .Nothing => {}
+    }
+}

@@ -1,0 +1,70 @@
+namespace server
+
+priv fn paged(mut server: Server, size: u64) -> std.os.Fd needs { Sessions, Faults, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {
+    let client = dial(server)?
+    errdefer std.sys.Net.close_quiet(move client)
+    turns(mut server, 1u64)?
+    Faults.stall_sends(true)
+    say(client, "page:$size")?
+    turns(mut server, 3u64)?
+    client
+}
+
+test "the next request starts while less than the pause mark waits" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = paged(mut server, READ_MARKS.above - 1u64)?
+        defer std.sys.Net.close_quiet(move client)
+
+        let resumed = count_of(Script.events(), "resumed 1")
+
+        assert resumed == 1u64
+    }
+}
+
+test "the next request waits while the pause mark waits, and the drain alone starts it" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = paged(mut server, READ_MARKS.above)?
+        defer std.sys.Net.close_quiet(move client)
+        let blocked = count_of(Script.events(), "resumed 1")
+
+        drain_by(mut server, 1u64)?
+        turns(mut server, 1u64)?
+
+        assert blocked == 0u64
+        assert count_of(Script.events(), "resumed 1") == 1u64
+    }
+}
+
+test "a connection that waits for its output neither spins the loop nor is read" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = paged(mut server, READ_MARKS.above)?
+        defer std.sys.Net.close_quiet(move client)
+        say(client, "more")?
+
+        turns(mut server, 3u64)?
+
+        assert time_until_due(server, std.sys.Clock.now()) > 0u64
+        assert count_of(Script.events(), "received 1 more") == 0u64
+    }
+}
+
+test "a connection that never takes its output is dropped with its next request unanswered" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = paged(mut server, READ_MARKS.above)?
+        defer std.sys.Net.close_quiet(move client)
+
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS)
+        turns(mut server, 2u64)?
+
+        assert server.table.len() == 0u64
+        assert count_of(Script.events(), "resumed 1") == 0u64
+    }
+}

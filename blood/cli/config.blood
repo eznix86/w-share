@@ -1,0 +1,18 @@
+namespace w
+
+pub fn parse_config(words: [str]) -> Command {
+    match read_arguments(Shape {}, words) {
+        .HelpWanted => .Help { topic: .Config },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "config", mistake: move mistake } },
+        .Accepted { .. } => .Config,
+    }
+}
+
+priv fn run_config() -> u8 needs { releases.Releases, prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    tunnel_start.greet(VERSION, palette())
+    let outcome = client_setup.run(saved_settings.load().settings())
+    match outcome {
+        .Saved { .. } => print(outcome.text()),
+        _ => fail_with(outcome.text()),
+    }
+}

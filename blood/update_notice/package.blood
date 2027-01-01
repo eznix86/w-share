@@ -1,0 +1,9 @@
+Package {
+    name: "update_notice"
+    caps: [.Clock, .Env, .Process]
+    deps: [
+        Dep { name: "releases", caps: [.Clock, .Env, .Process] }
+        Dep { name: "style", caps: [] }
+        Dep { name: "versions", caps: [] }
+    ]
+}

@@ -1,0 +1,36 @@
+namespace wire_bytes
+
+pub struct Totals {
+    priv held: Map<u64, u64>,
+    priv ordered: std.BTreeSet<(u64, u64)>,
+    priv total: u64,
+}
+
+pub fn Totals.new() -> Totals {
+    Totals { held: Map.new<u64, u64>(), ordered: std.BTreeSet.new(), total: 0u64 }
+}
+
+pub fn Totals.set(mut totals: Totals, key: u64, bytes: u64) {
+    totals.forget(key)
+    if bytes == 0u64 { return }
+    totals.total += bytes
+    totals.held.insert(key, bytes)
+    let _ = totals.ordered.insert((bytes, key))
+}
+
+pub fn Totals.forget(mut totals: Totals, key: u64) {
+    if totals.held.remove(key) is .Some(bytes) {
+        totals.total -= bytes
+        let _ = totals.ordered.remove((bytes, key))
+    }
+}
+
+pub fn Totals.total(totals: Totals) -> u64 {
+    totals.total
+}
+
+pub fn Totals.over(totals: Totals, limit: u64) -> Option<u64> {
+    if totals.total <= limit { return .None }
+    let .Some(most) = totals.ordered.last_cloned() else { return .None }
+    .Some(most.1)
+}

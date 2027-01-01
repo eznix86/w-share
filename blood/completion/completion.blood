@@ -1,0 +1,25 @@
+namespace completion
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+pub fn Shell.parse(name: str) -> Option<Shell> {
+    match name {
+        "bash" => .Some(.Bash),
+        "zsh" => .Some(.Zsh),
+        "fish" => .Some(.Fish),
+        _ => .None,
+    }
+}
+
+pub fn script(shell: Shell) -> str {
+    match shell {
+        .Bash => bash_script(),
+        .Zsh => zsh_script(),
+        .Fish => fish_script(),
+    }
+}

@@ -1,0 +1,17 @@
+namespace protocol
+
+test "a header is found by its lowercase name" {
+    let headers: Vec<Header> = [Header { name: "accept", value: "*/*" }, Header { name: "origin", value: "https://example.com" }]
+
+    let found = header_value(headers, "origin")
+
+    assert found == .Some("https://example.com")
+}
+
+test "a header that is not present is not found" {
+    let headers: Vec<Header> = [Header { name: "accept", value: "*/*" }]
+
+    let found = header_value(headers, "origin")
+
+    assert found is .None
+}

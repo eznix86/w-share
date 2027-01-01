@@ -1,0 +1,24 @@
+namespace qr.codewords
+
+test "one byte is framed by mode, count and terminator, then padded" {
+    let text: Vec<u8> = [97]
+    let expected: Vec<u8> = [64, 22, 16, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17]
+
+    let data = data_codewords(text.view_of(), qr.version.Version(1u8))
+
+    assert data == expected
+}
+
+test "two blocks take turns byte by byte" {
+    let text = [(i % 251u64).to_u8() for i in 0u64..134u64]
+    let version = qr.version.Version(6u8)
+    let data = data_codewords(text.view_of(), version)
+
+    let out = of_bytes(text.view_of(), version)
+
+    assert out.len() == 172u64
+    assert out[0u64] == data[0u64]
+    assert out[1u64] == data[68u64]
+    assert out[2u64] == data[1u64]
+    assert out[135u64] == data[135u64]
+}

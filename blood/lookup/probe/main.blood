@@ -1,0 +1,41 @@
+namespace lookup.probe
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.sys.Process } {
+    provide { std.tasks.PoolTasks, Hanging } {
+        try {
+            probe()?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("probe failed: $kind")
+                1u8
+            }
+        }
+    }
+}
+
+priv fn probe() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.sys.Process, std.sys.Dns, std.tasks.Tasks } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    let watched: Vec<std.sys.Signal> = [.Int, .Term]
+    let signals = std.sys.Signals.open(watched)?
+    defer std.sys.Signals.close(move signals) ?? ()
+    if std.sys.Signals.poll_fd(signals) is .Some(descriptor) {
+        std.sys.Poll.register_fd(mut poller, descriptor, std.sys.Token { raw: SIGNAL_TOKEN }, std.sys.Interest.of(.Readable))?
+    }
+    let waker = poller.waker(std.sys.Token { raw: WAKE_TOKEN })?
+    defer waker.release()
+    let pairs = Pairs {}
+    defer close_all(move pairs)
+    connect_all(mut pairs, mut poller)?
+    let desk = lookup.system.Desk.new()
+    provide { lookup.system.Queued(desk.share()) } {
+        lookup.system.run(move desk, waker, signals, { =>
+            try { serve(mut poller, pairs)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    std.sys.Stdio.eprintln("probe loop failed: $kind")
+                    1u8
+                }
+            }
+        })
+    }
+}

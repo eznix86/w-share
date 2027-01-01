@@ -1,0 +1,100 @@
+namespace http1.client
+
+pub struct ClientRequest {
+    pub method: str,
+    pub target: str,
+    pub headers: Vec<http1.Header>,
+    pub form: Form,
+}
+
+pub enum Form {
+    Ordinary { body: Vec<u8> },
+    Websocket { key: str, protocols: Vec<str> },
+}
+
+@derive(Copy, Eq, Show)
+pub enum RequestError {
+    BadMethod,
+    BadTarget,
+    BadHeaderName { index: u64 },
+    BadHeaderValue { index: u64 },
+    ReservedHeader { index: u64 },
+    MissingHost,
+    SecondHost { index: u64 },
+    BadKey,
+    BadProtocol { index: u64 },
+}
+
+pub fn encode_request(request: ClientRequest) -> Vec<u8> fails { RequestError } {
+    let method = std.bytes.of_str(request.method)
+    if !headers.is_token(method.view_of()) || request.method == "CONNECT" { fail RequestError.BadMethod }
+    if !is_origin_form(request.target) { fail RequestError.BadTarget }
+    let out: Vec<u8> = []
+    out.push_str(request.method)
+    out.push_str(" ")
+    out.push_str(request.target)
+    out.push_str(" HTTP/1.1\r\n")
+    push_request_headers(mut out, request.headers, request.form is .Websocket)?
+    match request.form {
+        .Ordinary { body } => push_body(mut out, request.method, body.view_of()),
+        .Websocket { key, protocols } => push_websocket(mut out, request.method, key, protocols)?,
+    }
+    out
+}
+
+priv fn is_origin_form(target: str) -> bool {
+    let bytes = std.bytes.of_str(target)
+    let view = bytes.view_of()
+    http1.is_target(view) && view[0] == '/' && std.bytes.find_byte_opt(view, '#') is .None
+}
+
+priv fn push_request_headers(mut out: Vec<u8>, fields: Vec<http1.Header>, websocket: bool) fails { RequestError } {
+    let hosts: u64 = 0
+    for index in 0..fields.len() {
+        let name = fields[index].name
+        if !headers.is_token(name) { fail RequestError.BadHeaderName { index } }
+        if is_reserved(name, websocket) { fail RequestError.ReservedHeader { index } }
+        let field = try { http1.Field.new(name, fields[index].value)? } catch {
+            http1.FieldError.BadName => fail RequestError.BadHeaderName { index },
+            http1.FieldError.BadValue => fail RequestError.BadHeaderValue { index },
+        }
+        if headers.same_name(name, "host") {
+            if hosts > 0 { fail RequestError.SecondHost { index } }
+            if !is_authority(fields[index].value) { fail RequestError.BadHeaderValue { index } }
+            hosts += 1
+        }
+        field.push(mut out)
+    }
+    if hosts == 0 { fail RequestError.MissingHost }
+}
+
+priv fn is_reserved(name: str, websocket: bool) -> bool {
+    let always = ["content-length", "transfer-encoding", "upgrade"]
+    for other in always {
+        if headers.same_name(name, other) { return true }
+    }
+    if !websocket { return false }
+    let handshake = ["connection", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions"]
+    for other in handshake {
+        if headers.same_name(name, other) { return true }
+    }
+    false
+}
+
+priv fn is_authority(value: str) -> bool {
+    let bytes = std.bytes.of_str(value)
+    let trimmed: Option<str> = try std.bytes.to_str(headers.trim_blanks(bytes.view_of()))
+    let .Some(host) = trimmed else { return false }
+    http1.parse_authority(host) is .Some { .. }
+}
+
+priv fn push_body(mut out: Vec<u8>, method: str, body: [u8]) {
+    let expects_body = method == "POST" || method == "PUT" || method == "PATCH"
+    if body.len > 0 || expects_body {
+        out.push_str("Content-Length: ")
+        out.push_u64(body.len)
+        out.push_str("\r\n")
+    }
+    out.push_str("\r\n")
+    http1.push_bytes(mut out, body)
+}

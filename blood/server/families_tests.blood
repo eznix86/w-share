@@ -1,0 +1,35 @@
+namespace server
+
+priv layer WithoutIpv6: std.sys.Net needs { std.sys.Net } {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if addr.is_v6() { fail std.sys.io_of(std.os.EAFNOSUPPORT, "") }
+        std.sys.Net.listen(addr, options)?
+    }
+    ..
+}
+
+test "a server without IPv6 says so in one log line" {
+    provide { Simulated } {
+        provide { WithoutIpv6 } {
+            let server = started()?
+            defer close_server(move server)
+
+            turns(mut server, 2u64)?
+
+            let logged = Logged.text()
+            assert std.text.split(logged, "\"event\":\"ipv6_unavailable\"").len() == 2u64
+            assert logged.contains("\"msg\":\"IPv6 is not available, listening on IPv4 only\"")
+        }
+    }
+}
+
+test "a server with both families says nothing about IPv6" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+
+        turns(mut server, 2u64)?
+
+        assert !Logged.text().contains("ipv6_unavailable")
+    }
+}

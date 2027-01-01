@@ -1,0 +1,110 @@
+namespace checked_line
+
+pub struct CheckedLine {
+    priv line: line.Line,
+    priv server: addresses.Server,
+}
+
+pub fn start(
+    move server: addresses.Server,
+    address: std.sys.SocketAddr,
+    roots: std.sync.Shared<tls.TrustStore>,
+    wall: std.time.Timestamp,
+) -> CheckedLine needs { std.sys.Net } fails { line_failure.Failure } {
+    let security: line.Security = if server.secure() {
+        let name = try tls.ServerName.parse(server.host())
+        match move name {
+            .Ok(name) => .Checked { name: move name, roots: roots.share() }
+            .Err(error) => fail line_failure.Failure.Tls { reason: "$error" }
+        }
+    } else {
+        .Plain
+    }
+    CheckedLine { line: line.start(address, move security, wall)?, server: move server }
+}
+
+pub fn CheckedLine.server(checked: CheckedLine) -> addresses.Server {
+    checked.server.clone()
+}
+
+pub fn CheckedLine.advance(
+    move checked: CheckedLine,
+    event: std.sys.PollEvent,
+) -> CheckedLine needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    let CheckedLine { line, server } = move checked
+    provide { localtls.UncheckedTls.Refusing } {
+        CheckedLine { line: line.advance(event), server: move server }
+    }
+}
+
+pub fn CheckedLine.read(
+    move checked: CheckedLine,
+    mut into: std.bytes.Bytes,
+    max: u64,
+) -> (CheckedLine, Read) needs { std.sys.Net, tls.Tls }
+    requires max > 0u64
+{
+    let CheckedLine { line, server } = move checked
+    provide { localtls.UncheckedTls.Refusing } {
+        let (next, found) = line.read(mut into, max)
+        let result: Read = match move found {
+            .Data { n } => .Data { n }
+            .Waiting => .Waiting
+            .Ended => .Ended
+            .Failed { failure } => .Failed { failure }
+        }
+        (CheckedLine { line: move next, server: move server }, move result)
+    }
+}
+
+pub fn CheckedLine.write(
+    move checked: CheckedLine,
+    bytes: [u8],
+) -> (CheckedLine, Write) needs { std.sys.Net, tls.Tls } {
+    let CheckedLine { line, server } = move checked
+    provide { localtls.UncheckedTls.Refusing } {
+        let (next, found) = line.write(bytes)
+        let result: Write = match move found {
+            .Accepted { n } => .Accepted { n }
+            .Failed { failure } => .Failed { failure }
+        }
+        (CheckedLine { line: move next, server: move server }, move result)
+    }
+}
+
+pub fn CheckedLine.finish(move checked: CheckedLine) -> CheckedLine needs { std.sys.Net, tls.Tls } {
+    let CheckedLine { line, server } = move checked
+    provide { localtls.UncheckedTls.Refusing } {
+        CheckedLine { line: line.finish(), server: move server }
+    }
+}
+
+pub fn CheckedLine.close(move checked: CheckedLine) needs { std.sys.Net, tls.Tls } {
+    let CheckedLine { line, .. } = move checked
+    provide { localtls.UncheckedTls.Refusing } {
+        let _ = line.close()
+    }
+}
+
+pub fn CheckedLine.raw_fd(checked: CheckedLine) -> i32 {
+    checked.line.raw_fd()
+}
+
+pub fn CheckedLine.phase(checked: CheckedLine) -> Phase {
+    match checked.line.phase() {
+        .Connecting => .Connecting
+        .Handshake => .Handshake
+        .Open => .Open
+        .Finishing => .Finishing
+        .Finished => .Finished
+        .Closed { failure } => .Failed { failure: failure.clone() }
+    }
+}
+
+pub fn CheckedLine.interest(checked: CheckedLine, want: Want) -> Wait {
+    match checked.line.interest(line.Want { read: want.read, write: want.write }) {
+        .Now => .Now
+        .Ready { interest } => .Ready { interest }
+        .Nothing => .Nothing
+    }
+}

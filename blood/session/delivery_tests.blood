@@ -1,0 +1,76 @@
+namespace session
+
+priv fn large(named: str) -> protocol.ClientMessage {
+    .ProxyData { id: id(named), kind: .Binary, data: Vec.filled(600u64, 97u8) }
+}
+
+priv fn text_sent(events: Vec<websocket.Event>) -> str {
+    let out: str = ""
+    for event in events {
+        if event is .Text(text) { out.push(text) }
+    }
+    out
+}
+
+test "an answer without room reaches the visitor as 503 and the line says so" {
+    provide { masks.Masks.Counting } {
+        let session = started(Limits {})
+        let link = linked(full_but_reserve())
+        let _ = session.from_link(request("a", "/one"), moment(0u64))
+
+        let ended = ended_call(mut session, id("a"), received("a body that does not fit beside the reserve, a body that does not fit beside the reserve, a body that does not fit beside the reserve"), moment(12u64))
+        let steps = delivered(mut session, mut link, move ended)
+        let wire = text_sent(written(mut link))
+
+        assert wire.contains(r#""status":503"#)
+        assert !wire.contains(r#""status":200"#)
+        assert shown(steps).ends_with("503   12ms 25b\n")
+        assert link.take_end() == .None
+    }
+}
+
+test "a stream without room is closed with 1013 and what follows is not sent" {
+    provide { masks.Masks.Counting } {
+        let session = started(Limits {})
+        let link = linked(full_but_reserve())
+        let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+        let said = session.stream_said(id("s"), [large("s"), .ProxyData { id: id("s"), kind: .Text, data: [] }])
+        let steps = delivered(mut session, mut link, move said)
+        let wire = text_sent(written(mut link))
+        let later = session.stream_said(id("s"), [large("s")])
+
+        assert kinds(steps) == ["end stream s"]
+        assert wire == r#"{"type":"ws-proxy-close","id":"s","code":1013,"reason":"Too many requests at once"}"#
+        assert later.len() == 0u64
+        assert link.take_end() == .None
+    }
+}
+
+test "a final close uses the reserve and is not lost" {
+    provide { masks.Masks.Counting } {
+        let session = started(Limits {})
+        let link = linked(server_link.Limits { queued_bytes: 2_000u64, reserve_bytes: 2_000u64 })
+        let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+        let ended = session.stream_ended(id("s"), [.ProxyClose { id: id("s"), code: .Some(1000i64), reason: .None }])
+        let steps = delivered(mut session, mut link, move ended)
+
+        assert steps.len() == 0u64
+        assert text_sent(written(mut link)) == r#"{"type":"ws-proxy-close","id":"s","code":1000}"#
+    }
+}
+
+test "a link that is not open gets nothing and no line" {
+    provide { masks.Masks.Counting } {
+        let session = started(Limits {})
+        let link = linked(server_link.Limits {})
+        let _ = session.from_link(request("a", "/one"), moment(0u64))
+        let ended = ended_call(mut session, id("a"), received("x"), moment(1u64))
+        link.connection_lost()
+
+        let steps = delivered(mut session, mut link, move ended)
+
+        assert steps.len() == 0u64
+    }
+}

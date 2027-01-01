@@ -1,0 +1,23 @@
+namespace stop_signals
+
+pub fn open() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } {
+    let watched: Vec<std.sys.Signal> = [.Int, .Term]
+    std.sys.Signals.open(watched)?
+}
+
+pub fn watch(mut poller: std.sys.Poller, signals: std.sys.SignalWatcher, token: std.sys.Token)
+    needs { std.sys.Poll, std.sys.Signals } fails { std.sys.IoError }
+{
+    let .Some(descriptor) = std.sys.Signals.poll_fd(signals) else { return }
+    std.sys.Poll.register_fd(mut poller, descriptor, token, std.sys.Interest.of(.Readable))?
+}
+
+pub fn arrived(signals: std.sys.SignalWatcher) -> Option<session_end.StopSignal> needs { std.sys.Signals } {
+    let read = try std.sys.Signals.try_recv(signals)
+    let .Ok(found) = move read else { return .None }
+    let .Some(signal) = found else { return .None }
+    match signal {
+        .Term => .Some(.Terminate)
+        .Int | .Hup | .Quit | .Usr1 | .Usr2 => .Some(.Interrupt)
+    }
+}

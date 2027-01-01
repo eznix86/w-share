@@ -1,0 +1,65 @@
+namespace qr
+
+priv const CASES: u64 = 41u64
+
+test "every recorded text is drawn byte for byte as the old client drew it" {
+    provide { std.sys.Host } {
+        let different: Vec<u64> = []
+
+        for case in 0u64..CASES {
+            let (text, drawing) = fixture(case)?
+            if qr.draw.half_blocks(encode(text)?) != drawing { different.push(case) }
+        }
+
+        assert different == Vec.new<u64>()
+    }
+}
+
+test "every recorded text is read back from its matrix by a second reader" {
+    provide { std.sys.Host } {
+        let different: Vec<u64> = []
+
+        for case in 0u64..CASES {
+            let (text, _) = fixture(case)?
+            let found = read_back(encode(text)?)
+            if found != std.bytes.of_str(text) { different.push(case) }
+        }
+
+        assert different == Vec.new<u64>()
+    }
+}
+
+test "any text of up to 200 bytes is read back from its matrix" (seed: u64) {
+    let length = 1u64 + seed * 28u64
+    let bytes = [32u8 + ((i * 31u64 + seed * 7u64) % 95u64).to_u8() for i in 0u64..length]
+    let text = std.text.from_utf8_slice(bytes.view_of())?
+
+    let found = read_back(encode(text)?)
+
+    assert found == bytes
+}
+
+test "an empty text is refused" {
+    let text = ""
+
+    let refused = try encode(text)
+
+    assert refused.err() == .Some(.Empty)
+}
+
+test "a text of 201 bytes is refused and its length is told" {
+    let bytes = [97u8 for _ in 0u64..201u64]
+    let text = std.text.from_utf8_slice(bytes.view_of())?
+
+    let refused = try encode(text)
+
+    assert refused.err() == .Some(.TooLong { bytes: 201u64 })
+}
+
+priv fn fixture(case: u64) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let name = if case < 10u64 { "0$case" } else { "$case" }
+    let content = std.sys.Fs.read_text("qr/fixtures/$name.txt")?
+    let lines = content.split("\n")
+    let drawing = [lines[i].clone() for i in 1u64..lines.len() - 1u64]
+    (lines[0u64].clone(), std.text.join(drawing, "\n"))
+}

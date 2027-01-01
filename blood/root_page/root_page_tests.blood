@@ -1,0 +1,89 @@
+namespace root_page
+
+priv fn answered(text: str) -> Option<Found> {
+    let page = RootPage.new()
+    page.received(std.bytes.of_str(text).view_of())
+}
+
+test "the request asks for the root page of the host whatever path was typed" {
+    let server = addresses.parse_server("ws://share.test:8000/custom?a=1")?
+
+    let sent = request(server)
+
+    assert std.text.from_utf8_lossy(sent.view_of()) == "GET / HTTP/1.1\r\nHost: share.test:8000\r\nConnection: close\r\n\r\n"
+}
+
+test "a server that was typed as an IPv6 address is named with its brackets" {
+    let server = addresses.parse_server("https://[::1]:8443")?
+
+    let sent = request(server)
+
+    assert std.text.from_utf8_lossy(sent.view_of()).contains("\r\nHost: [::1]:8443\r\n")
+}
+
+test "the status is known from the head alone, however long the page says it is" {
+    let found = answered("HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n")
+
+    assert found == .Some(.Status { status: 200u16 })
+}
+
+test "a redirect is its own status and is not followed" {
+    let found = answered("HTTP/1.1 302 Found\r\nLocation: https://elsewhere.test/\r\n\r\n")
+
+    assert found == .Some(.Status { status: 302u16 })
+}
+
+test "the head is read however it is split" (seed: u64) {
+    let text = std.bytes.of_str("HTTP/1.1 500 Broken\r\nContent-Length: 2\r\n\r\nno")
+    let cut = seed % (text.len() + 1u64)
+    let page = RootPage.new()
+
+    let early = page.received(text.view_of()[0u64..cut])
+    let found = if early is .Some(first) { Option.Some(first) } else { page.received(text.view_of()[cut..text.len()]) }
+
+    assert found == .Some(.Status { status: 500u16 })
+}
+
+test "an answer that is not HTTP is refused" {
+    let found = answered("SSH-2.0-OpenSSH\r\n\r\n")
+
+    assert found == .Some(.NotHttp)
+}
+
+test "a head of more than 64 KiB is given up" {
+    let page = RootPage.new()
+    let filler = "X-Fill: ${"a".repeat(1_000u64)}\r\n"
+    let head = "HTTP/1.1 200 OK\r\n${filler.repeat(70u64)}"
+
+    let found = page.received(std.bytes.of_str(head).view_of()[0u64..ANSWER_BYTES])
+
+    assert found == .Some(.NotHttp)
+    assert page.room() == 0u64
+}
+
+test "a connection that ends without a byte found nothing, and one that ends in a head found no HTTP" {
+    let silent = RootPage.new()
+    let cut = RootPage.new()
+    let _ = cut.received(std.bytes.of_str("HTTP/1.1 200").view_of())
+
+    let nothing = silent.ended()
+    let broken = cut.ended()
+
+    assert nothing == .Nothing
+    assert broken == .NotHttp
+}
+
+test "any bytes give one answer or none and never a trap" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let page = RootPage.new()
+    let pieces: Vec<str> = ["HTTP/1.1 ", "200", " OK", "\r\n", "Content-Length: 5", ":", "101", "Transfer-Encoding: chunked", "x"]
+
+    for _ in 0u64..30u64 {
+        let piece = pieces[random.below(pieces.len())].clone()
+        if page.received(std.bytes.of_str(piece).view_of()) is .Some(_) { break }
+    }
+    let found = page.ended()
+
+    assert page.room() <= ANSWER_BYTES
+    assert found != .Nothing
+}

@@ -1,0 +1,57 @@
+namespace removal_plan
+
+pub enum Note {
+    Removed { item: Item, path: str },
+    NotInPath,
+    NotWShare { path: str },
+    NotRemoved { path: str, kind: std.sys.IoKind },
+    ZshrcNotEdited { path: str, kind: std.sys.IoKind },
+    ZshBlockUnterminated { path: str },
+    ZshBlockAltered { path: str },
+    ZshrcUnderSudo { path: str },
+    ZshrcHardLinked { path: str },
+    ZshrcChanged { path: str },
+    Finished,
+}
+
+pub fn Note.is_warning(note: Note) -> bool {
+    match note {
+        .Removed { .. } => false,
+        .Finished => false,
+        .NotInPath => true,
+        .NotWShare { .. } => true,
+        .NotRemoved { .. } => true,
+        .ZshrcNotEdited { .. } => true,
+        .ZshBlockUnterminated { .. } => true,
+        .ZshBlockAltered { .. } => true,
+        .ZshrcUnderSudo { .. } => true,
+        .ZshrcHardLinked { .. } => true,
+        .ZshrcChanged { .. } => true,
+    }
+}
+
+pub fn Note.text(note: Note) -> str {
+    match note {
+        .Removed { item, path } => "${removed_label(item)}: $path",
+        .NotInPath => "w-share was not found in PATH",
+        .NotWShare { path } => "$path does not look like a w-share binary; leaving it in place",
+        .NotRemoved { path, kind } => "Could not remove $path: $kind",
+        .ZshrcNotEdited { path, kind } => "Could not edit $path: $kind",
+        .ZshBlockUnterminated { path } => "$path has a w-share block with no end marker; leaving it as it is",
+        .ZshBlockAltered { path } => "$path has a w-share block with lines that install.sh did not write; leaving it as it is",
+        .ZshrcUnderSudo { path } => "$path is not edited under sudo; remove the lines from '# w-share completions' to '# end w-share completions' yourself",
+        .ZshrcHardLinked { path } => "$path has more than one hard link; leaving it as it is",
+        .ZshrcChanged { path } => "$path changed while it was being edited; leaving it as it is",
+        .Finished => "w-share uninstalled",
+    }
+}
+
+priv fn removed_label(item: Item) -> str {
+    match item {
+        .Binary => "Removed binary",
+        .LegacyBinary => "Removed legacy binary",
+        .Completion => "Removed completion",
+        .ZshSetup => "Removed zsh setup",
+        .Settings => "Removed saved configuration",
+    }
+}

@@ -1,0 +1,64 @@
+namespace lifecycle_model
+
+priv fn dispatched(mut run: Run, slot: u64, move dispatch: lifecycle.Dispatch, mut seen: Seen) {
+    match move dispatch {
+        .Sent { id, message } => {
+            let text: str = id.clone()
+            let request = run.ids.len()
+            run.ids.push(text)
+            seen.reply = .Sent { request }
+            seen.tunnels[slot] = if message is .ProxyOpen { .. } { .Open { request } } else { .Request { request } }
+        }
+        .Refused { refusal } => { seen.reply = .Refused { refusal: denial_of(refusal) } }
+        .Ignored => { seen.reply = .Ignored }
+    }
+}
+
+priv fn event(mut run: Run, move event: lifecycle.Event, mut seen: Seen) {
+    for action in move run.code.apply(move event) {
+        match move action {
+            .SendToTunnel { tunnel, message } => {
+                let slot = peer_from(tunnel).slot
+                match message {
+                    .ProxyData { id, .. } => {
+                        let text: str = id.clone()
+                        seen.tunnels[slot] = .Data { request: request_of(run, text) }
+                    }
+                    .ProxyClose { id, .. } => {
+                        let text: str = id.clone()
+                        seen.tunnels[slot] = .Close { request: request_of(run, text) }
+                    }
+                    _ => {}
+                }
+            }
+            .Refuse { browser, refusal } => { seen.visitors[browser.serial - VISITOR_SERIAL] = .Refused { refusal: denial_of(refusal) } }
+            .SendToBrowser { browser, .. } => { seen.visitors[browser.serial - VISITOR_SERIAL] = .Data }
+            .CloseBrowser { browser, close } => {
+                let code: u16 = match close {
+                    .NoStatus => 1005u16
+                    .Status { code: status, reason: _ } => status
+                }
+                seen.visitors[browser.serial - VISITOR_SERIAL] = .Closed { code }
+            }
+        }
+    }
+}
+
+priv fn denial_of(refusal: lifecycle.Refusal) -> Denial {
+    match refusal {
+        .Busy => .Busy
+        .TimedOut => .TimedOut
+        .TunnelDisconnected => .TunnelDisconnected
+    }
+}
+
+priv fn peer_from(tunnel: lifecycle.TunnelId) -> Peer {
+    Peer { slot: tunnel.serial / 10u64, life: tunnel.serial % 10u64 - 1u64 }
+}
+
+priv fn request_of(run: Run, id: str) -> u64 {
+    for request in 0u64..run.ids.len() {
+        if run.ids[request] == id { return request }
+    }
+    REQUESTS
+}

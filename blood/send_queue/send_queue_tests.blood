@@ -1,0 +1,48 @@
+namespace send_queue
+
+priv fn text_of(queue: SendQueue) -> str {
+    std.text.from_utf8_lossy(queue.unsent())
+}
+
+test "what was not yet written stays queued, in order, before what is pushed later" {
+    let queue = SendQueue.of(std.bytes.of_str("abcdef"))
+
+    queue.advance(2u64)
+    queue.push("gh")
+
+    assert text_of(queue) == "cdefgh"
+    assert queue.queued() == 6u64
+}
+
+test "a queue written in small steps gives every byte once" {
+    let queue = SendQueue.new()
+    queue.push("abcdefghij")
+    let written: str = ""
+
+    while queue.queued() > 0u64 {
+        let count = std.num.min<u64>(3u64, queue.queued())
+        written.push(text_of(queue)[0u64..count])
+        queue.advance(count)
+    }
+
+    assert written == "abcdefghij"
+}
+
+test "a cleared queue holds nothing" {
+    let queue = SendQueue.of(std.bytes.of_str("abc"))
+    queue.advance(1u64)
+
+    queue.clear()
+
+    assert queue.queued() == 0u64
+    assert text_of(queue) == ""
+}
+
+test "a shut queue drops what it holds and takes nothing more" {
+    let queue = SendQueue.of(std.bytes.of_str("abc"))
+
+    queue.shut()
+    queue.push("def")
+
+    assert queue.queued() == 0u64
+}

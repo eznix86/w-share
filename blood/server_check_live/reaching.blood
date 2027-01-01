@@ -1,0 +1,43 @@
+namespace server_check_live
+
+priv fn reach_over_network(
+    server: addresses.Server,
+    roots: trust_roots.Roots,
+) -> server_check.Reach needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
+    let found: server_check.Reach = .Unreachable
+    watched({ (mut poller: std.sys.Poller, signals: std.sys.SignalWatcher, waker: std.sys.Waker) -> u8 =>
+        let desk = lookup.system.Desk.new()
+        provide { lookup.system.Queued(desk.share()) } {
+            lookup.system.run(move desk, waker, signals, { =>
+                match trusted(server, roots) {
+                    .None => found = .NoCertificates
+                    .Some(store) => {
+                        let deadline_ns = std.sys.Clock.now().saturating_add(LIMIT_NS)
+                        let probe = server_reach.ServerReach.start(server.clone(), move store, now_moment())
+                        let driven = one_connection.drive(mut poller, signals, deadline_ns, { (input: one_connection.Input, now_ns: u64) -> one_connection.Wanted<server_check.Reach> =>
+                            match input {
+                                .Started => {}
+                                .Resolved { outcome } => probe.answered(outcome.clone(), now_ns)
+                                .Ready { attempt, event } => probe.ready(attempt, event, now_ns)
+                                .TimePassed => probe.time_passed(now_ns)
+                            }
+                            let question = probe.take_question()
+                            let step = probe.watch()
+                            one_connection.Wanted { question, step, due_ns: probe.due_ns(), end: probe.take_found() }
+                        })
+                        found = match driven.ending {
+                            .Ended { result } => result
+                            .OutOfTime => .TimedOut
+                            .Interrupted => .Cancelled
+                            .Broken => .Unreachable
+                        }
+                        probe.close()
+                        if driven.lookup_pending { leave_a_lookup_behind(found == .Cancelled) }
+                    }
+                }
+                1u8
+            })
+        }
+    })
+    found
+}

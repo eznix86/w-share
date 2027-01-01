@@ -1,0 +1,81 @@
+namespace engine
+
+priv fn client_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x80u8 | opcode)
+    if payload.len() < 126u64 {
+        out.push_byte(0x80u8 | payload.len().to_u8())
+    } else if payload.len() <= 0xffffu64 {
+        out.push_byte(0xfeu8)
+        out.push_u16_be(payload.len().to_u16())
+    } else {
+        out.push_byte(0xffu8)
+        out.push_u64_be(payload.len())
+    }
+    out.push_bytes(MASK)
+    for index in 0u64..payload.len() {
+        out.push_byte(payload[index] ^ MASK[index & 3u64])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn text_frame(text: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    client_frame(0x1u8, bytes.view_of())
+}
+
+priv fn close_frame_from_peer(code: u16) -> Vec<u8> {
+    let payload: Vec<u8> = [(code >> 8u16).to_u8(), (code & 0xffu16).to_u8()]
+    client_frame(0x8u8, payload.view_of())
+}
+
+priv fn frames_to(outputs: Vec<Output>, serial: u64) -> Vec<Frame> {
+    let frames: Vec<Frame> = []
+    for output in outputs {
+        if !(output is .Send { to, .. } && to.serial == serial) { continue }
+        if output is .Send { bytes, .. } {
+            if bytes.len() < 2u64 || bytes[0u64] < 0x80u8 { continue }
+            let short = bytes[1u64].to_u64()
+            let start: u64 = if short == 126u64 { 4u64 } else if short == 127u64 { 10u64 } else { 2u64 }
+            frames.push(Frame { opcode: bytes[0u64] & 0x0fu8, payload: bytes.view_of()[start..bytes.len()].to_vec() })
+        }
+    }
+    frames
+}
+
+priv fn close_code_to(outputs: Vec<Output>, serial: u64) -> Option<u16> {
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 8u8 { continue }
+        if frame.payload.len() < 2u64 { return .Some(1005u16) }
+        return .Some((frame.payload[0u64].to_u16() << 8u16) | frame.payload[1u64].to_u16())
+    }
+    .None
+}
+
+priv fn messages_to(outputs: Vec<Output>, serial: u64) -> str {
+    let out: str = ""
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 1u8 { continue }
+        out.push(std.text.from_utf8_lossy(frame.payload.view_of()))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn request_ids_to(outputs: Vec<Output>, serial: u64) -> Vec<str> {
+    let ids: Vec<str> = []
+    for frame in frames_to(outputs, serial) {
+        if frame.opcode != 1u8 { continue }
+        if protocol.decode_server_message(frame.payload.view_of()) is .Accepted { message } {
+            if message is .Request { id, .. } {
+                let text: str = id.clone()
+                ids.push(text)
+            }
+            if message is .ProxyOpen { id, .. } {
+                let text: str = id.clone()
+                ids.push(text)
+            }
+        }
+    }
+    ids
+}

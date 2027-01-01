@@ -1,0 +1,12 @@
+Usage: w-share serve [options]
+
+Start the public tunnel server
+
+Options:
+  --domain <domain>          Public wildcard domain, e.g. share.example.com
+  --port <port>              Local listen port (default: "8080")
+  --client-ip-header <name>  Header with the client IP, set by a trusted proxy (default: X-Forwarded-For)
+  --trusted-proxy <list>     Proxies whose header counts: addresses and networks
+                             separated by commas, or none
+                             (default: loopback and private networks)
+  -h, --help                 display help for command
