@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { expiredCertificate } from "./expired.ts";
 import { run, scratch } from "./sandbox.ts";
 
 export type CertName = "ca" | "good" | "wrong" | "expired" | "self" | "selfca" | "selfexpired" | "rsa" | "ed25519" | "otherkey" | "mismatched";
@@ -7,7 +8,6 @@ export const certFiles = (name: CertName) => ({ certFile: join(scratch, `${name}
 
 const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"];
 const names = "subjectAltName=DNS:localhost,IP:127.0.0.1";
-const past = ["-not_before", "20250101000000Z", "-not_after", "20250201000000Z"];
 const notCa = ["-addext", "basicConstraints=critical,CA:FALSE"];
 
 function selfSigned(name: CertName, newKey: string[], extra: string[]): Promise<string> {
@@ -39,10 +39,10 @@ export async function makeCertificates(): Promise<void> {
   await selfSigned("ca", ec, ["-days", "30", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"]);
   await signedByCa("good", "DNS:localhost,IP:127.0.0.1", ["-days", "20"]);
   await signedByCa("wrong", "DNS:other.invalid", ["-days", "20"]);
-  await signedByCa("expired", "DNS:localhost,IP:127.0.0.1", past);
+  await expiredCertificate("expired", `${names}\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n`, { selfSigned: false, ...certFiles("ca") });
   await selfSigned("self", ec, ["-days", "20", "-addext", names, ...notCa]);
   await selfSigned("selfca", ec, ["-days", "20", "-addext", names]);
-  await selfSigned("selfexpired", ec, [...past, "-addext", names, ...notCa]);
+  await expiredCertificate("selfexpired", `${names}\nbasicConstraints = critical,CA:FALSE\n`, { selfSigned: true });
   await selfSigned("rsa", ["-newkey", "rsa:2048", "-nodes"], ["-days", "20", "-addext", names, ...notCa]);
   await selfSigned("ed25519", ["-newkey", "ed25519", "-nodes"], ["-days", "20", "-addext", names, ...notCa]);
   await selfSigned("otherkey", ec, ["-days", "20"]);
