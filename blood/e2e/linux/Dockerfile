@@ -10,7 +10,7 @@ FROM blood-${TARGETARCH} AS blood
 
 FROM oven/bun:1.4.5
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang libc6-dev openssl ca-certificates \
+    && apt-get install -y --no-install-recommends clang libc6-dev curl git openssl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=from=blood,target=/release \
     mkdir /opt/blood && tar -xzf /release/blood.tar.gz -C /opt/blood
