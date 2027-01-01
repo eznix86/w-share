@@ -56,12 +56,13 @@ Client:
 - With `--auth`, your local site no longer gets the `Authorization` header.
 - Your local site now gets the visitor's headers on a WebSocket, `Cookie` and `Origin` included. With the default `--host-header rewrite`, an `Origin` of the public address is changed to the local one. With `preserve`, allow the public address.
 - `w-share update` without a tag never installs an older version.
+- Each request opens a new connection to your local site. More than about 16,000 requests within 30 seconds can use up the free ports of a Mac, and visitors then get 502 until ports are free again. Version 1 reused connections.
 
 Systems:
 
 - macOS 14.4 or newer. Version 1 ran on macOS 13.
 - Linux with glibc 2.25 or newer. Version 1 ran on glibc 2.17.
-- There is no Windows file.
+- There is no Windows file yet. On Windows, stay on version 1.
 
 ## Client
 
