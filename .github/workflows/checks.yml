@@ -90,7 +90,7 @@ jobs:
           W_SHARE_E2E_SERVER="$PWD/dist/$ASSET serve" W_SHARE_E2E_CLIENT="$PWD/dist/$ASSET" bun run blood/e2e/run.ts --slow
 
       - name: Network suites
-        if: matrix.gate == 'e2e'
+        if: ${{ !cancelled() && matrix.gate == 'e2e' }}
         working-directory: blood
         run: |
           mkdir "$RUNNER_TEMP/shim"
@@ -98,6 +98,8 @@ jobs:
           chmod +x "$RUNNER_TEMP/shim/mise"
           export PATH="$RUNNER_TEMP/shim:$PATH"
           blood check
+          failed=0
           for suite in */network.e2e.ts localtls/archives.e2e.ts; do
-            bun test "./$suite"
+            bun test "./$suite" || failed=1
           done
+          exit $failed
