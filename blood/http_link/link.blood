@@ -48,6 +48,11 @@ pub fn Link.restart(mut link: Link, now_ns: u64) {
     link.body_since = .None
 }
 
+pub fn Link.output_progressed(mut link: Link, now_ns: u64) {
+    link.progress_ns = now_ns
+    if link.head_since is .Some(_) { link.head_since = .Some(now_ns) }
+}
+
 pub fn Link.due_ns(link: Link) -> u64 {
     let due = link.progress_ns.saturating_add(IDLE_TIMEOUT_NS)
     if link.head_since is .Some(since) { due = std.num.min<u64>(due, since.saturating_add(HEAD_TIMEOUT_NS)) }

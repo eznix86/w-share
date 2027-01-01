@@ -1,0 +1,12 @@
+namespace server
+
+priv fn has_answer_limit(connection: Connection) -> bool {
+    connection.role == .Visitor && !connection.upgraded
+}
+
+priv fn mark_upgraded(mut server: Server, serial: u64) needs { std.sys.Clock } {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    server.table.states[slot].upgraded = true
+    server.deadlines.forget(serial)
+    if !server.table.states[slot].outbox.is_empty() { server.deadlines.waits(serial, std.sys.Clock.now()) }
+}

@@ -16,6 +16,7 @@ priv fn open_browser_socket(mut engine: Engine, mut turn: Turn, serial: u64, vis
     match move engine.lifecycle.open_socket(lifecycle.BrowserId { serial }, tunnel, move opening) {
         .Sent { id, message } => {
             send(mut turn, serial, move answer)
+            upgraded(mut turn, serial)
             prove(mut turn, serial)
             let socket = link.Link.open(MAX_VISITOR_MESSAGE_BYTES, turn.now_ns)
             switch_to(mut engine, serial, .Browser { socket, meter: frame_meter.Meter.new(std.u64.MAX) })

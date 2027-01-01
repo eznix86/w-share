@@ -48,6 +48,11 @@ priv fn feed(mut d: Driver, serial: u64, text: str) -> Vec<Output> {
     feed_bytes(mut d, serial, bytes.view_of())
 }
 
+priv fn resumes(mut d: Driver, serial: u64) -> Vec<Output> {
+    d.calls += 1u64
+    provide { names.Names.Listed(["name-${d.calls}"]) } { d.engine.resumed(ConnectionId { serial }, d.now_ns) }
+}
+
 priv fn leaves(mut d: Driver, serial: u64) -> Vec<Output> {
     d.engine.disconnected(ConnectionId { serial }, d.now_ns)
 }

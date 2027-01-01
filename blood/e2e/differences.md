@@ -28,7 +28,7 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | A client in the first moment of the start | Not affected | The test bind for IPv4 can take the connection and then reset it. Connect again | not tested |
 | A machine without IPv6 | Not checked here | Listens on 0.0.0.0 and logs `ipv6_unavailable` | not tested here, unit tests |
 | Message from a visitor WebSocket | No limit of its own | At most 11 MiB, then 1009 | not tested here, unit tests |
-| Request body that stalls | No limit of its own | 408 after 60 seconds without a byte or 10 minutes in total | not tested here, unit tests |
+| Request body that stalls | No limit of its own | 408 after 60 seconds without a byte or 10 minutes in total. While the answer before it still drains, that counts as progress | not tested here, unit tests |
 | Unfinished bodies and WebSocket messages | No limit of its own | 256 MiB over all connections, then 503 or 1013 | not tested here, unit tests |
 | Visitor WebSockets per tunnel | No limit of its own | At most 1,000, then 503 | not tested here, unit tests |
 | Connections | No limit of its own | At most 10,000. A new one then replaces the oldest that has completed no request and no login, else the HTTP connection that has been between two requests the longest, else it is closed | not tested here, unit tests |
@@ -36,6 +36,7 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Open files | Not looked at | The soft limit is raised up to the hard limit. If that is too low, the connection limit is the limit minus 64, with one log line | not tested here, unit tests |
 | Output that a peer does not take | Kept | A connection that takes no byte for 30 seconds is closed | not tested here, unit tests |
 | Output waiting for one connection | No limit of its own | 16 MiB for a visitor (a WebSocket is closed with 1013), 64 MiB for a tunnel | not tested here, unit tests |
+| Output that a visitor takes too slowly | Kept | What waits for an HTTP visitor must be empty at some moment within 10 minutes, else the connection is closed. WebSockets are not concerned | not tested here, unit tests |
 | Output waiting in total | No limit of its own | 512 MiB, then the visitor that has been still the longest is dropped, tunnels last | not tested here, unit tests |
 | Wrong basic-auth passwords | Not limited | 10 per client IP and site in 5 minutes, then 429 with `Retry-After` | not tested here, unit tests |
 | `--domain` with `/`, `:`, spaces or control characters, or equal to the token | Accepted | Refused, exit code 1 | not tested here, unit tests |

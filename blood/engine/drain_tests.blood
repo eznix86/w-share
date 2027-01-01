@@ -41,7 +41,7 @@ priv fn reads_slowly(mut d: Driver, mut visitor: SlowVisitor) {
     while visitor.asked || visitor.queued > 0u64 {
         if visitor.asked && visitor.queued < HELD_MOST {
             visitor.asked = false
-            taken_in(mut visitor, d.engine.resumed(ConnectionId { serial: 2u64 }, d.now_ns))
+            taken_in(mut visitor, resumes(mut d, 2u64))
         } else {
             visitor.queued -= std.num.min<u64>(visitor.queued, TAKEN_AT_ONCE)
         }

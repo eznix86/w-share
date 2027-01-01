@@ -21,6 +21,7 @@ pub enum Output {
     Registered { connection: ConnectionId },
     Idle { connection: ConnectionId },
     Resume { connection: ConnectionId },
+    Upgraded { connection: ConnectionId },
 }
 
 pub struct Engine {
@@ -63,6 +64,10 @@ pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Opti
 pub fn Engine.received(mut engine: Engine, connection: ConnectionId, bytes: [u8], now_ns: u64) -> Vec<Output> needs { names.Names } {
     let turn = new_turn(now_ns)
     accept_bytes(mut engine, mut turn, connection.serial, bytes)
+    settle_and_name_ahead(mut engine, move turn)
+}
+
+priv fn settle_and_name_ahead(mut engine: Engine, move turn: Turn) -> Vec<Output> needs { names.Names } {
     let outputs = settle(mut engine, move turn)
     if engine.spare is .None { engine.spare = names.Names.fresh() }
     outputs

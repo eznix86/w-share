@@ -51,6 +51,7 @@ priv fn serve_tunnel_upgrade(mut engine: Engine, mut turn: Turn, serial: u64, vi
         return
     }
     send(mut turn, serial, move answer)
+    upgraded(mut turn, serial)
     note(mut turn, .UpgradeAccepted { client_ip: client_ip.clone() })
     let register_by_ns = turn.now_ns.saturating_add(REGISTER_TIMEOUT_NS)
     let tunnel = TunnelPeer { client_ip: client_ip.clone(), subdomain: .None, register_by_ns, congested: false }

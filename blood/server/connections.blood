@@ -46,6 +46,7 @@ pub struct Connection {
     pub still_since_ns: u64 = 0u64,
     pub held: bool = false,
     pub between_requests: bool = false,
+    pub upgraded: bool = false,
 }
 
 pub linear struct Connections {

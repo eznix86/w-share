@@ -47,7 +47,7 @@ priv fn reply(mut d: Driver, id: str, body: str) -> Vec<Output> {
 priv fn goes_on(mut d: Driver, serial: u64, move outputs: Vec<Output>) -> Vec<Output> {
     let asked = outputs.contains(Output.Resume { connection: ConnectionId { serial } })
     while asked {
-        let more = d.engine.resumed(ConnectionId { serial }, d.now_ns)
+        let more = resumes(mut d, serial)
         asked = more.contains(Output.Resume { connection: ConnectionId { serial } })
         std.Vec.append_move(mut outputs, move more)
     }

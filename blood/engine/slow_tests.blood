@@ -1,0 +1,105 @@
+namespace engine
+
+priv const HALF_BODY: str = "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\na"
+
+priv fn unnamed() -> protocol.ClientMessage {
+    .Register { token: SECRET.clone(), auth: .None, name: .None }
+}
+
+priv fn takes_a_little(mut d: Driver, serial: u64, seconds: u64) -> Vec<Output> {
+    let outputs = pass(mut d, seconds)
+    d.engine.took_bytes(ConnectionId { serial }, d.now_ns)
+    outputs
+}
+
+priv fn takes_a_little_for_580_seconds(mut d: Driver) {
+    for _ in 0u64..20u64 {
+        let _ = takes_a_little(mut d, 2u64, 29u64)
+        let _ = say(mut d, 1u64, .Ping)
+    }
+}
+
+test "a head that waits while the answer before it still drains is not timed out" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "${get("nobody.share.test", "/", "")}GET / HT")
+    let _ = resumes(mut d, 2u64)
+    let _ = takes_a_little(mut d, 2u64, 59u64)
+    let _ = takes_a_little(mut d, 2u64, 59u64)
+
+    let early = pass(mut d, 59u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 2u64)
+    assert finished(late, 2u64)
+}
+
+test "a head sent byte by byte with no output moving is due 60 seconds after its first byte" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, "G")
+    for byte in ["E", "T", " ", "/", " "] {
+        let _ = pass(mut d, 11u64)
+        let _ = feed(mut d, 2u64, byte)
+    }
+
+    let early = pass(mut d, 4u64)
+    let late = pass(mut d, 1u64)
+
+    assert !finished(early, 2u64)
+    assert finished(late, 2u64)
+}
+
+test "bytes that the visitor takes do not restart the time for a whole body" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, HALF_BODY)
+    takes_a_little_for_580_seconds(mut d)
+
+    let early = pass(mut d, 19u64)
+    let late = pass(mut d, 1u64)
+
+    assert sent_to(early, 2u64) == ""
+    assert sent_to(late, 2u64).starts_with("HTTP/1.1 408 ")
+}
+
+test "a body that waits while the answer before it still drains is not timed out" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, HALF_BODY)
+    let _ = takes_a_little(mut d, 2u64, 59u64)
+
+    let later = pass(mut d, 59u64)
+
+    assert sent_to(later, 2u64) == ""
+    assert !finished(later, 2u64)
+}
+
+test "a tunnel that registers when its connection is resumed leaves a name for the next one" {
+    let d = driver()
+    connect(mut d, 2u64)
+    let _ = feed(mut d, 2u64, upgrade("share.test", "/ws"))
+    connect(mut d, 1u64)
+    let register = client_frame(1u8, std.bytes.of_str(protocol.encode_client_message(unnamed())).view_of())
+    let bytes = std.bytes.of_str("${get("share.test", "/health", "")}${upgrade("share.test", "/ws")}")
+    std.Vec.append_move(mut bytes, move register)
+    let _ = feed_bytes(mut d, 1u64, bytes.view_of())
+    let first = resumes(mut d, 1u64)
+
+    let second = say(mut d, 2u64, unnamed())
+
+    assert messages_to(first, 1u64).contains("\"type\":\"registered\"")
+    assert messages_to(second, 2u64).contains("\"type\":\"registered\"")
+}
+
+test "a tunnel socket and a browser socket are both said to be upgraded" {
+    let d = with_tunnel("alpha")
+    connect(mut d, 2u64)
+    connect(mut d, 3u64)
+
+    let tunnel = feed(mut d, 2u64, upgrade("share.test", "/ws"))
+    let browser = feed(mut d, 3u64, upgrade("alpha.share.test", "/live"))
+
+    assert tunnel.contains(Output.Upgraded { connection: ConnectionId { serial: 2u64 } })
+    assert browser.contains(Output.Upgraded { connection: ConnectionId { serial: 3u64 } })
+}

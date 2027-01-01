@@ -10,10 +10,10 @@ pub fn Engine.input_ended(mut engine: Engine, connection: ConnectionId, now_ns: 
     settle(mut engine, move turn)
 }
 
-pub fn Engine.resumed(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
+pub fn Engine.resumed(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> needs { names.Names } {
     let turn = new_turn(now_ns)
     turn.resume.push(connection.serial)
-    settle(mut engine, move turn)
+    settle_and_name_ahead(mut engine, move turn)
 }
 
 pub fn Engine.congested(mut engine: Engine, connection: ConnectionId, is_congested: bool) {
@@ -40,7 +40,7 @@ pub fn Engine.took_bytes(mut engine: Engine, connection: ConnectionId, now_ns: u
             .Browser { socket, meter }
         }
         .Http { http } => {
-            if http.reader.has_unread() { http.reader.restart(now_ns) }
+            if http.stage is .Receiving { .. } || http.reader.has_unread() { http.reader.output_progressed(now_ns) }
             .Http { http }
         }
         other => other

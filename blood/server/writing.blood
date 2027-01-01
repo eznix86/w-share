@@ -16,7 +16,10 @@ priv fn queue_send(mut server: Server, serial: u64, move bytes: Vec<u8>) needs {
 }
 
 priv fn enqueue(mut server: Server, slot: u64, move bytes: Vec<u8>) needs { Sessions, std.sys.Clock } {
-    if server.table.states[slot].outbox.is_empty() { server.table.states[slot].still_since_ns = std.sys.Clock.now() }
+    if server.table.states[slot].outbox.is_empty() {
+        server.table.states[slot].still_since_ns = std.sys.Clock.now()
+        if has_answer_limit(server.table.states[slot]) { server.deadlines.begin(server.table.states[slot].serial, std.sys.Clock.now()) }
+    }
     server.table.states[slot].outbox.push(bytes.view_of())
     server.unsent.push(server.table.states[slot].serial)
     weigh(mut server, slot)
@@ -92,7 +95,11 @@ priv fn note_progress(mut server: Server, slot: u64, waiting: u64, taken: u64) n
         if was_full { Sessions.took_bytes(engine.ConnectionId { serial }, now) }
     }
     if server.table.states[slot].outbox.is_empty() {
-        server.deadlines.drained(serial)
+        if server.table.states[slot].phase == .Open {
+            server.deadlines.forget(serial)
+        } else {
+            server.deadlines.drained(serial)
+        }
     } else {
         server.deadlines.waits(serial, now)
     }

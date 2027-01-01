@@ -92,3 +92,21 @@ test "a clock that goes back does not move a due time past the idle limit" {
 
     assert link.due_ns() == 70u64 * SECOND_NS
 }
+
+test "progress of the output moves the idle time and the time for a head" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, "GET / HT", 10u64)
+
+    link.output_progressed(50u64 * SECOND_NS)
+
+    assert link.due_ns() == 110u64 * SECOND_NS
+}
+
+test "progress of the output does not move the time for a whole body" {
+    let link = Link.open(64u64, 0u64)
+    let _ = push(mut link, HEAD, 1u64)
+
+    link.output_progressed(590u64 * SECOND_NS)
+
+    assert link.due_ns() == 601u64 * SECOND_NS
+}

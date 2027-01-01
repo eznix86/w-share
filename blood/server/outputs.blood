@@ -17,6 +17,7 @@ priv fn apply_outputs(mut server: Server) needs { Sessions, std.sys.Net, std.sys
                 .Registered { connection } => mark_tunnel(mut server, connection.serial),
                 .Idle { connection } => mark_between_requests(mut server, connection.serial),
                 .Resume { connection } => hold(mut server, connection.serial),
+                .Upgraded { connection } => mark_upgraded(mut server, connection.serial),
             },
             .None => break,
         }

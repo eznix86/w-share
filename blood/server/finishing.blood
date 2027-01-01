@@ -5,7 +5,8 @@ priv fn begin_finish(mut server: Server, serial: u64) needs { std.sys.Clock } {
     if server.table.states[slot].phase != .Open { return }
     server.table.states[slot].phase = .Flushing
     rank_idle(mut server, slot)
-    server.deadlines.begin(serial, std.sys.Clock.now())
+    let limit_runs = has_answer_limit(server.table.states[slot]) && !server.table.states[slot].outbox.is_empty()
+    if !limit_runs { server.deadlines.begin(serial, std.sys.Clock.now()) }
     server.unsent.push(serial)
 }
 

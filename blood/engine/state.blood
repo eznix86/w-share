@@ -28,6 +28,10 @@ priv fn send(mut turn: Turn, serial: u64, move bytes: Vec<u8>) {
     turn.outputs.push(Output.Send { to: ConnectionId { serial }, bytes })
 }
 
+priv fn upgraded(mut turn: Turn, serial: u64) {
+    turn.outputs.push(Output.Upgraded { connection: ConnectionId { serial } })
+}
+
 priv fn prove(mut turn: Turn, serial: u64) {
     turn.outputs.push(Output.Proven { connection: ConnectionId { serial } })
 }
