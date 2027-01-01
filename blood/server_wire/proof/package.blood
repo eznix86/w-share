@@ -1,0 +1,21 @@
+Package {
+    name: "server_wire.proof"
+    caps: [.Fs, .Net, .Random, .Clock]
+    ffi: Ffi { symbols: [] }
+    deps: []
+    test_deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "server_wire", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
+        Dep { name: "tls_peer", caps: [.Fs, .Net] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "websocket", caps: [] }
+    ]
+}

@@ -1,0 +1,117 @@
+namespace server_wire
+
+test "the login goes out and the welcome comes in, however both answers are split" (seed: u64) {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        std.sim.Env.seed(seed)
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        for from_end in 0u64..=200u64 {
+            let wire = started("ws://127.0.0.1:8000", login())?
+            defer wire.close()
+            let attempt = 0u64
+            let peer = accepted(server)?
+            turn(mut wire, mut attempt, SECOND)
+            let answer = std.bytes.of_str(switch_for(arrived(peer).view_of())).view_of().to_vec()
+            if from_end > answer.len() {
+                std.sys.Net.close_quiet(move peer)
+                break
+            }
+            let cut = answer.len() - from_end
+
+            send(peer, answer[0u64..cut])
+            turn(mut wire, mut attempt, SECOND)
+            send(peer, answer[cut..answer.len()])
+            turn(mut wire, mut attempt, SECOND)
+            let sent = seen_by_server(arrived(peer).view_of())
+            let welcomed = frame(welcome())
+            let middle = from_end % (welcomed.len() + 1u64)
+            send(peer, welcomed[0u64..middle])
+            turn(mut wire, mut attempt, SECOND)
+            send(peer, welcomed[middle..welcomed.len()])
+            turn(mut wire, mut attempt, SECOND)
+            let events = wire.take_events()
+
+            let expected_sent: Vec<websocket.Event> = [register_text()]
+            let expected_events: Vec<server_link.LinkEvent> = [.Registered { subdomain: "amber", url: "https://amber.share.test" }]
+            assert sent == expected_sent
+            assert events == expected_events
+            std.sys.Net.close_quiet(move peer)
+        }
+    }
+}
+
+test "a refused login ends with its outcome and no other address is tried" {
+    let cases: Vec<(str, str, reconnect.Outcome)> = [
+        ("AUTH_FAILED", "Invalid token", .TokenRefused),
+        ("REGISTER_FAILED", "Requested name is already in use", .NameInUse),
+    ]
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        for (code, text, outcome) in cases {
+            let wire = started("ws://share.test:8000", login())?
+            defer wire.close()
+            wire.answered(both_addresses()?, 0u64)
+            let attempt = 0u64
+            let peer = upgraded(first, mut wire, mut attempt)?
+            let _ = arrived(peer)
+
+            send(peer, frame(refusal(code, text)).view_of())
+            turn(mut wire, mut attempt, SECOND)
+            turn(mut wire, mut attempt, SECOND)
+
+            assert wire.take_end() == failed(outcome)
+            assert !pending(second)
+            std.sys.Net.close_quiet(move peer)
+        }
+    }
+}
+
+test "a request comes out as an event and the answer goes through the link" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started("ws://127.0.0.1:8000", login())?
+        defer wire.close()
+        let attempt = 0u64
+        let peer = registered(server, mut wire, mut attempt)?
+        let request: protocol.ServerMessage = .Request { id: protocol.RequestId("7"), method: "GET", path: "/a", headers: [], body: [] }
+
+        send(peer, frame(request).view_of())
+        turn(mut wire, mut attempt, SECOND)
+        let events = wire.take_events()
+        let sent = wire.on_link(SECOND, { mut link => link.send(.Ping) })
+        let waiting = wire.queued()
+        turn(mut wire, mut attempt, SECOND)
+        let seen = seen_by_server(arrived(peer).view_of())
+
+        let expected_events: Vec<server_link.LinkEvent> = [.Message { message: .Request { id: protocol.RequestId("7"), method: "GET", path: "/a", headers: [], body: [] } }]
+        let expected_seen: Vec<websocket.Event> = [.Text(r#"{"type":"ping"}"#)]
+        assert events == expected_events
+        assert sent == .Some(.Queued) && waiting > 0u64 && wire.queued() == 0u64
+        assert seen == expected_seen
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a server that ends a session is reported as a lost connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let attempt = 0u64
+        let peer = registered(first, mut wire, mut attempt)?
+
+        std.sys.Net.close_quiet(move peer)
+        turn(mut wire, mut attempt, SECOND)
+
+        assert wire.take_end() == failed(.ConnectionLost)
+        assert !pending(second)
+    }
+}

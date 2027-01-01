@@ -1,0 +1,61 @@
+namespace server_wire
+
+pub fn ServerWire.watch(mut wire: ServerWire) -> socket_watch.Step {
+    let wanted: socket_watch.Wanted = match wire.wait() {
+        .Now => .AsBefore
+        .Ready { interest } => .Only { interest }
+        .Nothing => .Nothing
+    }
+    wire.socket.next(wanted)
+}
+
+pub fn ServerWire.ready(
+    mut wire: ServerWire,
+    attempt: u64,
+    event: std.sys.PollEvent,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    if wire.socket.is_current(attempt) { wire.turn(.Some(event), now_ns) }
+}
+
+pub fn ServerWire.time_passed(
+    mut wire: ServerWire,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    wire.turn(.None, now_ns)
+}
+
+pub fn ServerWire.due_ns(wire: ServerWire) -> Option<u64> {
+    if wire.events.len() > 0u64 || (wire.state is .Done && wire.end is .Some(_)) { return .Some(0u64) }
+    if wire.wait() is .Now { return .Some(0u64) }
+    match wire.state {
+        .Naming { until_ns } => .Some(until_ns)
+        .Opening { securing, .. } => .Some(limit_of(securing))
+        .Upgrading { link, .. } => link.due_ns()
+        .Committed { link, .. } => link.due_ns()
+        .Finishing { until_ns, .. } => .Some(until_ns)
+        .Done => .None
+    }
+}
+
+priv fn limit_of(securing: Securing) -> u64 {
+    match securing {
+        .Connecting { until_ns } => until_ns
+        .Shaking { until_ns, .. } => until_ns
+    }
+}
+
+fn ServerWire.wait(wire: ServerWire) -> checked_line.Wait {
+    match wire.state {
+        .Opening { line, .. } => wait_on(line, false, false)
+        .Upgrading { line, link, .. } => wait_on(line, true, link.queued() > 0u64)
+        .Committed { line, link } => wait_on(line, true, link.queued() > 0u64)
+        .Finishing { line, .. } => wait_on(line, false, false)
+        .Naming { .. } | .Done => .Nothing
+    }
+}
+
+priv fn wait_on(line: checked_line.CheckedLine, read: bool, write: bool) -> checked_line.Wait {
+    if line.phase() is .Failed { .. } { return .Now }
+    line.interest(checked_line.Want { read, write })
+}

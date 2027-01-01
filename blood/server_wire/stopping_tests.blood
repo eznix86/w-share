@@ -1,0 +1,95 @@
+namespace server_wire
+
+test "a stop before the login ends at once, in every state" {
+    let stages: Vec<u64> = [0u64, 1u64, 2u64]
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        for stage in stages {
+            let name = if stage == 0u64 { "ws://share.test:8000" } else { "ws://127.0.0.1:8000" }
+            let wire = started(name, login())?
+            defer wire.close()
+            let attempt = 0u64
+            if stage == 2u64 { turn(mut wire, mut attempt, SECOND) }
+
+            wire.stop(SECOND)
+
+            assert wire.take_end() == .Some(.Stopped)
+            assert wire.due_ns() == .None
+            if stage > 0u64 {
+                let peer = accepted(server)?
+                assert !std.text.from_utf8_lossy(arrived(peer).view_of()).contains(TOKEN)
+                std.sys.Net.close_quiet(move peer)
+            }
+        }
+    }
+}
+
+test "a stop sends the close and ends when the server answers it" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started("ws://127.0.0.1:8000", login())?
+        defer wire.close()
+        let attempt = 0u64
+        let peer = registered(server, mut wire, mut attempt)?
+
+        wire.stop(SECOND)
+        turn(mut wire, mut attempt, SECOND)
+        let seen = seen_by_server(arrived(peer).view_of())
+        let before_the_answer = wire.take_end()
+        let normal: websocket.CloseStatus = .Status { code: 1000u16, reason: "" }
+        let answer: Vec<u8> = try { websocket.encode_server_close(normal)? } catch { websocket.CloseRefused.InvalidCode { .. } | websocket.CloseRefused.ReasonTooLong { .. } => [] }
+        send(peer, answer.view_of())
+        turn(mut wire, mut attempt, SECOND)
+
+        let expected: Vec<websocket.Event> = [.Close(.Status { code: 1000u16, reason: "" })]
+        assert seen == expected
+        assert before_the_answer == .None
+        assert wire.take_end() == .Some(.Stopped)
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a stop does not wait longer than five seconds for a silent server" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started("ws://127.0.0.1:8000", login())?
+        defer wire.close()
+        let attempt = 0u64
+        let peer = registered(server, mut wire, mut attempt)?
+        wire.stop(SECOND)
+        turn(mut wire, mut attempt, SECOND)
+
+        wire.time_passed(6u64 * SECOND - 1u64)
+        let early = wire.take_end()
+        let due = wire.due_ns()
+        wire.time_passed(6u64 * SECOND)
+
+        assert early == .None && due == .Some(6u64 * SECOND)
+        assert wire.take_end() == .Some(.Stopped)
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "an end that was not taken yet becomes a stop" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let wire = started("ws://127.0.0.1:8000", login())?
+        defer wire.close()
+
+        wire.stop(SECOND)
+
+        assert wire.take_end() == .Some(.Stopped)
+    }
+}
+
+test "a line that still finishes is kept until the limit and not at it" {
+    let limit: u64 = 5_000_000_000u64
+
+    let before = still_finishing(.Finishing, limit - 1u64, limit)
+    let at = still_finishing(.Finishing, limit, limit)
+    let finished = still_finishing(.Finished, 0u64, limit)
+
+    assert before && !at && !finished
+}

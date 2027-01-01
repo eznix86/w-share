@@ -100,6 +100,26 @@ test "the message for certificate refused reads as in its snapshot" {
     }
 }
 
+test "the message for no secure connection reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("no_secure_connection")?
+
+        let shown = message(.Stop { reason: .NoSecureConnection })
+
+        assert "$shown\n" == expected
+    }
+}
+
+test "the message for no secure connection after a session reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("no_secure_connection_again")?
+
+        let shown = message(.Again { after_ns: 30_000_000_000u64, trouble: .NoSecureConnection })
+
+        assert "$shown\n" == expected
+    }
+}
+
 test "the message for name in use reads as in its snapshot" {
     provide { std.sys.Host } {
         let expected = snapshot("name_in_use")?

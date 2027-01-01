@@ -1,0 +1,35 @@
+namespace checked_line
+
+pub enum Phase {
+    Connecting
+    Handshake
+    Open
+    Finishing
+    Finished
+    Failed { failure: line_failure.Failure }
+}
+
+pub enum Read {
+    Data { n: u64 }
+    Waiting
+    Ended
+    Failed { failure: line_failure.Failure }
+}
+
+pub enum Write {
+    Accepted { n: u64 }
+    Failed { failure: line_failure.Failure }
+}
+
+@derive(Copy)
+pub struct Want {
+    read: bool,
+    write: bool,
+}
+
+@derive(Copy)
+pub enum Wait {
+    Now
+    Ready { interest: std.sys.Interest }
+    Nothing
+}

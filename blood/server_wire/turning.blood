@@ -1,0 +1,116 @@
+namespace server_wire
+
+priv const PIECE_BYTES: u64 = 65_536u64
+
+fn ServerWire.turn(
+    mut wire: ServerWire,
+    event: Option<std.sys.PollEvent>,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    match move std.mem.replace(mut wire.state, .Done) {
+        .Naming { until_ns } => {
+            if now_ns >= until_ns {
+                wire.end_with(.Failed { outcome: .CouldNotConnect })
+            } else {
+                wire.become(.Naming { until_ns })
+            }
+        }
+        .Opening { line, dial, securing } => wire.open_on(advanced(move line, event), move dial, securing, now_ns)
+        .Upgrading { line, dial, link, trial, since_ns } => {
+            wire.upgrade_on(advanced(move line, event), move dial, move link, trial, since_ns, now_ns)
+        }
+        .Committed { line, link } => wire.serve(advanced(move line, event), move link, now_ns)
+        .Finishing { line, until_ns } => wire.finish_on(advanced(move line, event), until_ns, now_ns)
+        .Done => {}
+    }
+}
+
+priv fn advanced(
+    move line: checked_line.CheckedLine,
+    event: Option<std.sys.PollEvent>,
+) -> checked_line.CheckedLine needs { std.sys.Net, std.sys.Random, tls.Tls } {
+    match event {
+        .Some(ready) => line.advance(ready)
+        .None => move line
+    }
+}
+
+fn ServerWire.serve(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move link: server_link.ServerLink,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    let passed = Trial.new(0u64)
+    let (read_line, lost) = wire.read_waiting(move line, mut link, mut passed, now_ns)
+    let (written_line, refused) = if lost is .None {
+        wire.write_waiting(move read_line, mut link, mut passed, now_ns)
+    } else {
+        (move read_line, move lost)
+    }
+    wire.judge(move written_line, move link, move refused, now_ns)
+}
+
+fn ServerWire.judge(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move link: server_link.ServerLink,
+    move lost: Option<line_failure.Failure>,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    if lost is .Some(_) {
+        link.connection_lost()
+    } else {
+        link.time_passed(now_ns)
+    }
+    wire.settle(move line, move link, now_ns)
+}
+
+fn ServerWire.read_waiting(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    mut link: server_link.ServerLink,
+    mut trial: Trial,
+    now_ns: u64,
+) -> (checked_line.CheckedLine, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    let left = wire.limits.turn_bytes
+    let into = std.bytes.Bytes.new()
+    loop (current: checked_line.CheckedLine = line) {
+        if left == 0u64 { break (move current, .None) }
+        into.clear()
+        let (next, result) = current.read(mut into, std.num.min(PIECE_BYTES, left))
+        match move result {
+            .Data { .. } => {
+                left = left.saturating_sub(into.len())
+                trial.heard(into.view_of())
+                wire.events.append_move(link.received(into.view_of(), now_ns))
+                continue(move next)
+            }
+            .Waiting => break (move next, .None)
+            .Ended => break (move next, .Some(.Reset))
+            .Failed { failure } => break (move next, .Some(move failure))
+        }
+    }
+}
+
+fn ServerWire.write_waiting(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    mut link: server_link.ServerLink,
+    mut trial: Trial,
+    now_ns: u64,
+) -> (checked_line.CheckedLine, Option<line_failure.Failure>) needs { std.sys.Net, tls.Tls } {
+    if !(line.phase() is .Open) || link.queued() == 0u64 { return (move line, .None) }
+    let piece = link.unsent()[0u64..std.num.min(wire.limits.turn_bytes, link.queued())].to_vec()
+    let (next, result) = line.write(piece.view_of())
+    match move result {
+        .Accepted { n } => {
+            let written: server_link.Written = if wire.socket_full { .AfterWaiting } else { .AtOnce }
+            wire.socket_full = n < piece.len()
+            link.sent(n, written, now_ns)
+            trial.sent(n)
+            (move next, .None)
+        }
+        .Failed { failure } => (move next, .Some(move failure))
+    }
+}

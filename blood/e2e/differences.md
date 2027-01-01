@@ -135,6 +135,7 @@ What the Blood client's request, answer and address packages do differently from
 | Delay before the next try | Always 2 seconds | 2 seconds, doubled for each failure in a row up to 30. Back to 2 after a registered session |
 | Refused token | Tries again | Stops |
 | Refused server certificate | Tries again | Stops on a first session. After a registered session it waits 30 seconds |
+| Server that opens no secure connection, such as only TLS 1.2 or no TLS at all | Tries again | Stops on a first session with a message that names TLS 1.3. After a registered session it waits 30 seconds |
 | Name in use | Tries again | Tries again for 3 minutes from the first refusal. Then it stops for a `--name`, and asks for a new name when the server gave the old one |
 | Name the server calls invalid | Tries again | Stops |
 | Upgrade refused with 429 | Tries again after 2 seconds | Waits at least 60 seconds |

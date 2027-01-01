@@ -1,0 +1,20 @@
+Package {
+    name: "server_wire"
+    caps: [.Fs, .Net, .Random, .Clock]
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "checked_line", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "line_failure", caps: [] }
+        Dep { name: "lookup", caps: [] }
+        Dep { name: "masks", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "reconnect", caps: [] }
+        Dep { name: "server_dial", allow_ffi: true, caps: [.Fs, .Net, .Random, .Clock] }
+        Dep { name: "server_link", caps: [] }
+        Dep { name: "socket_watch", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    test_deps: [
+        Dep { name: "websocket", caps: [] }
+    ]
+}

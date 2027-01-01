@@ -52,6 +52,7 @@ pub fn Reconnect.after(mut reconnect: Reconnect, outcome: Outcome, now_ns: u64) 
         .InvalidName { refusal } => .Stop { reason: .InvalidName { refusal } }
         .OriginRefused => reconnect.once_registered(.OriginRefused, .OriginRefused, longest_ns)
         .CertificateRefused => reconnect.once_registered(.CertificateRefused, .CertificateRefused, longest_ns)
+        .NoSecureConnection => reconnect.once_registered(.NoSecureConnection, .NoSecureConnection, longest_ns)
         .Redirected => reconnect.once_registered(.Redirected, .Redirected, 0u64)
         .WrongAddress => reconnect.once_registered(.WrongAddress, .WrongAddress, 0u64)
         .NameInUse => reconnect.while_name_is_held(now_ns)

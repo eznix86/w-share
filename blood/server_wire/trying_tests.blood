@@ -1,0 +1,235 @@
+namespace server_wire
+
+test "a refused address is followed by the next one with a new attempt" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 1_000_000u64 })
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let first_attempt = attempt_of(wire.watch(), 0u64)
+        std.sim.Env.advance_ns(10_000_000u64)
+
+        wire.ready(first_attempt, everything(), SECOND)
+        let next_attempt = attempt_of(wire.watch(), 0u64)
+
+        assert first_attempt == 1u64 && next_attempt == 2u64
+    }
+}
+
+test "an event of the socket before is dropped" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let old = attempt_of(wire.watch(), 0u64)
+        let gone = accepted(first)?
+        std.sys.Net.close_quiet(move gone)
+        wire.ready(old, everything(), SECOND)
+        let peer = accepted(second)?
+        let current = attempt_of(wire.watch(), 0u64)
+
+        wire.ready(old, everything(), SECOND)
+        let after_the_old = arrived(peer)
+        wire.ready(current, everything(), SECOND)
+        let after_the_new = arrived(peer)
+
+        assert after_the_old.len() == 0u64 && after_the_new.len() > 0u64
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a cut before an answer, or before the login, goes on with the next address" {
+    let starts: Vec<bool> = [false, true]
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        for switches in starts {
+            let wire = started("ws://share.test:8000", login())?
+            defer wire.close()
+            wire.answered(both_addresses()?, 0u64)
+            let attempt = 0u64
+            let peer = accepted(first)?
+            turn(mut wire, mut attempt, SECOND)
+            let request = arrived(peer)
+            if switches { send(peer, std.bytes.of_str(switch_for(request.view_of())).view_of()) }
+
+            std.sys.Net.close_quiet(move peer)
+            turn(mut wire, mut attempt, SECOND)
+
+            assert pending(second)
+            assert wire.take_end() == .None
+        }
+    }
+}
+
+test "silence before an answer goes on with the next address after ten seconds and not before" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let attempt = 0u64
+        let peer = accepted(first)?
+        turn(mut wire, mut attempt, SECOND)
+
+        wire.time_passed(11u64 * SECOND - 1u64)
+        let early = pending(second)
+        let due = wire.due_ns()
+        wire.time_passed(11u64 * SECOND)
+
+        assert !early && due == .Some(11u64 * SECOND)
+        assert pending(second)
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "an address that does not connect gives way after three seconds" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 3_600_000_000_000u64 })
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let first = attempt_of(wire.watch(), 0u64)
+
+        wire.time_passed(3u64 * SECOND - 1u64)
+        let early = attempt_of(wire.watch(), 0u64)
+        wire.time_passed(3u64 * SECOND)
+        let late = attempt_of(wire.watch(), 0u64)
+
+        assert first == 1u64 && early == 0u64 && late == 2u64
+    }
+}
+
+test "an http answer ends the connection with its outcome, however it is split and closed" {
+    let cases: Vec<(str, reconnect.Outcome)> = [
+        ("HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno", .OriginRefused),
+        ("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nno", .WrongAddress),
+        ("HTTP/1.1 503 Busy\r\nContent-Length: 9\r\n\r\nno", .CouldNotConnect),
+        ("SSH-2.0-OpenSSH\r\n\r\n", .OtherProtocol),
+    ]
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        for (answer, outcome) in cases {
+            let bytes = std.bytes.of_str(answer).view_of().to_vec()
+            for cut in 0u64..=bytes.len() {
+                let wire = started("ws://share.test:8000", login())?
+                defer wire.close()
+                wire.answered(both_addresses()?, 0u64)
+                let attempt = 0u64
+                let peer = accepted(first)?
+                turn(mut wire, mut attempt, SECOND)
+                let _ = arrived(peer)
+
+                send(peer, bytes[0u64..cut])
+                turn(mut wire, mut attempt, SECOND)
+                send(peer, bytes[cut..bytes.len()])
+                turn(mut wire, mut attempt, SECOND)
+                std.sys.Net.close_quiet(move peer)
+                turn(mut wire, mut attempt, SECOND)
+
+                assert wire.take_end() == failed(outcome)
+                assert !pending(second)
+            }
+        }
+    }
+}
+
+test "a connection that is lost after a part of the login was taken is the end" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let first = listener(four())?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let password = "a".repeat(2_000_000u64)
+        let auth = protocol.Credentials { username: "fixture-user", password: move password }
+        let long = server_link.Login { token: std.Redacted.new(TOKEN.clone()), auth: .Some(move auth), name: .None }
+        let wire = started("ws://share.test:8000", move long)?
+        defer wire.close()
+        wire.answered(both_addresses()?, 0u64)
+        let attempt = 0u64
+        let peer = upgraded(first, mut wire, mut attempt)?
+        let left = wire.queued()
+
+        std.sys.Net.close_quiet(move peer)
+        turn(mut wire, mut attempt, SECOND)
+
+        assert left > 0u64
+        assert wire.take_end() == failed(.ConnectionLost)
+        assert !pending(second)
+    }
+}
+
+test "every address refusing ends as could not connect" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let wire = started("ws://127.0.0.1:8000", login())?
+        defer wire.close()
+
+        let due = wire.due_ns()
+
+        assert due == .Some(0u64)
+        assert wire.take_end() == failed(.CouldNotConnect)
+    }
+}
+
+test "what the lookup says decides the end" {
+    let cases: Vec<(lookup.Outcome, reconnect.Outcome)> = [
+        (.NotFound, .NameNotFound),
+        (.NoAnswer, .CouldNotConnect),
+        (.Other, .CouldNotConnect),
+        (.Found { addresses: [] }, .CouldNotConnect),
+    ]
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled } {
+        for (found, outcome) in cases {
+            let wire = started("ws://share.test:8000", login())?
+            defer wire.close()
+            let asked = wire.take_question()
+            let again = wire.take_question()
+
+            wire.answered(found.clone(), SECOND)
+
+            assert asked == .Some("share.test") && again == .None
+            assert wire.take_end() == failed(outcome) && wire.take_end() == .None
+        }
+    }
+}
+
+test "a lookup that does not answer ends after ten seconds" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let wire = started("ws://share.test:8000", login())?
+        defer wire.close()
+        wire.time_passed(10u64 * SECOND - 1u64)
+        let early = wire.take_end()
+
+        wire.time_passed(10u64 * SECOND)
+
+        assert early == .None
+        assert wire.take_end() == failed(.CouldNotConnect)
+    }
+}
+
+test "the head of an answer is found however it is split" (seed: u64) {
+    let text = std.bytes.of_str("HTTP/1.1 403 \r\nA: \r\r\n\r\nbody")
+    let cut = seed % (text.len() + 1u64)
+    let trial = Trial.new(0u64)
+
+    trial.heard(text.view_of()[0u64..cut])
+    let early = trial.answered()
+    trial.heard(text.view_of()[cut..text.len()])
+
+    assert early == (cut >= 23u64)
+    assert trial.answered()
+}

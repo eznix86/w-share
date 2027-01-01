@@ -6,6 +6,7 @@ test "each outcome of a first session leads to its next step" {
         .Again { after_ns: 2_000_000_000u64, trouble: .CouldNotConnect },
         .Again { after_ns: 2_000_000_000u64, trouble: .NameNotFound },
         .Stop { reason: .CertificateRefused },
+        .Stop { reason: .NoSecureConnection },
         .Again { after_ns: 2_000_000_000u64, trouble: .ConnectionLost },
         .Again { after_ns: 2_000_000_000u64, trouble: .ServerSilent },
         .Stop { reason: .TokenRefused },
@@ -55,6 +56,7 @@ test "a registered session brings the delay back to the start" {
 test "after a registered session a refusal that a network can cause is tried again with the longest delay" {
     let cases: Vec<(Outcome, Next)> = [
         (.CertificateRefused, .Again { after_ns: 30_000_000_000u64, trouble: .CertificateRefused }),
+        (.NoSecureConnection, .Again { after_ns: 30_000_000_000u64, trouble: .NoSecureConnection }),
         (.OriginRefused, .Again { after_ns: 30_000_000_000u64, trouble: .OriginRefused }),
         (.Redirected, .Again { after_ns: 2_000_000_000u64, trouble: .Redirected }),
         (.WrongAddress, .Again { after_ns: 2_000_000_000u64, trouble: .WrongAddress }),
@@ -164,6 +166,7 @@ priv fn every_outcome() -> Vec<Outcome> {
         .CouldNotConnect,
         .NameNotFound,
         .CertificateRefused,
+        .NoSecureConnection,
         .ConnectionLost,
         .ServerSilent,
         .TokenRefused,

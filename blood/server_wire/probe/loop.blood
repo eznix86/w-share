@@ -1,0 +1,94 @@
+namespace server_wire_probe
+
+priv fn apply(mut poller: std.sys.Poller, mut sockets: u64, step: socket_watch.Step) needs { std.sys.Poll } fails { std.sys.IoError } {
+    match step {
+        .Register { attempt, fd, interest } => {
+            std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+            sockets = std.num.max(sockets, attempt)
+        }
+        .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Deregister { fd } => std.sys.Poll.deregister(mut poller, fd)?
+        .Keep => {}
+    }
+}
+
+priv fn answer_to(id: protocol.RequestId, method: str, path: str) -> protocol.ClientMessage {
+    let body = std.bytes.of_str("probe $method $path").view_of().to_vec()
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "content-type", value: "text/plain" }]
+    .Response { response: protocol.TunnelResponse { id: id.clone(), status: 200u16, headers: move headers, body: move body, content_length: .None } }
+}
+
+priv fn report(mut wire: server_wire.ServerWire, now_ns: u64)
+    needs { std.sys.Net, std.sys.Stdio, tls.Tls, masks.Masks }
+{
+    for event in wire.take_events() {
+        match event {
+            .Registered { subdomain, url } => say("registered $subdomain $url")
+            .Message { message } => {
+                if message is .Request { id, method, path, .. } {
+                    say("request $method $path")
+                    let _ = wire.on_link(now_ns, { mut link => link.send(answer_to(id, method, path)) })
+                }
+            }
+            .ServerError => say("server error")
+        }
+    }
+}
+
+priv fn drive(mut poller: std.sys.Poller, mut wire: server_wire.ServerWire, signals: std.sys.SignalWatcher)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Stdio, lookup.Resolver, tls.Tls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let questions = lookup.Questions.new()
+    let sockets = 0u64
+    let stops = 0u64
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if wire.take_question() is .Some(host) { let _ = questions.ask(host, std.sys.Clock.now()) }
+        while questions.take(std.sys.Clock.now()) is .Some(answer) {
+            wire.answered(answer.outcome.clone(), std.sys.Clock.now())
+        }
+        report(mut wire, std.sys.Clock.now())
+        if wire.take_end() is .Some(end) {
+            match end {
+                .Stopped => say("end stopped after $sockets sockets")
+                .Failed { outcome } => {
+                    say("end $outcome after $sockets sockets")
+                }
+            }
+            return
+        }
+        apply(mut poller, mut sockets, wire.watch())?
+        let now_ns = std.sys.Clock.now()
+        let wire_due = wire.due_ns()
+        let lookup_due = questions.next_take_ns()
+        let due: Option<u64> = match (wire_due, lookup_due) {
+            (.Some(a), .Some(b)) => .Some(std.num.min(a, b))
+            (.Some(a), .None) => .Some(a)
+            (.None, .Some(b)) => .Some(b)
+            (.None, .None) => .None
+        }
+        let timeout: Option<u64> = match due {
+            .Some(at) => .Some(at.saturating_sub(now_ns))
+            .None => .None
+        }
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, timeout)?
+        for event in events {
+            if event.token.raw == SIGNAL_TOKEN {
+                while std.sys.Signals.try_recv(signals)? is .Some(_) {
+                    stops += 1u64
+                    if stops > 1u64 {
+                        say("end at once")
+                        return
+                    }
+                    wire.stop(std.sys.Clock.now())
+                }
+            } else if event.token.raw != WAKE_TOKEN {
+                wire.ready(event.token.raw, event, std.sys.Clock.now())
+            }
+        }
+        let after = std.sys.Clock.now()
+        if wire.due_ns() is .Some(at) && at <= after { wire.time_passed(after) }
+    }
+}

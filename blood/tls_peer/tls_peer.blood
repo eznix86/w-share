@@ -1,0 +1,103 @@
+namespace tls_peer
+
+priv enum Link {
+    Shaking { wire: tls.io.Wire, conn: tls.Conn }
+    Open { stream: tls.io.Stream }
+    Broken { wire: tls.io.Wire }
+}
+
+pub struct TlsPeer {
+    priv link: Link,
+    priv server: tls.Server,
+    priv got: std.bytes.Bytes,
+}
+
+pub fn accept(move fd: std.os.Fd) -> TlsPeer needs { std.sys.Net, tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    let names: Vec<str> = ["localhost"]
+    let identity = tls.ServerIdentity.from_pem(
+        std.bytes.of_str(CERTIFICATE_PEM).view_of(),
+        std.bytes.of_str(KEY_PEM).view_of(),
+        move names,
+    )?
+    let server = tls.Tls.open_server(tls.ServerConfig { identities: [identity] })?
+    errdefer tls.Tls.close_server(move server)
+    let seed: [u8; 32] = [7u8; 32]
+    let conn = tls.Tls.accept(server, seed)?
+    TlsPeer { link: .Shaking { wire: tls.io.Wire.new(move fd), conn: move conn }, server: move server, got: std.bytes.Bytes.new() }
+}
+
+pub fn TlsPeer.turn(move peer: TlsPeer) -> TlsPeer needs { std.sys.Net, tls.Tls } {
+    let TlsPeer { link, server, got } = move peer
+    let next: Link = match move link {
+        .Shaking { wire, conn } => shake(move wire, move conn)
+        .Open { stream } => {
+            let (after, _) = stream.read(mut got)
+            let _ = after.flush()
+            .Open { stream: move after }
+        }
+        .Broken { wire } => .Broken { wire: move wire }
+    }
+    TlsPeer { link: move next, server: move server, got: move got }
+}
+
+pub fn TlsPeer.received(peer: TlsPeer) -> Vec<u8> {
+    peer.got.view_of().to_vec()
+}
+
+pub fn TlsPeer.say(move peer: TlsPeer, bytes: [u8]) -> TlsPeer needs { std.sys.Net, tls.Tls } {
+    let TlsPeer { link, server, got } = move peer
+    let next: Link = match move link {
+        .Open { stream } => {
+            let (after, _) = stream.write(bytes)
+            let _ = after.flush()
+            .Open { stream: move after }
+        }
+        .Shaking { wire, conn } => .Shaking { wire: move wire, conn: move conn }
+        .Broken { wire } => .Broken { wire: move wire }
+    }
+    TlsPeer { link: move next, server: move server, got: move got }
+}
+
+pub fn TlsPeer.close(move peer: TlsPeer) needs { std.sys.Net, tls.Tls } {
+    let TlsPeer { link, server, .. } = move peer
+    match move link {
+        .Shaking { wire, conn } => {
+            tls.Tls.close(move conn)
+            wire.close()
+        }
+        .Open { stream } => stream.close()
+        .Broken { wire } => wire.close()
+    }
+    tls.Tls.close_server(move server)
+}
+
+priv fn shake(move wire: tls.io.Wire, move conn: tls.Conn) -> Link needs { std.sys.Net, tls.Tls } {
+    loop {
+        let stepped: Result<tls.Step, tls.Error> = try wire.step_handshake(conn)
+        let step = match move stepped {
+            .Ok(step) => step
+            .Err(_) => {
+                let _ = wire.flush()
+                tls.Tls.close(move conn)
+                return .Broken { wire: move wire }
+            }
+        }
+        match move step {
+            .NeedMore => {
+                let _ = wire.flush()
+                if wire.receive() is .Moved { .. } { continue }
+                return .Shaking { wire: move wire, conn: move conn }
+            }
+            .ServerEstablished { peer } => {
+                let stream = tls.io.Stream.from_conn(move wire, move conn, peer.alpn)
+                let _ = stream.flush()
+                return .Open { stream: move stream }
+            }
+            .Established { .. } => {
+                tls.Tls.close(move conn)
+                return .Broken { wire: move wire }
+            }
+        }
+    }
+}

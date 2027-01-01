@@ -1,0 +1,166 @@
+namespace server_wire
+
+fn ServerWire.connect(
+    mut wire: ServerWire,
+    move found: Vec<std.sys.IpAddr>,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    let port: u16 = wire.server.port
+    let addresses: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.from_ip(address, port) for address in found]
+    let moment = server_dial.Moment { now_ns, wall: wire.wall }
+    wire.take_up(server_dial.start(wire.server.clone(), addresses.view_of(), wire.roots, moment))
+}
+
+fn ServerWire.take_up(mut wire: ServerWire, move dialed: server_dial.Dialed) needs { std.sys.Net, tls.Tls } {
+    match move dialed {
+        .Started { line, dial, until_ns } => {
+            wire.socket.opened(line.raw_fd())
+            wire.socket_full = false
+            wire.become(.Opening { line: move line, dial: move dial, securing: .Connecting { until_ns } })
+        }
+        .GaveUp { failure } => wire.end_with(.Failed { outcome: outcome_of(failure) })
+    }
+}
+
+fn ServerWire.try_next(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    failure: line_failure.Failure,
+    beyond_connect_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    wire.discard(move line)
+    wire.take_up(dial.after(failure, beyond_connect_ns, wire.roots, now_ns))
+}
+
+fn ServerWire.open_on(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    securing: Securing,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    let since_ns: u64 = match securing {
+        .Connecting { .. } => now_ns
+        .Shaking { since_ns, .. } => since_ns
+    }
+    let beyond_connect_ns = now_ns.saturating_sub(since_ns)
+    match line.phase() {
+        .Connecting => {
+            if now_ns >= limit_of(securing) {
+                wire.try_next(move line, move dial, .TimedOut, 0u64, now_ns)
+            } else {
+                wire.become(.Opening { line: move line, dial: move dial, securing })
+            }
+        }
+        .Handshake => {
+            if securing is .Connecting { .. } {
+                let shaking: Securing = .Shaking { since_ns: now_ns, until_ns: now_ns.saturating_add(wire.limits.tls_ns) }
+                wire.become(.Opening { line: move line, dial: move dial, securing: shaking })
+            } else if now_ns >= limit_of(securing) {
+                wire.try_next(move line, move dial, .TimedOut, beyond_connect_ns, now_ns)
+            } else {
+                wire.become(.Opening { line: move line, dial: move dial, securing })
+            }
+        }
+        .Open => wire.upgrade(move line, move dial, since_ns, now_ns)
+        .Failed { failure } => wire.try_next(move line, move dial, failure, beyond_connect_ns, now_ns)
+        .Finishing | .Finished => wire.try_next(move line, move dial, .Reset, beyond_connect_ns, now_ns)
+    }
+}
+
+fn ServerWire.upgrade(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    since_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    let .Some(nonce) = fresh_nonce() else {
+        wire.discard(move line)
+        wire.end_with(.Failed { outcome: .CouldNotConnect })
+        return
+    }
+    let link = server_link.ServerLink.new(line.server(), login_again(wire.login), nonce, now_ns, limits_again(wire.link_limits))
+    let trial = Trial.new(link.queued())
+    wire.upgrade_on(move line, move dial, move link, trial, since_ns, now_ns)
+}
+
+fn ServerWire.upgrade_on(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move dial: server_dial.Dial,
+    move link: server_link.ServerLink,
+    trial: Trial,
+    since_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    let current = trial
+    let (read_line, lost) = wire.read_waiting(move line, mut link, mut current, now_ns)
+    if link.take_end() is .Some(end) { return wire.conclude(move read_line, end, now_ns) }
+    let (written_line, refused) = if lost is .None {
+        wire.write_waiting(move read_line, mut link, mut current, now_ns)
+    } else {
+        (move read_line, move lost)
+    }
+    if link.take_end() is .Some(end) { return wire.conclude(move written_line, end, now_ns) }
+    if current.login_taken() { return wire.judge(move written_line, move link, move refused, now_ns) }
+    let upgraded = current.upgraded(link.queued())
+    let cut: Option<line_failure.Failure> = match move refused {
+        .Some(failure) => {
+            link.connection_lost()
+            .Some(move failure)
+        }
+        .None => {
+            link.time_passed(now_ns)
+            .None
+        }
+    }
+    let .Some(end) = link.take_end() else {
+        wire.become(.Upgrading { line: move written_line, dial: move dial, link: move link, trial: current, since_ns })
+        return
+    }
+    if current.answered() && !upgraded {
+        wire.conclude(move written_line, end, now_ns)
+    } else {
+        let failure: line_failure.Failure = cut ?? .TimedOut
+        wire.try_next(move written_line, move dial, failure, now_ns.saturating_sub(since_ns), now_ns)
+    }
+}
+
+priv fn fresh_nonce() -> Option<[u8; 16]> needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(16u64)? } catch { std.os.Errno { .. } => [] }
+    if bytes.len() != 16u64 { return .None }
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { nonce[i] = bytes[i] }
+    .Some(nonce)
+}
+
+priv fn login_again(login: server_link.Login) -> server_link.Login {
+    server_link.Login {
+        token: std.Redacted.new(login.token.expose().to_owned()),
+        auth: match login.auth {
+            .Some(auth) => .Some(protocol.Credentials { username: auth.username.clone(), password: auth.password.clone() })
+            .None => .None
+        },
+        name: match login.name {
+            .Some(name) => .Some(name.clone())
+            .None => .None
+        },
+    }
+}
+
+priv fn limits_again(limits: server_link.Limits) -> server_link.Limits {
+    server_link.Limits {
+        upgrade_ns: limits.upgrade_ns,
+        login_ns: limits.login_ns,
+        close_wait_ns: limits.close_wait_ns,
+        ping_after_ns: limits.ping_after_ns,
+        silence_limit_ns: limits.silence_limit_ns,
+        jump_ns: limits.jump_ns,
+        message_bytes: limits.message_bytes,
+        queued_bytes: limits.queued_bytes,
+        reserve_bytes: limits.reserve_bytes,
+    }
+}

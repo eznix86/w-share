@@ -1,0 +1,119 @@
+namespace server_wire.proof
+
+test "a self-signed server gets not one byte and ends as a refused certificate" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let seen = met("", WITHIN_THE_CERTIFICATE_NS)?
+
+        assert seen.received == 0u64
+        assert seen.end == .Some(.Failed { outcome: .CertificateRefused })
+    }
+}
+
+test "an expired certificate ends as a refused certificate" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let seen = met(tls_peer.CERTIFICATE_PEM, AFTER_THE_CERTIFICATE_NS)?
+
+        assert seen.received == 0u64
+        assert seen.end == .Some(.Failed { outcome: .CertificateRefused })
+    }
+}
+
+test "a trusted server gets the login over the encrypted line and its welcome comes back" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let listening = listener(four())?
+        defer std.sys.Net.close_quiet(move listening)
+        let wire = started(tls_peer.CERTIFICATE_PEM, WITHIN_THE_CERTIFICATE_NS)?
+        defer wire.close()
+        wire.answered(found(wire)?, 0u64)
+        let attempt = 0u64
+        let peer = tls_peer.accept(accepted(listening)?)?
+        let peer = pumped(mut wire, mut attempt, move peer)
+        let request = peer.received()
+
+        let peer = peer.say(std.bytes.of_str(switch_for(request.view_of())).view_of())
+        let peer = pumped(mut wire, mut attempt, move peer)
+        let all = peer.received()
+        let welcome: protocol.ServerMessage = .Registered { subdomain: "amber", url: "https://amber.share.test" }
+        let peer = peer.say(websocket.encode_server_text(protocol.encode_server_message(welcome)).view_of())
+        let peer = pumped(mut wire, mut attempt, move peer)
+        let events = wire.take_events()
+        peer.close()
+
+        let sent: Vec<websocket.Event> = [.Text(r#"{"type":"register","token":"fixture-token"}"#)]
+        let expected: Vec<server_link.LinkEvent> = [.Registered { subdomain: "amber", url: "https://amber.share.test" }]
+        assert login_seen(all.view_of()[request.len()..all.len()]) == sent
+        assert events == expected
+    }
+}
+
+test "a server that does not speak TLS ends as no secure connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let listening = listener(four())?
+        defer std.sys.Net.close_quiet(move listening)
+        let wire = started("", WITHIN_THE_CERTIFICATE_NS)?
+        defer wire.close()
+        wire.answered(found(wire)?, 0u64)
+        let attempt = 0u64
+        let plain = accepted(listening)?
+        turn(mut wire, mut attempt, SECOND)
+
+        std.sys.Net.send(plain, std.bytes.of_str("HTTP/1.1 400 Bad Request\r\n\r\n").view_of()) ?? ()
+        for _ in 0u64..TURNS { turn(mut wire, mut attempt, SECOND) }
+
+        assert wire.take_end() == .Some(.Failed { outcome: .NoSecureConnection })
+        std.sys.Net.close_quiet(move plain)
+    }
+}
+
+test "a silent TLS server has ten seconds of its own before the next address" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let listening = listener(four())?
+        defer std.sys.Net.close_quiet(move listening)
+        let second = listener(six())?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started("", WITHIN_THE_CERTIFICATE_NS)?
+        defer wire.close()
+        wire.answered(found(wire)?, 0u64)
+        let attempt = 0u64
+        let silent = accepted(listening)?
+        turn(mut wire, mut attempt, SECOND)
+
+        wire.time_passed(11u64 * SECOND - 1u64)
+        let early = pending(second)
+        let due = wire.due_ns()
+        wire.time_passed(11u64 * SECOND)
+
+        assert !early && due == .Some(11u64 * SECOND)
+        assert pending(second)
+        std.sys.Net.close_quiet(move silent)
+    }
+}
+
+test "a stop ends after ten seconds when the server takes nothing more over TLS" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, masks.Masks.Counting } {
+        let listening = listener(four())?
+        defer std.sys.Net.close_quiet(move listening)
+        let wire = started(tls_peer.CERTIFICATE_PEM, WITHIN_THE_CERTIFICATE_NS)?
+        defer wire.close()
+        wire.answered(found(wire)?, 0u64)
+        let attempt = 0u64
+        let peer = tls_peer.accept(accepted(listening)?)?
+        let peer = pumped(mut wire, mut attempt, move peer)
+        let request = peer.received()
+        let peer = peer.say(std.bytes.of_str(switch_for(request.view_of())).view_of())
+        let peer = pumped(mut wire, mut attempt, move peer)
+
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { eagain_one_in: 1u64 })
+        wire.stop(SECOND)
+        wire.time_passed(6u64 * SECOND)
+        let while_finishing = wire.take_end()
+        let due = wire.due_ns()
+        wire.time_passed(11u64 * SECOND)
+        let ended = wire.take_end()
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+        peer.close()
+
+        assert while_finishing == .None && due == .Some(11u64 * SECOND)
+        assert ended == .Some(.Stopped)
+    }
+}

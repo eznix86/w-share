@@ -1,0 +1,62 @@
+namespace server_wire
+
+fn ServerWire.settle(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    move link: server_link.ServerLink,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    match link.take_end() {
+        .Some(end) => wire.conclude(move line, end, now_ns)
+        .None => wire.become(.Committed { line: move line, link: move link })
+    }
+}
+
+fn ServerWire.conclude(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    end: server_link.End,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    wire.end_with(end)
+    if end is .Stopped && line.phase() is .Open {
+        wire.finish_on(line.finish(), now_ns.saturating_add(wire.limits.finish_ns), now_ns)
+    } else {
+        wire.discard(move line)
+    }
+}
+
+fn ServerWire.finish_on(
+    mut wire: ServerWire,
+    move line: checked_line.CheckedLine,
+    until_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    if still_finishing(line.phase(), now_ns, until_ns) {
+        wire.become(.Finishing { line: move line, until_ns })
+    } else {
+        wire.discard(move line)
+    }
+}
+
+priv fn still_finishing(phase: checked_line.Phase, now_ns: u64, until_ns: u64) -> bool {
+    phase is .Finishing && now_ns < until_ns
+}
+
+fn ServerWire.discard(mut wire: ServerWire, move line: checked_line.CheckedLine) needs { std.sys.Net, tls.Tls } {
+    line.close()
+    wire.socket.closed()
+}
+
+fn ServerWire.end_with(mut wire: ServerWire, end: server_link.End) needs { std.sys.Net, tls.Tls } {
+    wire.become(.Done)
+    wire.end = .Some(if wire.stopping { .Stopped } else { end })
+}
+
+fn outcome_of(failure: line_failure.Failure) -> reconnect.Outcome {
+    match failure {
+        .Certificate { .. } => .CertificateRefused
+        .Version { .. } | .Tls { .. } => .NoSecureConnection
+        .Refused | .Unreachable { .. } | .TimedOut | .Reset => .CouldNotConnect
+    }
+}

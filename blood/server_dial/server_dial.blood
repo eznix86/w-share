@@ -1,0 +1,69 @@
+namespace server_dial
+
+@derive(Copy)
+pub struct Moment {
+    pub now_ns: u64,
+    pub wall: std.time.Timestamp,
+}
+
+pub struct Dial {
+    priv order: address_order.Order,
+    priv server: addresses.Server,
+    priv wall: std.time.Timestamp,
+    priv beyond_connect_ns: u64,
+}
+
+pub enum Dialed {
+    Started { line: checked_line.CheckedLine, dial: Dial, until_ns: u64 }
+    GaveUp { failure: line_failure.Failure }
+}
+
+pub fn start(
+    move server: addresses.Server,
+    found: [std.sys.SocketAddr],
+    roots: std.sync.Shared<tls.TrustStore>,
+    moment: Moment,
+) -> Dialed needs { std.sys.Net } {
+    let order = address_order.Order.new(found, moment.now_ns)
+    let step = order.first(moment.now_ns)
+    let dial = Dial { order: move order, server: move server, wall: moment.wall, beyond_connect_ns: 0u64 }
+    open(move dial, move step, roots, moment.now_ns)
+}
+
+pub fn Dial.after(
+    move dial: Dial,
+    failure: line_failure.Failure,
+    beyond_connect_ns: u64,
+    roots: std.sync.Shared<tls.TrustStore>,
+    now_ns: u64,
+) -> Dialed needs { std.sys.Net } {
+    let Dial { order, server, wall, beyond_connect_ns: before } = move dial
+    let beyond = before.saturating_add(beyond_connect_ns)
+    let step = order.after(failure, now_ns.saturating_sub(beyond))
+    open(Dial { order: move order, server: move server, wall, beyond_connect_ns: beyond }, move step, roots, now_ns)
+}
+
+priv fn open(
+    move dial: Dial,
+    move step: address_order.Step,
+    roots: std.sync.Shared<tls.TrustStore>,
+    now_ns: u64,
+) -> Dialed needs { std.sys.Net } {
+    let Dial { order, server, wall, beyond_connect_ns } = move dial
+    let connect_now_ns = now_ns.saturating_sub(beyond_connect_ns)
+    loop (next: address_order.Step = step) {
+        let (address, until_ns): (std.sys.SocketAddr, u64) = match move next {
+            .Try { address, until_ns } => (address, until_ns)
+            .GiveUp { failure } => break .GaveUp { failure: move failure }
+        }
+        let opened = try checked_line.start(server.clone(), address, roots, wall)
+        match move opened {
+            .Ok(line) => break .Started {
+                line: move line,
+                dial: Dial { order: move order, server: move server, wall, beyond_connect_ns },
+                until_ns: until_ns.saturating_add(beyond_connect_ns),
+            }
+            .Err(failure) => continue(order.after(failure.clone(), connect_now_ns))
+        }
+    }
+}
