@@ -1,0 +1,5 @@
+Package {
+    name: "not_found_image"
+    caps: []
+    test_caps: [.Fs]
+}

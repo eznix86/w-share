@@ -14,6 +14,7 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Empty `Origin` | Accepted | Refused with 403 | required |
 | Malformed HTTP | Partly refused | Refused more strictly | survival only, plus 400 for cases Bun also refuses |
 | Tunnel response with a bad header name or value, or status 100 to 199 | The whole server process exits | Must survive | required: the server must survive |
+| Status line and headers of the server's own answers, the 404 page among them | A reason phrase (`404 Not Found`), a `Date` header | No reason phrase, no `Date`. Header names are written differently. The bodies are the same, byte for byte | not tested |
 | Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | All of them, when the client sends the `setCookies` field. The Bun client does not, so through it only the last one | asserts the last one, with the Bun client |
 | Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
 | A `/ws` socket that has not registered | No limit of its own | Closed after 10 seconds (1008) or a message above 64 KiB (1009) | not tested here, unit tests |

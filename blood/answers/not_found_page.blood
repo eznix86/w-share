@@ -1,6 +1,6 @@
 namespace answers
 
-priv const NOT_FOUND_PAGE: str = r#"<!doctype html>
+priv const PAGE_BEFORE_IMAGE: str = r#"<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -26,6 +26,26 @@ priv const NOT_FOUND_PAGE: str = r#"<!doctype html>
         text-align: center;
         max-width: min(1100px, 100%);
       }
+      .frame {
+        display: inline-block;
+        line-height: 0;
+        padding: 28px;
+        background-color: #f2eddb;
+      }
+      .frame .inset {
+        display: block;
+        line-height: 0;
+        padding: 50px;
+        background-color: #f2eddb;
+        border-radius: 18px;
+      }
+      .frame img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        border-radius: 18px;
+        mix-blend-mode: multiply;
+      }
       h1 {
         margin: 24px 0 8px;
         font-size: clamp(20px, 2.4vw, 28px);
@@ -43,9 +63,20 @@ priv const NOT_FOUND_PAGE: str = r#"<!doctype html>
   </head>
   <body>
     <main class="wrap">
+      <div class="frame">
+        <div class="inset">
+          <img src=""#
+
+priv const PAGE_AFTER_IMAGE: str = r#"" alt="404 - Page not found" width="2816" height="1536" />
+        </div>
+      </div>
       <h1>This page isn't being shared anymore</h1>
       <p>The tunnel for this subdomain is offline. If this is your URL, restart the w-share client to bring it back online.</p>
     </main>
   </body>
 </html>
 "#
+
+priv fn not_found_page() -> str {
+    "$PAGE_BEFORE_IMAGE${not_found_image.data_uri()}$PAGE_AFTER_IMAGE"
+}

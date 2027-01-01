@@ -15,7 +15,7 @@ pub fn challenge() -> http1.server.Response {
 }
 
 pub fn not_found() -> http1.server.Response {
-    let response = text(404u16, "text/html; charset=utf-8", NOT_FOUND_PAGE)
+    let response = text(404u16, "text/html; charset=utf-8", not_found_page())
     response.headers.push(http1.Header { name: "cache-control", value: "no-store" })
     response
 }

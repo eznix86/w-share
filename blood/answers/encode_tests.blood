@@ -10,8 +10,25 @@ test "the 404 page is HTML, not cached, and as long as it says" {
 
     let written = sent(move response, .Full)
 
-    let head = "HTTP/1.1 404 \r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\nContent-Length: ${NOT_FOUND_PAGE.len()}\r\n\r\n"
-    assert written == "$head$NOT_FOUND_PAGE"
+    let page = not_found_page()
+    let head = "HTTP/1.1 404 \r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\nContent-Length: ${page.len()}\r\n\r\n"
+    assert written == "$head$page"
+}
+
+test "the 404 page shows the image inside its frame" {
+    let page = not_found_page()
+
+    let shown = "<img src=\"${not_found_image.data_uri()}\" alt=\"404 - Page not found\" width=\"2816\" height=\"1536\" />"
+
+    assert page.contains(shown)
+}
+
+test "an answer to HEAD for the 404 page declares its length and sends no body" {
+    let response = not_found()
+
+    let written = sent(move response, .HeadOnly)
+
+    assert written.ends_with("\r\nContent-Length: ${not_found_page().len()}\r\n\r\n")
 }
 
 test "the challenge asks for Basic credentials" {
