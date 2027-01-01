@@ -12,6 +12,7 @@ pub enum Refusal {
     BadClientIpHeader,
     TokenMissing,
     TokenEmpty,
+    BadLogLevel,
     UnsupportedShell,
 }
 
@@ -28,6 +29,7 @@ pub fn Refusal.message(refusal: Refusal) -> str {
         .BadClientIpHeader => "error: --client-ip-header must be a valid header name",
         .TokenMissing => "error: $TOKEN_VARIABLE is required",
         .TokenEmpty => "error: $TOKEN_VARIABLE must not be empty",
+        .BadLogLevel => "error: $LOG_LEVEL_VARIABLE must be one of: trace, debug, info, warn, error, fatal, silent",
         .UnsupportedShell => "error: unsupported shell, expected one of: bash, zsh, fish",
     }
 }

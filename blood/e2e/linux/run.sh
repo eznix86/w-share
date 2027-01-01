@@ -68,7 +68,7 @@ checks() {
 }
 
 is_listening() {
-  grep -q "listening on" <<<"$(docker logs "$1" 2>&1)"
+  grep -q '"event":"server_started"' <<<"$(docker logs "$1" 2>&1)"
 }
 
 stop_as_pid_1() {

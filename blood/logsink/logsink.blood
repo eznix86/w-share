@@ -1,6 +1,6 @@
 namespace logsink
 
-priv const STANDARD_ERROR: i32 = 2i32
+priv const STANDARD_OUTPUT: i32 = 1i32
 
 priv const PIECE: u64 = 512u64
 
@@ -20,7 +20,7 @@ priv struct Watcher {
     pollable: bool,
 }
 
-pub layer LogSink.StandardError: LogSink needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+pub layer LogSink.StandardOutput: LogSink needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     let watcher: std.sync.Shared<std.sync.Mutex<Watcher>> = shared_watcher()?
 
     fn write(bytes: [u8]) -> Written {
@@ -38,7 +38,7 @@ priv fn shared_watcher() -> std.sync.Shared<std.sync.Mutex<Watcher>> needs { std
 
 priv fn open_watcher() -> Watcher needs { std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
-    let pollable = watch_standard_error(mut poller)
+    let pollable = watch_standard_output(mut poller)
     Watcher { poller: move poller, ready: Vec.with_capacity<std.sys.PollEvent>(1u64), pollable }
 }
 
@@ -50,7 +50,7 @@ priv fn write_while_ready(mut open: Watcher, bytes: [u8]) -> u64 needs { std.sys
             if std.sys.Poll.wait(mut open.poller, mut open.ready, .Some(0u64))? == 0u64 { break }
         }
         let end = written + std.num.min<u64>(PIECE, bytes.len() - written)
-        try { std.sys.Stdio.write_err_bytes_no_sigpipe(bytes[written..end])? } catch {
+        try { std.sys.Stdio.write_out_no_sigpipe(bytes[written..end])? } catch {
             std.sys.IoError { kind, path } => {
                 if written > 0u64 { break }
                 fail std.sys.IoError { kind, path: path.clone() }
@@ -61,8 +61,8 @@ priv fn write_while_ready(mut open: Watcher, bytes: [u8]) -> u64 needs { std.sys
     written
 }
 
-priv fn watch_standard_error(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
-    let descriptor = std.os.from_raw(STANDARD_ERROR)
+priv fn watch_standard_output(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
+    let descriptor = std.os.from_raw(STANDARD_OUTPUT)
     let registered = (try std.sys.Poll.register_fd(mut poller, descriptor.borrow(), std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Writable))).is_ok()
     let _ = std.os.into_raw(move descriptor)
     registered

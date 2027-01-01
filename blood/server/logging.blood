@@ -2,21 +2,36 @@ namespace server
 
 priv const LOG_PIECE: u64 = 4_096u64
 
-priv fn report(mut log: logbuffer.LogBuffer, what: str, kind: std.sys.IoKind) {
-    log.push("wshare-server: $what: ${kind.message()}")
+priv struct Journal {
+    lines: logbuffer.LogBuffer,
+    threshold: loglevel.Threshold,
 }
 
-priv fn flush_log(mut log: logbuffer.LogBuffer) needs { logsink.LogSink } {
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max<i64>(std.time.wall_ns(), 0i64).to_u64() / 1_000_000u64
+}
+
+priv fn log_entry(mut journal: Journal, entry: logline.Entry) needs { std.sys.Clock } {
+    if !loglevel.passes(journal.threshold, entry.level) { return }
+    let now = wall_ms()
+    journal.lines.push(logline.line(entry, now), now)
+}
+
+priv fn report(mut journal: Journal, operation: str, kind: std.sys.IoKind) needs { std.sys.Clock } {
+    log_entry(mut journal, activity.entry(.SystemError { operation: operation.clone(), error: kind.message() }))
+}
+
+priv fn flush_log(mut journal: Journal) needs { std.sys.Clock, logsink.LogSink } {
     loop {
-        let piece = log.front(LOG_PIECE)
+        let piece = journal.lines.front(LOG_PIECE)
         if piece.is_empty() { break }
         match logsink.LogSink.write(piece.view_of()) {
             .Took { bytes } => {
                 if bytes == 0u64 { break }
-                log.written(bytes)
+                journal.lines.written(bytes, wall_ms())
             }
             .Lost => {
-                log.lost(piece.len())
+                journal.lines.lost(piece.len())
                 break
             }
         }

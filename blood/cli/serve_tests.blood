@@ -1,14 +1,14 @@
 namespace w
 
 priv fn accepted(words: Vec<str>) -> server.Settings {
-    match move parse_command(words.view_of(), .Some("secret")) {
+    match move parse_command(words.view_of(), .Some("secret"), .None) {
         .Serve { settings } => move settings,
-        _ => server.Settings { port: server.Port(1u16), domain: server.Domain("refused"), client_ip: .ForwardedFor, token: server.Token("refused") },
+        _ => server.Settings { port: server.Port(1u16), domain: server.Domain("refused"), client_ip: .ForwardedFor, token: server.Token("refused"), log_level: .Silent },
     }
 }
 
 priv fn refusal(words: Vec<str>, token: Option<str>) -> str {
-    match parse_command(words.view_of(), token) {
+    match parse_command(words.view_of(), token, .None) {
         .Refused { refusal } => refusal.message(),
         _ => "accepted",
     }
@@ -122,4 +122,33 @@ test "an empty token is refused" {
     let reason = refusal(words, .Some(""))
 
     assert reason == "error: W_SHARE_TOKEN must not be empty"
+}
+
+priv fn threshold(name: Option<str>) -> Option<loglevel.Threshold> {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+    match move parse_command(words.view_of(), .Some("secret"), name) {
+        .Serve { settings } => .Some(settings.log_level),
+        _ => .None,
+    }
+}
+
+test "without a level, or with an empty one, the server logs from info" {
+    assert threshold(.None) == .Some(loglevel.Threshold.From { lowest: .Info })
+    assert threshold(.Some("")) == .Some(loglevel.Threshold.From { lowest: .Info })
+}
+
+test "the level sets the lowest line that is logged" {
+    assert threshold(.Some("warn")) == .Some(loglevel.Threshold.From { lowest: .Warn })
+    assert threshold(.Some("silent")) == .Some(loglevel.Threshold.Silent)
+}
+
+test "an unknown level is refused without repeating it" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let reason = match parse_command(words.view_of(), .Some("secret"), .Some("loud")) {
+        .Refused { refusal } => refusal.message(),
+        _ => "accepted",
+    }
+
+    assert reason == "error: LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal, silent"
 }

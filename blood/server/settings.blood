@@ -11,6 +11,7 @@ pub struct Settings {
     pub domain: Domain,
     pub client_ip: access.ClientIpSource,
     pub token: Token,
+    pub log_level: loglevel.Threshold,
 }
 
 pub struct ServeError {

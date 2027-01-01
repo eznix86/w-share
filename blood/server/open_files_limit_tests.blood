@@ -29,6 +29,6 @@ test "a server short of open files says both numbers" {
         let server = started_with(Limits.fitting(256u64))?
         defer close_server(move server)
 
-        assert Logged.text().contains("wshare-server: 256 open files allowed, at most 192 connections\n")
+        assert Logged.text().contains("\"event\":\"open_files_limited\",\"open_files\":256,\"connections\":192,")
     }
 }

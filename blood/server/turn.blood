@@ -62,7 +62,7 @@ priv fn catch_up(mut server: Server, since_ns: u64) needs { Sessions, std.sys.Ne
 priv fn time_until_due(server: Server, now: u64) -> u64 {
     if !server.unsent.is_empty() || !server.resumes.is_empty() { return 0u64 }
     let due = server.last_tick_ns + TICK_NS
-    if server.log.has_pending() { due = std.num.min<u64>(due, now + LOG_RETRY_NS) }
+    if server.log.lines.has_pending() { due = std.num.min<u64>(due, now + LOG_RETRY_NS) }
     if server.accept_resume_ns is .Some(resume) { due = std.num.min<u64>(due, resume) }
     if server.deadlines.next_due() is .Some(first) { due = std.num.min<u64>(due, first) }
     if server.stage is .Stopping { until_ns } { due = std.num.min<u64>(due, until_ns) }

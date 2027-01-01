@@ -1,0 +1,29 @@
+namespace logline
+
+priv fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        push_escaped(mut out, c)
+    }
+    out.push("\"")
+    out
+}
+
+priv fn push_escaped(mut out: str, c: std.text.Char) {
+    let scalar: u32 = c
+    match scalar {
+        8u32 => out.push("\\b"),
+        9u32 => out.push("\\t"),
+        10u32 => out.push("\\n"),
+        12u32 => out.push("\\f"),
+        13u32 => out.push("\\r"),
+        34u32 => out.push("\\\""),
+        92u32 => out.push("\\\\"),
+        _ => if visible.steers_the_terminal(scalar) {
+            let units: Vec<u8> = [(scalar >> 8u32).to_u8(), (scalar & 255u32).to_u8()]
+            out.push("\\u${std.enc.hex_str(units.view_of())}")
+        } else {
+            std.text.push_char(mut out, c)
+        },
+    }
+}

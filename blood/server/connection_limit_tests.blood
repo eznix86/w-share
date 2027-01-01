@@ -1,8 +1,8 @@
 namespace server
 
-priv const REACHED: str = "wshare-server: connection limit of 2 reached"
+priv const REACHED: str = "\"event\":\"connection_limit_reached\",\"limit\":2,"
 
-priv const BELOW: str = "wshare-server: below the connection limit again"
+priv const BELOW: str = "\"event\":\"connection_limit_cleared\""
 
 priv fn two_connections() -> Limits {
     let limits = Limits.standard()

@@ -22,6 +22,7 @@ export async function startNative(): Promise<NativeServer> {
     httpUrl: `http://127.0.0.1:${port}`,
     wsUrl: `ws://127.0.0.1:${port}`,
     hostOf: (name) => `${name}.${domain}`,
+    stdout: program.stdout,
     stop: () => program.stop(),
     pid: program.child.pid,
     program,

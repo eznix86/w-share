@@ -28,7 +28,7 @@ test "an unknown subdomain is the 404 page and is logged without the query" {
     let outputs = feed(mut d, 1u64, get("nobody.share.test", "/x?token=abc", ""))
 
     assert sent_to(outputs, 1u64).starts_with("HTTP/1.1 404 \r\n")
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"subdomain_not_found\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"nobody\",\"path\":\"/x\"}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"subdomain_not_found\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"nobody\",\"path\":\"/x\",\"msg\":\"Tunnel subdomain not found\"}\n"
 }
 
 test "a request for a tunnel reaches it with the forwarded headers" {

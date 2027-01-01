@@ -7,7 +7,7 @@ test "a forwarded request is logged with its ids and without query, headers or b
 
     let outputs = feed(mut d, 2u64, request)
 
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"request_forwarded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"POST\",\"path\":\"/pay\"}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"request_forwarded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"POST\",\"path\":\"/pay\",\"msg\":\"Request forwarded to tunnel client\"}\n"
 }
 
 test "a completed request is logged with its status and duration" {
@@ -17,7 +17,7 @@ test "a completed request is logged with its status and duration" {
 
     let outputs = reply(mut d, id, "hello")
 
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"request_completed\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\"duration_ms\":25}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"request_completed\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\"duration_ms\":25,\"msg\":\"Request completed\"}\n"
 }
 
 test "a trusted proxy names the client in the log" {

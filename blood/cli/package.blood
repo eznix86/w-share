@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }
+        Dep { name: "loglevel", caps: [] }
         Dep { name: "completion", caps: [] }
         Dep { name: "removal_plan", caps: [] }
         Dep { name: "uninstall", caps: [.Env, .Fs, .Process] }

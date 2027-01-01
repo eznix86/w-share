@@ -36,7 +36,7 @@ priv fn pause_accepting(mut server: Server, kind: std.sys.IoKind) needs { std.sy
     server.accept_resume_ns = .Some(std.sys.Clock.now() + ACCEPT_PAUSE_NS)
 }
 
-priv fn resume_accepting(mut server: Server, now: u64) needs { std.sys.Poll } {
+priv fn resume_accepting(mut server: Server, now: u64) needs { std.sys.Poll, std.sys.Clock } {
     let .Some(resume) = server.accept_resume_ns else { return }
     if now < resume { return }
     let .Some(listener) = server.listener else { return }
@@ -55,12 +55,12 @@ priv fn resume_accepting(mut server: Server, now: u64) needs { std.sys.Poll } {
 priv fn admit_or_refuse(mut server: Server, move socket: std.os.Fd) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } {
     server.starved = false
     if server.table.len() < server.limits.connections {
-        if server.full { server.log.push("wshare-server: below the connection limit again") }
+        if server.full { log_entry(mut server.log, activity.entry(.ConnectionLimitCleared { limit: server.limits.connections })) }
         server.full = false
         admit(mut server, move socket)
         return
     }
-    if !server.full { server.log.push("wshare-server: connection limit of ${server.limits.connections} reached") }
+    if !server.full { log_entry(mut server.log, activity.entry(.ConnectionLimitReached { limit: server.limits.connections })) }
     server.full = true
     let .Some(victim) = gives_room(server) else {
         std.sys.Net.close_quiet(move socket)

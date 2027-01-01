@@ -88,7 +88,7 @@ test "a tunnel that disconnects frees its name and is logged once" {
     let first = leaves(mut d, 1u64)
     let second = leaves(mut d, 1u64)
 
-    assert logs(first) == "{\"level\":\"info\",\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\"}\n"
+    assert logs(first) == "{\"level\":30,\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"msg\":\"Tunnel disconnected\"}\n"
     assert second.len() == 0u64
     assert held(d, 5u64) == 0u64
 }

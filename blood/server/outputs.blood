@@ -12,7 +12,7 @@ priv fn apply_outputs(mut server: Server) needs { Sessions, std.sys.Net, std.sys
             .Some(output) => match move output {
                 .Send { to, bytes } => queue_send(mut server, to.serial, move bytes),
                 .Finish { connection } => begin_finish(mut server, connection.serial),
-                .Log { line } => server.log.push(line),
+                .Log { entry } => log_entry(mut server.log, entry),
                 .Proven { connection } => server.probation.leave(connection.serial),
                 .Registered { connection } => mark_tunnel(mut server, connection.serial),
                 .Idle { connection } => mark_between_requests(mut server, connection.serial),

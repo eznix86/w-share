@@ -228,7 +228,7 @@ test.each([
 
   const out = await lines({ rule: `%${rule}`, port: server.port, send: 64 * MIB });
 
-  const accepted = Number(/ accepted=(\d+) /.exec(out[0])?.[1]);
+  const accepted = Number(/ accepted=(\d+) /.exec(out.join("\n"))?.[1]);
   expect(out).toEqual([`1 ${rule} received=0 same=true accepted=${accepted} end=finished`]);
   expect(accepted).toBeLessThan(64 * MIB);
   await server.ended();

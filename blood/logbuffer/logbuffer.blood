@@ -20,8 +20,8 @@ pub fn LogBuffer.holding(capacity: u64) -> LogBuffer {
     LogBuffer { queued: outbox.Outbox.new(), capacity, dropped: 0u64, report: .None }
 }
 
-pub fn LogBuffer.push(mut log: LogBuffer, line: str) {
-    log.report_dropped()
+pub fn LogBuffer.push(mut log: LogBuffer, line: str, at_ms: u64) {
+    log.report_dropped(at_ms)
     if log.unreported() > 0u64 || !log.append(line) { log.dropped += 1u64 }
 }
 
@@ -33,7 +33,7 @@ pub fn LogBuffer.has_pending(log: LogBuffer) -> bool {
     !log.queued.is_empty()
 }
 
-pub fn LogBuffer.written(mut log: LogBuffer, count: u64) {
+pub fn LogBuffer.written(mut log: LogBuffer, count: u64, at_ms: u64) {
     log.queued.advance(count)
     if log.report is .Some(report) {
         if count >= report.ends_in {
@@ -43,7 +43,7 @@ pub fn LogBuffer.written(mut log: LogBuffer, count: u64) {
             log.report = .Some(report.after(count))
         }
     }
-    log.report_dropped()
+    log.report_dropped(at_ms)
 }
 
 pub fn LogBuffer.lost(mut log: LogBuffer, count: u64) {
@@ -72,10 +72,10 @@ priv fn LogBuffer.unreported(log: LogBuffer) -> u64 {
     log.dropped
 }
 
-priv fn LogBuffer.report_dropped(mut log: LogBuffer) {
+priv fn LogBuffer.report_dropped(mut log: LogBuffer, at_ms: u64) {
     if log.report is .Some(_) || log.dropped == 0u64 { return }
     let starts_in = log.queued.queued()
-    if log.append("wshare-server: log lines dropped: ${log.dropped}") {
+    if log.append(logline.line(activity.entry(.LogLinesDropped { count: log.dropped }), at_ms)) {
         log.report = .Some(Report { starts_in, ends_in: log.queued.queued(), count: log.dropped })
     }
 }

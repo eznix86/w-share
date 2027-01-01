@@ -79,12 +79,18 @@ priv fn finished(outputs: Vec<Output>, serial: u64) -> bool {
 priv fn logs(outputs: Vec<Output>) -> str {
     let out: str = ""
     for output in outputs {
-        if output is .Log { line } {
-            out.push(line)
+        if output is .Log { entry } {
+            out.push(untimed(logline.line(entry, 0u64)))
             out.push("\n")
         }
     }
     out
+}
+
+priv fn untimed(line: str) -> str {
+    let time = "\"time\":\"1970-01-01T00:00:00.000Z\","
+    let at = std.text.find(line, time) ?? 0u64
+    "${line[0u64..at]}${line[at + time.len()..line.len()]}"
 }
 
 priv fn get(host: str, path: str, headers: str) -> str {

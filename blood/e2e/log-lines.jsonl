@@ -1,0 +1,24 @@
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"auth_check_succeeded","client_ip":"203.0.113.6","msg":"Tunnel auth check succeeded"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"request_completed","client_ip":"203.0.113.10","subdomain":"fixture-name","request_id":"0123456789ab","method":"GET","path":"/page","status":200,"duration_ms":0,"msg":"Request completed"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"request_forwarded","client_ip":"203.0.113.10","subdomain":"fixture-name","request_id":"0123456789ab","method":"GET","path":"/page","msg":"Request forwarded to tunnel client"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"root_not_found","client_ip":"203.0.113.1","path":"/nothing-here","msg":"Root path not found"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"server_started","port":8080,"domain":"share.test","msg":"Server started"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"subdomain_not_found","client_ip":"203.0.113.2","subdomain":"nobody","path":"/x","msg":"Tunnel subdomain not found"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"tunnel_disconnected","client_ip":"203.0.113.5","msg":"Tunnel disconnected"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"tunnel_disconnected","client_ip":"203.0.113.6","msg":"Tunnel disconnected"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"tunnel_disconnected","client_ip":"203.0.113.7","msg":"Tunnel disconnected"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"tunnel_disconnected","client_ip":"203.0.113.9","subdomain":"fixture-name","msg":"Tunnel disconnected"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"tunnel_registered","client_ip":"203.0.113.9","subdomain":"fixture-name","url":"https://fixture-name.share.test","msg":"Tunnel registered"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"ws_proxy_upgraded","client_ip":"127.0.0.1","subdomain":"fixture-name","request_id":"0123456789ab","path":"/live","msg":"Browser WebSocket upgraded, proxy opened to tunnel"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_accepted","client_ip":"203.0.113.5","msg":"WebSocket upgraded"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_accepted","client_ip":"203.0.113.6","msg":"WebSocket upgraded"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_accepted","client_ip":"203.0.113.7","msg":"WebSocket upgraded"}
+{"level":30,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_accepted","client_ip":"203.0.113.9","msg":"WebSocket upgraded"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_auth_failed","client_ip":"203.0.113.7","msg":"WebSocket auth failed"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_auth_rate_limited","client_ip":"203.0.113.7","msg":"WebSocket auth rate limited"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_invalid_message","client_ip":"203.0.113.5","msg":"Invalid WebSocket message"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_origin_rejected","client_ip":"203.0.113.4","origin":"https://elsewhere.test","msg":"WebSocket origin rejected"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_response_from_unregistered_client","client_ip":"203.0.113.5","msg":"Response from unregistered client"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_failed","client_ip":"203.0.113.3","msg":"WebSocket upgrade failed"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_failed","client_ip":"203.0.113.8","msg":"WebSocket upgrade failed"}
+{"level":40,"time":"2027-01-01T00:00:00.000Z","event":"ws_upgrade_rate_limited","client_ip":"203.0.113.8","msg":"WebSocket upgrade rate limited"}

@@ -60,10 +60,10 @@ priv layer LimitedPoll: std.sys.Poll needs { std.sys.Poll, Room } {
 
 priv layer Refusing: std.sys.Stdio {
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0u64 }
-    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { () }
-    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {
-        fail std.sys.io_of(std.os.EPIPE, "<stderr>")
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.EPIPE, "<stdout>")
     }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { () }
     fn eprintln(_s: str) { () }
     fn is_tty(_fd: i32) -> bool { false }
 }
@@ -77,27 +77,27 @@ priv layer Narrow = {
 
 test "nothing is written to a stream that takes nothing" {
     provide { Narrow } {
-        provide { LogSink.StandardError } {
+        provide { LogSink.StandardOutput } {
             let bytes = Vec.filled(1_000u64, 'x')
 
             let written = LogSink.write(bytes.view_of())
 
             assert written == .Took { bytes: 0u64 }
-            assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+            assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
         }
     }
 }
 
 test "writing stops when the stream takes no more" {
     provide { Narrow } {
-        provide { LogSink.StandardError } {
+        provide { LogSink.StandardOutput } {
             Room.leave(2u64)
             let bytes = Vec.filled(2_000u64, 'x')
 
             let written = LogSink.write(bytes.view_of())
 
             assert written == .Took { bytes: 2u64 * PIECE }
-            assert std.sys.Stdio.Capture.stderr_bytes().len() == 2u64 * PIECE
+            assert std.sys.Stdio.Capture.stdout_bytes().len() == 2u64 * PIECE
         }
     }
 }
@@ -105,7 +105,7 @@ test "writing stops when the stream takes no more" {
 test "a stream that cannot be polled never blocks and takes everything" {
     provide { Narrow } {
         Room.refuse_registration()
-        provide { LogSink.StandardError } {
+        provide { LogSink.StandardOutput } {
             let bytes = Vec.filled(2_000u64, 'x')
 
             let written = LogSink.write(bytes.view_of())
@@ -117,7 +117,7 @@ test "a stream that cannot be polled never blocks and takes everything" {
 
 test "the stream is watched with one poller for all writes" {
     provide { Narrow } {
-        provide { LogSink.StandardError } {
+        provide { LogSink.StandardOutput } {
             Room.leave(4u64)
             let bytes = Vec.filled(10u64, 'x')
 
@@ -132,7 +132,7 @@ test "the stream is watched with one poller for all writes" {
 test "a write that the stream refuses is lost" {
     provide { Narrow } {
         provide { Refusing } {
-            provide { LogSink.StandardError } {
+            provide { LogSink.StandardOutput } {
                 Room.leave(1u64)
                 let bytes = Vec.filled(10u64, 'x')
 

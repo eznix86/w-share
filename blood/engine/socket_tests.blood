@@ -16,7 +16,7 @@ test "a browser socket gets 101 and the tunnel hears of it with its headers" {
 
     assert sent_to(outputs, 2u64) == "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${ACCEPT_LINE}\r\n"
     assert messages_to(outputs, 1u64) == "{\"type\":\"ws-proxy-open\",\"id\":\"r1\",\"path\":\"/live?room=1\",\"headers\":{\"sec-websocket-version\":\"13\",\"sec-websocket-key\":\"dGhlIHNhbXBsZSBub25jZQ==\",\"x-forwarded-host\":\"alpha.share.test\",\"x-forwarded-proto\":\"http\",\"x-forwarded-port\":\"80\"}}\n"
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"ws_proxy_upgraded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"path\":\"/live\"}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"ws_proxy_upgraded\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"path\":\"/live\",\"msg\":\"Browser WebSocket upgraded, proxy opened to tunnel\"}\n"
 }
 
 test "the first offered subprotocol is accepted" {

@@ -1,0 +1,42 @@
+namespace loglevel
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Level { Trace, Debug, Info, Warn, Error, Fatal }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Threshold {
+    From { lowest: Level },
+    Silent,
+}
+
+pub fn Level.number(level: Level) -> u64 {
+    match level {
+        .Trace => 10u64,
+        .Debug => 20u64,
+        .Info => 30u64,
+        .Warn => 40u64,
+        .Error => 50u64,
+        .Fatal => 60u64,
+    }
+}
+
+pub fn threshold_named(name: str) -> Option<Threshold> {
+    if name == "silent" { return .Some(.Silent) }
+    let lowest: Level = match std.text.ascii_lower_str(name) {
+        "trace" => .Trace,
+        "debug" => .Debug,
+        "info" => .Info,
+        "warn" => .Warn,
+        "error" => .Error,
+        "fatal" => .Fatal,
+        _ => return .None,
+    }
+    .Some(.From { lowest })
+}
+
+pub fn passes(threshold: Threshold, level: Level) -> bool {
+    match threshold {
+        .From { lowest } => level.number() >= lowest.number(),
+        .Silent => false,
+    }
+}

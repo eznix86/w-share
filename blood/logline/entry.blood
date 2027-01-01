@@ -1,0 +1,28 @@
+namespace logline
+
+@derive(std.Eq)
+pub enum Value {
+    Text { text: str },
+    Number { number: u64 },
+}
+
+@derive(std.Eq)
+pub struct Field {
+    pub name: str,
+    pub value: Value,
+}
+
+@derive(std.Eq)
+pub struct Entry {
+    pub level: loglevel.Level,
+    pub fields: Vec<Field>,
+    pub msg: str,
+}
+
+pub fn text_field(name: str, text: str) -> Field {
+    Field { name: name.clone(), value: .Text { text: text.clone() } }
+}
+
+pub fn number_field(name: str, number: u64) -> Field {
+    Field { name: name.clone(), value: .Number { number } }
+}

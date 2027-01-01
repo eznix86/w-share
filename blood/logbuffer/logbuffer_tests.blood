@@ -6,9 +6,13 @@ priv fn read_all(mut log: LogBuffer) -> str {
         let piece = log.front(7u64)
         if piece.is_empty() { break }
         written.push_bytes(piece.view_of())
-        log.written(piece.len())
+        log.written(piece.len(), 0u64)
     }
     std.text.from_utf8(written) ?? "not text"
+}
+
+priv fn dropped(count: u64) -> str {
+    "{\"level\":50,\"time\":\"1970-01-01T00:00:00.000Z\",\"event\":\"log_lines_dropped\",\"count\":$count,\"msg\":\"Log lines dropped\"}"
 }
 
 priv fn line_of(length: u64) -> str {
@@ -18,8 +22,8 @@ priv fn line_of(length: u64) -> str {
 test "lines come out in order, each with its line break" {
     let log = LogBuffer.holding(CAPACITY)
 
-    log.push("first")
-    log.push("second")
+    log.push("first", 0u64)
+    log.push("second", 0u64)
 
     assert read_all(mut log) == "first\nsecond\n"
 }
@@ -27,7 +31,7 @@ test "lines come out in order, each with its line break" {
 test "a line that fills the buffer exactly is kept" {
     let log = LogBuffer.holding(CAPACITY)
 
-    log.push(line_of(CAPACITY - 1u64))
+    log.push(line_of(CAPACITY - 1u64), 0u64)
 
     assert log.front(std.u64.MAX).len() == CAPACITY
 }
@@ -35,47 +39,47 @@ test "a line that fills the buffer exactly is kept" {
 test "a line one byte too long is dropped and reported" {
     let log = LogBuffer.holding(CAPACITY)
 
-    log.push(line_of(CAPACITY))
-    log.push("next")
+    log.push(line_of(CAPACITY), 0u64)
+    log.push("next", 0u64)
 
-    assert read_all(mut log) == "wshare-server: log lines dropped: 1\nnext\n"
+    assert read_all(mut log) == "${dropped(1u64)}\nnext\n"
 }
 
 test "dropped lines are counted and written as one line once there is room" {
-    let log = LogBuffer.holding(64u64)
-    log.push(line_of(60u64))
-    log.push("lost one")
-    log.push("lost two")
+    let log = LogBuffer.holding(155u64)
+    log.push(line_of(150u64), 0u64)
+    log.push("lost one", 0u64)
+    log.push("lost two", 0u64)
 
     let written = read_all(mut log)
 
-    assert written == "${line_of(60u64)}\nwshare-server: log lines dropped: 2\n"
+    assert written == "${line_of(150u64)}\n${dropped(2u64)}\n"
 }
 
 test "no line passes a drop that is not yet reported" {
-    let log = LogBuffer.holding(64u64)
-    log.push(line_of(60u64))
-    log.push("lost")
+    let log = LogBuffer.holding(155u64)
+    log.push(line_of(150u64), 0u64)
+    log.push("lost", 0u64)
 
-    log.push("ok")
+    log.push("ok", 0u64)
 
-    assert read_all(mut log) == "${line_of(60u64)}\nwshare-server: log lines dropped: 2\n"
+    assert read_all(mut log) == "${line_of(150u64)}\n${dropped(2u64)}\n"
 }
 
 test "lines that could not be written are counted as dropped" {
     let log = LogBuffer.holding(CAPACITY)
-    log.push("first")
-    log.push("second")
+    log.push("first", 0u64)
+    log.push("second", 0u64)
 
     log.lost(log.front(CAPACITY).len())
-    log.push("third")
+    log.push("third", 0u64)
 
-    assert read_all(mut log) == "wshare-server: log lines dropped: 2\nthird\n"
+    assert read_all(mut log) == "${dropped(2u64)}\nthird\n"
 }
 
 test "lines that could not be written leave nothing pending" {
     let log = LogBuffer.holding(CAPACITY)
-    log.push("first")
+    log.push("first", 0u64)
 
     log.lost(6u64)
 
@@ -84,25 +88,25 @@ test "lines that could not be written leave nothing pending" {
 
 test "a count whose report could not be written is reported again" {
     let log = LogBuffer.holding(CAPACITY)
-    log.push("first")
-    log.push("second")
+    log.push("first", 0u64)
+    log.push("second", 0u64)
     log.lost(log.front(CAPACITY).len())
-    log.push("third")
+    log.push("third", 0u64)
     log.lost(log.front(CAPACITY).len())
 
-    log.push("fourth")
+    log.push("fourth", 0u64)
 
-    assert read_all(mut log) == "wshare-server: log lines dropped: 3\nfourth\n"
+    assert read_all(mut log) == "${dropped(3u64)}\nfourth\n"
 }
 
 test "a report that was written is not counted again" {
     let log = LogBuffer.holding(CAPACITY)
-    log.push("first")
+    log.push("first", 0u64)
     log.lost(log.front(CAPACITY).len())
-    log.push("second")
+    log.push("second", 0u64)
     let _ = read_all(mut log)
 
-    log.push("third")
+    log.push("third", 0u64)
 
     assert read_all(mut log) == "third\n"
 }

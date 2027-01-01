@@ -24,7 +24,7 @@ pub fn character(c: std.text.Char) -> str {
     "\\u{${std.enc.hex_str(bytes.view_of())}}"
 }
 
-priv fn steers_the_terminal(scalar: u32) -> bool {
+pub fn steers_the_terminal(scalar: u32) -> bool {
     scalar < 32u32
         || (scalar >= 127u32 && scalar <= 159u32)
         || scalar == 1564u32

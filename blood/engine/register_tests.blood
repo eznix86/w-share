@@ -7,7 +7,7 @@ test "a requested name is registered with its public URL" {
     let outputs = register_as(mut d, 1u64, "Alpha")
 
     assert messages_to(outputs, 1u64) == "{\"type\":\"registered\",\"subdomain\":\"alpha\",\"url\":\"https://alpha.share.test\"}\n"
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"tunnel_registered\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"url\":\"https://alpha.share.test\"}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"tunnel_registered\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"url\":\"https://alpha.share.test\",\"msg\":\"Tunnel registered\"}\n"
 }
 
 test "without a name the tunnel gets the name that Names gave" {

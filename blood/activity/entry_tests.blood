@@ -1,0 +1,57 @@
+namespace activity
+
+priv fn written(event: Event) -> str {
+    let full = logline.line(entry(event), 0u64)
+    let time = "\"time\":\"1970-01-01T00:00:00.000Z\","
+    let at = std.text.find(full, time) ?? 0u64
+    "${full[0u64..at]}${full[at + time.len()..full.len()]}"
+}
+
+test "an event names its level, event, client address and message" {
+    let event: Event = .UpgradeAccepted { client_ip: "203.0.113.7" }
+
+    let line = written(event)
+
+    assert line == "{\"level\":30,\"event\":\"ws_upgrade_accepted\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket upgraded\"}"
+}
+
+test "a refusal is a warning" {
+    let event: Event = .AuthFailed { client_ip: "203.0.113.7" }
+
+    let line = written(event)
+
+    assert line == "{\"level\":40,\"event\":\"ws_auth_failed\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket auth failed\"}"
+}
+
+test "text from outside is escaped in a log line" {
+    let event: Event = .OriginRejected { client_ip: "203.0.113.7", origin: "\"}\tx\nnext" }
+
+    let line = written(event)
+
+    assert line.contains("\"origin\":\"\\\"}\\tx\\nnext\"")
+    assert !line.contains("\n")
+}
+
+test "a tunnel without a name disconnects without a subdomain field" {
+    let event: Event = .TunnelDisconnected { client_ip: "203.0.113.7", subdomain: .None }
+
+    let line = written(event)
+
+    assert line == "{\"level\":30,\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"msg\":\"Tunnel disconnected\"}"
+}
+
+test "a completed request ends with its status and duration" {
+    let request = Request { client_ip: "203.0.113.7", subdomain: "alpha", request_id: "r1", method: "GET", path: "/" }
+
+    let line = written(.RequestCompleted { request: move request, status: 200u16, duration_ms: 25u64 })
+
+    assert line == "{\"level\":30,\"event\":\"request_completed\",\"client_ip\":\"203.0.113.7\",\"subdomain\":\"alpha\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\"duration_ms\":25,\"msg\":\"Request completed\"}"
+}
+
+test "a system error of the server itself is an error line without a client" {
+    let event: Event = .SystemError { operation: "cannot close the poller", error: "bad descriptor" }
+
+    let line = written(event)
+
+    assert line == "{\"level\":50,\"event\":\"system_error\",\"operation\":\"cannot close the poller\",\"error\":\"bad descriptor\",\"msg\":\"System error\"}"
+}

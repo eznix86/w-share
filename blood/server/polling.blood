@@ -48,7 +48,7 @@ priv fn change_interest(mut poller: std.sys.Poller, socket: std.os.Fd, serial: u
     }
 }
 
-priv fn report_unpollable(mut server: Server, what: str, kind: std.sys.IoKind) {
+priv fn report_unpollable(mut server: Server, what: str, kind: std.sys.IoKind) needs { std.sys.Clock } {
     if !server.unpollable { report(mut server.log, what, kind) }
     server.unpollable = true
 }

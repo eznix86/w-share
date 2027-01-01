@@ -25,4 +25,10 @@ pub enum Event {
     ProxyUpgraded { client_ip: str, subdomain: str, request_id: str, path: str },
     RequestForwarded { request: Request },
     RequestCompleted { request: Request, status: u16, duration_ms: u64 },
+    ServerStarted { port: u16, domain: str },
+    SystemError { operation: str, error: str },
+    LogLinesDropped { count: u64 },
+    ConnectionLimitReached { limit: u64 },
+    ConnectionLimitCleared { limit: u64 },
+    OpenFilesLimited { open_files: u64, connections: u64 },
 }

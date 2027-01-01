@@ -1,5 +1,9 @@
 namespace server
 
+priv fn saying(words: str) -> logline.Entry {
+    logline.Entry { level: .Info, fields: [], msg: words.clone() }
+}
+
 priv struct LogState {
     bytes: Vec<u8> = [],
     blocked: bool = false,

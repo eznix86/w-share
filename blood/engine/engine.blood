@@ -15,7 +15,7 @@ pub struct ConnectionId {
 pub enum Output {
     Send { to: ConnectionId, bytes: Vec<u8> },
     Finish { connection: ConnectionId },
-    Log { line: str },
+    Log { entry: logline.Entry },
     Proven { connection: ConnectionId },
     Registered { connection: ConnectionId },
     Idle { connection: ConnectionId },

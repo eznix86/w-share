@@ -16,7 +16,7 @@ pub fn run(words: Vec<str>) -> u8 needs { releases.Releases, installed_version.I
 }
 
 priv fn run_within(words: Vec<str>, open_files_allowed: u64) -> u8 needs { releases.Releases, installed_version.InstalledVersion, installer.Installer, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Fs, std.sys.Process, server.Peers } {
-    match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE)) {
+    match move parse_command(words.view_of(), std.sys.Env.var(TOKEN_VARIABLE), std.sys.Env.var(LOG_LEVEL_VARIABLE)) {
         .Help { topic } => print(help_text(topic)),
         .Version { format } => print(version_text(format)),
         .Completion { shell } => print_exact(completion.script(shell)),

@@ -1,0 +1,23 @@
+namespace logline
+
+pub const MAX_VALUE_BYTES: u64 = 2_048u64
+
+pub const CUT_MARK: str = "[cut]"
+
+pub fn line(entry: Entry, at_ms: u64) -> str {
+    let out = "{\"level\":${entry.level.number()},\"time\":\"${timestamp(at_ms)}\""
+    for field in entry.fields {
+        out.push(",${quoted(field.name)}:")
+        match field.value {
+            .Text { text } => out.push(quoted(shortened(text))),
+            .Number { number } => out.push("$number"),
+        }
+    }
+    out.push(",\"msg\":${quoted(entry.msg)}}")
+    out
+}
+
+priv fn shortened(text: str) -> str {
+    if text.len() <= MAX_VALUE_BYTES { return text.clone() }
+    "${text[0u64..text.floor_char_boundary(MAX_VALUE_BYTES)]}$CUT_MARK"
+}

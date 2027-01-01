@@ -1,0 +1,44 @@
+namespace loglevel
+
+test "each level name has the number that pino writes" {
+    let names: Vec<str> = ["trace", "debug", "info", "warn", "error", "fatal"]
+    let numbers: Vec<u64> = []
+
+    for name in names {
+        if threshold_named(name) is .Some(.From { lowest }) { numbers.push(lowest.number()) }
+    }
+
+    let expected: Vec<u64> = [10u64, 20u64, 30u64, 40u64, 50u64, 60u64]
+    assert numbers == expected
+}
+
+test "a level name is read in any case" {
+    let found = threshold_named("WaRn")
+
+    assert found == .Some(.From { lowest: .Warn })
+}
+
+test "silent is read only as it is written" {
+    assert threshold_named("silent") == .Some(.Silent)
+    assert threshold_named("SILENT") == .None
+}
+
+test "a name that pino does not know is not a level" {
+    let names: Vec<str> = ["", "warning", "verbose", " info", "30"]
+
+    for name in names {
+        assert threshold_named(name) == .None
+    }
+}
+
+test "a line at the threshold or above it passes" {
+    let threshold: Threshold = .From { lowest: .Warn }
+
+    assert passes(threshold, .Warn)
+    assert passes(threshold, .Error)
+    assert !passes(threshold, .Info)
+}
+
+test "nothing passes when silent" {
+    assert !passes(.Silent, .Fatal)
+}

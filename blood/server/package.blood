@@ -10,6 +10,9 @@ Package {
         Dep { name: "idle_order", caps: [] }
         Dep { name: "deadlines", caps: [] }
         Dep { name: "logbuffer", caps: [] }
+        Dep { name: "loglevel", caps: [] }
+        Dep { name: "logline", caps: [] }
+        Dep { name: "activity", caps: [] }
         Dep { name: "logsink", caps: [.Net, .Stdio] }
         Dep { name: "protocol", caps: [] }
         Dep { name: "access", caps: [] }

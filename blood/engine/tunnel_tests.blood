@@ -7,7 +7,7 @@ test "a tunnel upgrade is answered with 101 and logged" {
     let outputs = feed(mut d, 1u64, upgrade("share.test", "/ws"))
 
     assert sent_to(outputs, 1u64) == "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${ACCEPT_LINE}\r\n"
-    assert logs(outputs) == "{\"level\":\"info\",\"event\":\"ws_upgrade_accepted\",\"client_ip\":\"203.0.113.7\"}\n"
+    assert logs(outputs) == "{\"level\":30,\"event\":\"ws_upgrade_accepted\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket upgraded\"}\n"
 }
 
 test "the tunnel path is served on any host" {

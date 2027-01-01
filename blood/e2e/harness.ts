@@ -108,6 +108,7 @@ process.on("exit", () => {
 export type ChildProgram = {
   child: Bun.Subprocess<"pipe", "pipe", "pipe">;
   output: () => string;
+  stdout: () => string;
   stop: () => Promise<void>;
 };
 
@@ -120,6 +121,7 @@ export function startProgram(command: string[], env: Record<string, string>): Ch
     stderr: "pipe",
   });
   let tail = "";
+  let written = "";
 
   children.add(child);
 
@@ -128,7 +130,13 @@ export function startProgram(command: string[], env: Record<string, string>): Ch
       const decoder = new TextDecoder();
 
       for await (const chunk of stream) {
-        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-OUTPUT_TAIL_CHARS);
+        const text = decoder.decode(chunk, { stream: true });
+
+        tail = (tail + text).slice(-OUTPUT_TAIL_CHARS);
+
+        if (stream === child.stdout) {
+          written += text;
+        }
       }
     })();
   }
@@ -136,6 +144,7 @@ export function startProgram(command: string[], env: Record<string, string>): Ch
   return {
     child,
     output: () => tail,
+    stdout: () => written,
     async stop() {
       child.kill("SIGKILL");
       await withDeadline(child.exited, `process ${child.pid} to exit`);
@@ -150,6 +159,7 @@ export type ServerUnderTest = {
   httpUrl: string;
   wsUrl: string;
   hostOf: (name: string) => string;
+  stdout: () => string;
   stop: () => Promise<void>;
 };
 
@@ -179,6 +189,7 @@ export async function spawnServer(): Promise<ServerUnderTest> {
         httpUrl: `http://127.0.0.1:${port}`,
         wsUrl: `ws://127.0.0.1:${port}`,
         hostOf: (name) => `${name}.${domain}`,
+        stdout: program.stdout,
         stop: () => program.stop(),
       };
     }

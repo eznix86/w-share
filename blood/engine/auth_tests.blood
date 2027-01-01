@@ -48,7 +48,7 @@ test "a failed authentication never logs the token" {
 
     let outputs = auth_check(mut d, 1u64, WRONG)
 
-    assert logs(outputs) == "{\"level\":\"warn\",\"event\":\"ws_auth_failed\",\"client_ip\":\"203.0.113.7\"}\n{\"level\":\"info\",\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\"}\n"
+    assert logs(outputs) == "{\"level\":40,\"event\":\"ws_auth_failed\",\"client_ip\":\"203.0.113.7\",\"msg\":\"WebSocket auth failed\"}\n{\"level\":30,\"event\":\"tunnel_disconnected\",\"client_ip\":\"203.0.113.7\",\"msg\":\"Tunnel disconnected\"}\n"
 }
 
 test "after ten failures even the right token is rate limited" {

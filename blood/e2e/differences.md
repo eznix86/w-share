@@ -44,6 +44,12 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | `ws-proxy-data` with bad base64 or bad UTF-8 text | An empty frame, or U+FFFD | Not decided | not tested |
 | Unknown method such as `BREW` | 501 from Bun itself | Not decided | not tested |
 | Bare LF line ends | 505 | Not decided | not tested |
+| `path` in `request_forwarded`, `request_completed` and `ws_proxy_upgraded` | With the query string | Without it, a query can hold a secret | the suite asks for paths without a query |
+| Log value above 2,048 bytes | Written whole | Cut, then `[cut]` | not tested here, unit tests |
+| DEL, C1 controls, U+2028, U+2029 and marks that reorder text in a log value | Written as they are | Escaped as `\u....`, the value read back is the same | not tested here, unit tests |
+| Log lines of the server itself | None, the runtime prints errors as plain text | `system_error`, `log_lines_dropped`, `connection_limit_reached`, `connection_limit_cleared`, `open_files_limited` | not tested here, unit tests |
+| Stdout that takes nothing | Not looked at | Up to 1 MiB waits, then lines are dropped and counted. The server goes on | not tested here, unit tests |
+| Unknown `LOG_LEVEL` | Stack trace, exit code 1 | One line on stderr, exit code 1 | not tested here, unit tests |
 
 ## Local commands
 

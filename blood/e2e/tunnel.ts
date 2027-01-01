@@ -22,7 +22,15 @@ export function distinctClientAddress(): string {
   return `198.51.100.${nextClientAddress}`;
 }
 
-export type TunnelAddress = "distinct" | "loopback";
+export type TunnelAddress = "distinct" | "loopback" | { ip: string };
+
+function forwardedFor(address: TunnelAddress): Record<string, string> {
+  if (address === "loopback") {
+    return {};
+  }
+
+  return { "x-forwarded-for": address === "distinct" ? distinctClientAddress() : address.ip };
+}
 
 export class FakeTunnel {
   private readonly inbox = new Inbox<WireMessage>();
@@ -38,7 +46,7 @@ export class FakeTunnel {
   static async open(server: ServerUnderTest, options: { address?: TunnelAddress } = {}): Promise<FakeTunnel> {
     const address = options.address ?? "distinct";
     const socket = new WebSocket(`${server.wsUrl}/ws`, {
-      headers: address === "distinct" ? { "x-forwarded-for": distinctClientAddress() } : {},
+      headers: forwardedFor(address),
     });
     const tunnel = new FakeTunnel(socket);
     const opened = new Promise<void>((resolve, reject) => {

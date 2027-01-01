@@ -24,7 +24,7 @@ test "lines that wait for the log are tried again soon" {
         let server = started()?
         defer close_server(move server)
         Logged.block(true)
-        server.log.push("waiting")
+        log_entry(mut server.log, saying("waiting"))
         let before = std.sys.Clock.now()
 
         turns(mut server, 5u64)?
@@ -53,7 +53,7 @@ test "a log that takes nothing does not hold up the server" {
 
         assert served == "still served"
         assert !early
-        assert Logged.text().contains("kept for later\n")
+        assert Logged.text().contains("\"msg\":\"kept for later\"}\n")
     }
 }
 
@@ -62,13 +62,31 @@ test "lines that the log refuses are counted and do not hold up the server" {
         let server = started()?
         defer close_server(move server)
         Logged.cut(true)
-        server.log.push("lost")
+        log_entry(mut server.log, saying("lost"))
         turns(mut server, 1u64)?
         Logged.cut(false)
-        server.log.push("next")
+        log_entry(mut server.log, saying("next"))
 
         turns(mut server, 1u64)?
 
-        assert Logged.text().contains("wshare-server: log lines dropped: 1\nnext\n")
+        let after = std.text.split_views(Logged.text(), "\"event\":\"log_lines_dropped\",\"count\":1,\"msg\":\"Log lines dropped\"}\n")
+        assert after.len() == 2u64
+        assert after[1u64].ends_with("\"msg\":\"next\"}\n")
+    }
+}
+
+test "the level of the settings leaves out the lines below it" {
+    provide { Simulated } {
+        let listener = listen_on(0u16)?
+        let server = open_server(move listener, Limits.standard(), "share.test", .From { lowest: .Warn })?
+        defer close_server(move server)
+
+        log_entry(mut server.log, saying("ordinary"))
+        log_entry(mut server.log, activity.entry(.ConnectionLimitReached { limit: 2u64 }))
+        turns(mut server, 1u64)?
+
+        assert !Logged.text().contains("server_started")
+        assert !Logged.text().contains("ordinary")
+        assert Logged.text().contains("\"event\":\"connection_limit_reached\"")
     }
 }

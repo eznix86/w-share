@@ -140,7 +140,7 @@ priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output>
         outputs.push(.Finish { connection: engine.ConnectionId { serial: size(serial) } })
     }
     if argument(text, "log:") is .Some(line) {
-        outputs.push(.Log { line: line.clone() })
+        outputs.push(.Log { entry: saying(line) })
     }
     if argument(text, "stranger:") is .Some(reply) {
         outputs.push(.Send { to: engine.ConnectionId { serial: 999u64 }, bytes: std.bytes.of_str(reply) })
@@ -374,7 +374,7 @@ priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
 
 priv fn started_with(limits: Limits) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
     let listener = listen_on(0u16)?
-    open_server(move listener, limits)?
+    open_server(move listener, limits, "share.test", .From { lowest: .Info })?
 }
 
 priv fn turns(mut server: Server, count: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {

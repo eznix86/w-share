@@ -493,7 +493,7 @@ test "outputs for a connection that does not exist are dropped" {
     }
 }
 
-test "a log output is written to standard error" {
+test "a log output of the session is written as a line" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -504,11 +504,11 @@ test "a log output is written to standard error" {
 
         turns(mut server, 1u64)?
 
-        assert Logged.text().contains("a tunnel opened\n")
+        assert Logged.text().contains("\"msg\":\"a tunnel opened\"}\n")
     }
 }
 
-test "the server logs the port once it is ready" {
+test "the first line says that the server started on its port and domain" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
@@ -516,7 +516,8 @@ test "the server logs the port once it is ready" {
 
         let logged = Logged.text()
 
-        assert logged == "wshare-server: listening on 0.0.0.0:$port\n"
+        assert logged.starts_with("{\"level\":30,\"time\":\"")
+        assert logged.ends_with("Z\",\"event\":\"server_started\",\"port\":$port,\"domain\":\"share.test\",\"msg\":\"Server started\"}\n")
     }
 }
 

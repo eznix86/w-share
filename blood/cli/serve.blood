@@ -10,18 +10,18 @@ priv fn serve_shape() -> Shape {
     }
 }
 
-pub fn parse_serve(words: [str], token: Option<str>) -> Command {
+pub fn parse_serve(words: [str], token: Option<str>, log_level: Option<str>) -> Command {
     match read_arguments(serve_shape(), words) {
         .HelpWanted => .Help { topic: .Serve },
         .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "serve", mistake: move mistake } },
-        .Accepted { arguments } => match move settings_from(arguments, token) {
+        .Accepted { arguments } => match move settings_from(arguments, token, log_level) {
             .Ok(settings) => .Serve { settings: move settings },
             .Err(refusal) => .Refused { refusal: move refusal },
         },
     }
 }
 
-priv fn settings_from(arguments: Arguments, token: Option<str>) -> Result<server.Settings, Refusal> {
+priv fn settings_from(arguments: Arguments, token: Option<str>, log_level: Option<str>) -> Result<server.Settings, Refusal> {
     let .Some(domain) = arguments.value("--domain") else { return .Err(.MissingOption { option: "--domain", placeholder: "<domain>" }) }
     if !is_host_name(domain) { return .Err(.BadDomain) }
     let port = server.Port(protocol.DEFAULT_SERVER_PORT)
@@ -37,7 +37,14 @@ priv fn settings_from(arguments: Arguments, token: Option<str>) -> Result<server
     let .Some(secret) = token else { return .Err(.TokenMissing) }
     if secret.is_empty() { return .Err(.TokenEmpty) }
     if domain == secret { return .Err(.DomainIsToken) }
-    .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, token: server.Token(secret.clone()) })
+    let .Some(threshold) = threshold_of(log_level) else { return .Err(.BadLogLevel) }
+    .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, token: server.Token(secret.clone()), log_level: threshold })
+}
+
+priv fn threshold_of(log_level: Option<str>) -> Option<loglevel.Threshold> {
+    let name: str = log_level ?? ""
+    if name.is_empty() { return .Some(.From { lowest: .Info }) }
+    loglevel.threshold_named(name)
 }
 
 priv fn parse_port(text: str) -> Option<server.Port> {
