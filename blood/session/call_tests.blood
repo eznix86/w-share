@@ -9,16 +9,22 @@ test "a request starts a call to the local site" {
 }
 
 test "an ended call is answered to the server and shown once" {
+    provide { masks.Masks.Counting } {
     let session = started(Limits {})
+    let link = linked(server_link.Limits {})
     let _ = session.from_link(request("a", "/one"), moment(0u64))
 
-    let steps = session.call_ended(id("a"), received("hello"), moment(12u64))
+    let ended = session.call_ended(id("a"), received("hello"), moment(12u64))
     let again = session.call_ended(id("a"), received("hello"), moment(13u64))
+    let answered = kinds(ended)
+    let steps = delivered(mut session, mut link, move ended)
 
-    assert kinds(steps) == ["send response a 200", "show"]
+    assert answered == ["send response a 200"]
+    assert written(mut link).len() == 1u64
     assert shown(steps).starts_with("01:02:03 GET    /one ")
     assert shown(steps).ends_with("200   12ms 5b\n")
     assert again.len() == 0u64
+    }
 }
 
 test "a failed call is answered with 502" {
@@ -27,24 +33,28 @@ test "a failed call is answered with 502" {
 
     let steps = session.call_ended(id("a"), .Failed { failure: .CannotConnect }, moment(1u64))
 
-    assert kinds(steps) == ["send response a 502", "show"]
+    assert kinds(steps) == ["send response a 502"]
 }
 
 test "an id used twice changes nothing for the first call" {
-    let session = started(Limits {})
-    let _ = session.from_link(request("a", "/one"), moment(0u64))
+    provide { masks.Masks.Counting } {
+        let session = started(Limits {})
+        let link = linked(server_link.Limits {})
+        let _ = session.from_link(request("a", "/one"), moment(0u64))
 
-    let second = session.from_link(request("a", "/two"), moment(1u64))
-    let stream = session.from_link(proxy_open("a"), moment(1u64))
-    let steps = session.call_ended(id("a"), received("x"), moment(2u64))
+        let second = session.from_link(request("a", "/two"), moment(1u64))
+        let stream = session.from_link(proxy_open("a"), moment(1u64))
+        let ended = session.call_ended(id("a"), received("x"), moment(2u64))
+        let steps = delivered(mut session, mut link, move ended)
 
-    assert second.len() == 0u64
-    assert stream.len() == 0u64
-    assert shown(steps).contains(" /one ")
+        assert second.len() == 0u64
+        assert stream.len() == 0u64
+        assert shown(steps).contains(" /one ")
+    }
 }
 
 test "call 251 is answered with 503 and the server is never left without an answer" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, masks.Masks.Counting } {
         let session = started(Limits {})
         for number in 0u64..250u64 {
             assert session.from_link(request("$number", "/a"), moment(0u64)).len() == 1u64
@@ -52,8 +62,12 @@ test "call 251 is answered with 503 and the server is never left without an answ
 
         let steps = session.from_link(request("late", "/busy"), moment(0u64))
 
-        assert kinds(steps) == ["send response late 503", "show"]
-        assert shown(steps) == snapshot("busy_line")?
+        let link = linked(server_link.Limits {})
+        let answered = kinds(steps)
+        let lines = delivered(mut session, mut link, move steps)
+
+        assert answered == ["send response late 503"]
+        assert shown(lines) == snapshot("busy_line")?
     }
 }
 
@@ -66,8 +80,8 @@ test "the busy answer says why" {
 
         let body: str = ""
         for step in steps {
-            if step is .Send { message } && message is .Response { response } {
-                body = std.text.from_utf8_lossy(response.body.view_of())
+            if step is .Send { outgoing } && outgoing is .Answer { answer } {
+                body = std.text.from_utf8_lossy(answer.response.body.view_of())
             }
         }
         assert "$body\n" == expected
@@ -82,4 +96,23 @@ test "an ended call frees its place" {
     let steps = session.from_link(request("b", "/b"), moment(2u64))
 
     assert kinds(steps) == ["start call b /b"]
+}
+
+priv fn upload(named: str, bytes: u64) -> server_link.LinkEvent {
+    .Message { message: .Request { id: id(named), method: "POST", path: "/up", headers: [], body: Vec.filled(bytes, 97u8) } }
+}
+
+test "request bodies of open calls are limited together and an ended call gives its bytes back" {
+    let session = started(Limits { body_bytes: 10u64 })
+
+    let first = session.from_link(upload("a", 6u64), moment(0u64))
+    let second = session.from_link(upload("b", 5u64), moment(0u64))
+    let third = session.from_link(upload("c", 4u64), moment(0u64))
+    let _ = session.call_ended(id("a"), received(""), moment(1u64))
+    let fourth = session.from_link(upload("d", 6u64), moment(0u64))
+
+    assert kinds(first) == ["start call a /up"]
+    assert kinds(second) == ["send response b 503"]
+    assert kinds(third) == ["start call c /up"]
+    assert kinds(fourth) == ["start call d /up"]
 }

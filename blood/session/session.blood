@@ -1,135 +1,115 @@
 namespace session
 
-priv const NANOS_PER_MILLI: u64 = 1_000_000u64
-
 priv const SERVER_ERROR_LINE: str = "The server reported an error. The tunnel stays open."
 
-priv struct Call {
-    method: str,
-    path: str,
-    started_ns: u64,
+priv enum Tunnel {
+    Offline,
+    Online { open: Open },
 }
 
 pub struct Session {
     priv settings: Settings,
-    priv calls: Map<str, Call>,
-    priv streams: Set<str>,
+    priv tunnel: Tunnel,
 }
 
 pub fn Session.new(move settings: Settings) -> Session {
-    Session { settings, calls: Map.new(), streams: Set.new() }
+    Session { settings, tunnel: .Offline }
 }
 
 pub fn Session.name_to_ask(session: Session) -> Option<str> {
     session.settings.name.clone()
 }
 
+pub fn Session.forget_name(mut session: Session) {
+    session.settings.name = .None
+}
+
 pub fn Session.from_link(mut session: Session, move event: server_link.LinkEvent, moment: Moment) -> Vec<Step> {
     match move event {
         .Registered { subdomain, url } => session.opened(subdomain, url)
         .Message { message } => session.from_server(move message, moment)
-        .ServerError => {
+        .ServerError => session.complained()
+    }
+}
+
+pub fn Session.call_ended(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => []
+        .Online { open } => {
+            let steps = open.call_ended(session.settings.site.target, id, move outcome, moment)
+            session.tunnel = .Online { open }
+            steps
+        }
+    }
+}
+
+pub fn Session.stream_said(session: Session, id: protocol.RequestId, move messages: Vec<protocol.ClientMessage>) -> Vec<Step> {
+    if !(session.tunnel is .Online { open }) || !open.streams.contains(id) { return [] }
+    relay(id, move messages)
+}
+
+pub fn Session.stream_ended(mut session: Session, id: protocol.RequestId, move last_messages: Vec<protocol.ClientMessage>) -> Vec<Step> {
+    if !session.forget_stream(id) { return [] }
+    relay(id, move last_messages)
+}
+
+pub fn Session.drop_stream(mut session: Session, id: protocol.RequestId, code: u16) -> Vec<Step> {
+    if !session.forget_stream(id) { return [] }
+    let message: protocol.ClientMessage = .ProxyClose { id: id.clone(), code: .Some(code.to_i64()), reason: .None }
+    [.EndStream { id: id.clone() }, .Send { outgoing: .Stream { id: id.clone(), messages: [message] } }]
+}
+
+pub fn Session.link_ended(mut session: Session) -> Vec<Step> {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => []
+        .Online { open } => open.ended()
+    }
+}
+
+fn Session.forget_stream(mut session: Session, id: protocol.RequestId) -> bool {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => false
+        .Online { open } => {
+            let was_open = open.streams.remove(id)
+            session.tunnel = .Online { open }
+            was_open
+        }
+    }
+}
+
+priv fn Session.opened(mut session: Session, subdomain: str, url: str) -> Vec<Step> {
+    if protocol.parse_requested_name(subdomain) is .Some(_) { session.settings.name = .Some(subdomain.clone()) }
+    if session.tunnel is .Offline { session.tunnel = .Online { open: Open.new() } }
+    let tunnel = welcome.Opened { url: url.clone(), target: session.settings.site.target.address(), qr: session.settings.qr }
+    [.Show { text: welcome.lines(tunnel, session.settings.palette) }]
+}
+
+priv fn Session.from_server(mut session: Session, move message: protocol.ServerMessage, moment: Moment) -> Vec<Step> {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => []
+        .Online { open } => {
+            let steps = open.from_server(session.settings, move message, moment)
+            session.tunnel = .Online { open }
+            steps
+        }
+    }
+}
+
+priv fn Session.complained(mut session: Session) -> Vec<Step> {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => []
+        .Online { open } => {
+            let before = open.complaint
+            open.complaint = .Shown
+            session.tunnel = .Online { open }
+            if before == .Shown { return [] }
             let line = session.settings.palette.paint(.Red, SERVER_ERROR_LINE)
             [.Show { text: "$line\n" }]
         }
     }
 }
 
-pub fn Session.call_ended(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
-    let .Some(call) = session.calls.remove(id) else { return [] }
-    let response = match move outcome {
-        .Received { response } => local_answer.local_answer(local_answer.Asked { id: id.clone(), method: call.method.clone() }, session.settings.site.target, move response)
-        .Failed { failure } => local_answer.failure_answer(id, failure, session.settings.site.target)
-    }
-    session.answered(call, move response, moment)
-}
-
-pub fn Session.stream_said(session: Session, id: protocol.RequestId, move messages: Vec<protocol.ClientMessage>) -> Vec<Step> {
-    let steps: Vec<Step> = []
-    if !session.streams.contains(id) { return steps }
-    for message in move messages {
-        steps.push(.Send { message })
-    }
-    steps
-}
-
-pub fn Session.stream_ended(mut session: Session, id: protocol.RequestId) {
-    let _ = session.streams.remove(id)
-}
-
-pub fn Session.drop_stream(mut session: Session, id: protocol.RequestId, code: u16) -> Vec<Step> {
-    if !session.streams.remove(id) { return [] }
-    let message: protocol.ClientMessage = .ProxyClose { id: id.clone(), code: .Some(code.to_i64()), reason: .None }
-    [.EndStream { id: id.clone() }, .Send { message }]
-}
-
-pub fn Session.link_ended(mut session: Session) -> Vec<Step> {
-    let steps: Vec<Step> = []
-    for id in session.calls.keys_view() {
-        steps.push(.EndCall { id: protocol.RequestId(id.clone()) })
-    }
-    for id in session.streams.items_view() {
-        steps.push(.EndStream { id: protocol.RequestId(id.clone()) })
-    }
-    session.calls = Map.new()
-    session.streams = Set.new()
-    steps
-}
-
-priv fn Session.opened(mut session: Session, subdomain: str, url: str) -> Vec<Step> {
-    if protocol.parse_requested_name(subdomain) is .Some(_) { session.settings.name = .Some(subdomain.clone()) }
-    let tunnel = welcome.Opened { url: url.clone(), target: session.settings.site.target.address(), qr: session.settings.qr }
-    [.Show { text: welcome.lines(tunnel, session.settings.palette) }]
-}
-
-priv fn Session.from_server(mut session: Session, move message: protocol.ServerMessage, moment: Moment) -> Vec<Step> {
-    match move message {
-        .Request { id, method, path, headers, body } => session.asked(id, local_request.Incoming { method, path, headers, body }, moment)
-        .ProxyOpen { id, path, headers } => session.proxy_opened(id, move path, move headers)
-        .ProxyData { id, kind, data } => session.to_stream(id, .Data { kind, data })
-        .ProxyClose { id, code, reason } => session.to_stream(id, .Close { code, reason })
-        .AuthOk | .Registered { .. } | .Failure { .. } | .Ping | .Pong => []
-    }
-}
-
-priv fn Session.is_taken(session: Session, id: protocol.RequestId) -> bool {
-    session.calls.contains(id) || session.streams.contains(id)
-}
-
-priv fn Session.asked(mut session: Session, id: protocol.RequestId, move incoming: local_request.Incoming, moment: Moment) -> Vec<Step> {
-    if session.is_taken(id) { return [] }
-    let call = Call { method: incoming.method.clone(), path: incoming.path.clone(), started_ns: moment.now_ns }
-    if session.calls.len() >= session.settings.limits.calls { return session.answered(call, busy_answer(id), moment) }
-    session.calls.insert(key_of(id), move call)
-    [.StartCall { id: id.clone(), request: local_request.local_request(session.settings.site, move incoming) }]
-}
-
-priv fn Session.proxy_opened(mut session: Session, id: protocol.RequestId, move path: str, move headers: Vec<protocol.Header>) -> Vec<Step> {
-    if session.is_taken(id) { return [] }
-    if session.streams.len() >= session.settings.limits.streams { return [.Send { message: busy_close(id) }] }
-    let _ = session.streams.insert(key_of(id))
-    [.StartStream { id: id.clone(), path, headers }]
-}
-
-priv fn Session.to_stream(session: Session, id: protocol.RequestId, move message: local_frames.FromVisitor) -> Vec<Step> {
-    if !session.streams.contains(id) { return [] }
-    [.ToStream { id: id.clone(), message }]
-}
-
-priv fn Session.answered(session: Session, call: Call, move response: protocol.TunnelResponse, moment: Moment) -> Vec<Step> {
-    let finished = request_line.Finished {
-        at: moment.at,
-        method: call.method.clone(),
-        path: call.path.clone(),
-        status: response.status,
-        duration_ms: moment.now_ns.saturating_sub(call.started_ns) / NANOS_PER_MILLI,
-        body_bytes: response.body.len(),
-    }
-    let line = request_line.write(finished, session.settings.palette)
-    [.Send { message: .Response { response } }, .Show { text: "$line\n" }]
-}
-
-priv fn key_of(id: protocol.RequestId) -> str {
-    let text: str = id.clone()
-    text
+priv fn relay(id: protocol.RequestId, move messages: Vec<protocol.ClientMessage>) -> Vec<Step> {
+    if messages.len() == 0u64 { return [] }
+    [.Send { outgoing: .Stream { id: id.clone(), messages } }]
 }

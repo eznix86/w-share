@@ -48,7 +48,14 @@ pub enum StopReason {
 }
 
 @derive(std.Eq, std.Show, Copy)
+pub enum NameSource {
+    Chosen,
+    Given,
+}
+
+@derive(std.Eq, std.Show, Copy)
 pub enum Next {
     Again { after_ns: u64, trouble: Trouble },
     Stop { reason: StopReason },
+    NewName,
 }

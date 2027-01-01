@@ -14,8 +14,52 @@ priv fn settings(limits: Limits) -> Settings {
     Settings { site: site(), qr: .Hidden, palette: .Plain, name: .None, limits }
 }
 
-priv fn started(limits: Limits) -> Session {
+priv fn offline(limits: Limits) -> Session {
     Session.new(settings(limits))
+}
+
+priv fn started(limits: Limits) -> Session {
+    let session = offline(limits)
+    let _ = session.from_link(registered("amber"), moment(0u64))
+    session
+}
+
+priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+priv fn linked(move limits: server_link.Limits) -> server_link.ServerLink needs { masks.Masks } {
+    let server = addresses.Server { secure: true, host: "share.example.com", port: protocol.Port(443u16), path: "/ws", host_header: "share.example.com" }
+    let sample = std.bytes.of_str("the sample nonce")
+    let nonce: [u8; 16] = [0u8; 16]
+    for index in 0u64..16u64 { nonce[index] = sample[index] }
+    let login = server_link.Login { token: std.Redacted.new("fixture-token"), auth: .None, name: .None }
+    let link = server_link.ServerLink.new(server, move login, nonce, 0u64, move limits)
+    let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+    let registration = protocol.encode_server_message(.Registered { subdomain: "amber", url: "https://amber.share.example.com" })
+    let _ = link.received(websocket.encode_server_text(registration).view_of(), 0u64)
+    let _ = written(mut link)
+    link
+}
+
+priv fn written(mut link: server_link.ServerLink) -> Vec<websocket.Event> {
+    let bytes = link.unsent().to_vec()
+    link.sent(bytes.len(), .AtOnce, 0u64)
+    let reader = websocket.Connection.new(websocket.Limits { max_frame_bytes: 20_000_000u64, max_message_bytes: 20_000_000u64 })
+    reader.receive(bytes.view_of())
+}
+
+priv fn full_but_reserve() -> server_link.Limits {
+    server_link.Limits { queued_bytes: 2_000u64, reserve_bytes: 1_800u64 }
+}
+
+priv fn delivered(mut session: Session, mut link: server_link.ServerLink, move steps: Vec<Step>) -> Vec<Step> needs { masks.Masks } {
+    let out: Vec<Step> = []
+    for step in move steps {
+        match move step {
+            .Send { outgoing } => out.append_move(session.deliver(mut link, move outgoing))
+            other => out.push(move other)
+        }
+    }
+    out
 }
 
 priv fn moment(millis: u64) -> Moment {
@@ -61,7 +105,10 @@ priv fn kind(step: Step) -> str {
         .ToStream { id, message } => "to stream ${text_of(id)} ${visitor(message)}"
         .EndCall { id } => "end call ${text_of(id)}"
         .EndStream { id } => "end stream ${text_of(id)}"
-        .Send { message } => "send ${sent(message)}"
+        .Send { outgoing } => match outgoing {
+            .Answer { answer } => "send ${sent_response(answer.response)}"
+            .Stream { messages, .. } => "send ${std.text.join([sent(message) for message in messages], ", ")}"
+        }
         .Show { .. } => "show"
     }
 }
@@ -80,7 +127,7 @@ priv fn visitor(message: local_frames.FromVisitor) -> str {
 
 priv fn sent(message: protocol.ClientMessage) -> str {
     match message {
-        .Response { response } => "response ${text_of(response.id)} ${response.status.to_u64()}"
+        .Response { response } => sent_response(response)
         .ProxyClose { id, code, .. } => "close ${text_of(id)} ${code ?? 0i64}"
         .ProxyData { id, .. } => "data ${text_of(id)}"
         .Register { .. } => "register"
@@ -88,6 +135,10 @@ priv fn sent(message: protocol.ClientMessage) -> str {
         .Ping => "ping"
         .Pong => "pong"
     }
+}
+
+priv fn sent_response(response: protocol.TunnelResponse) -> str {
+    "response ${text_of(response.id)} ${response.status.to_u64()}"
 }
 
 priv fn shown(steps: Vec<Step>) -> str {

@@ -7,8 +7,8 @@ pub struct ServerLink {
     priv out: send_queue.SendQueue,
 }
 
-pub fn ServerLink.new(server: addresses.Server, move login: Login, nonce: [u8; 16], now_ns: u64, limits: Limits) -> ServerLink
-    requires limits.ping_after_ns > 0u64 && limits.ping_after_ns < limits.silence_limit_ns && limits.message_bytes > 0u64
+pub fn ServerLink.new(server: addresses.Server, move login: Login, nonce: [u8; 16], now_ns: u64, move limits: Limits) -> ServerLink
+    requires limits.ping_after_ns > 0u64 && limits.ping_after_ns < limits.silence_limit_ns && limits.message_bytes > 0u64 && limits.jump_ns >= 2u64 && limits.reserve_bytes <= limits.queued_bytes
 {
     let out = send_queue.SendQueue.new()
     let stage: Stage = match server_opening.ServerOpening.new(server, nonce, mut out) {
@@ -87,7 +87,7 @@ pub fn ServerLink.time_passed(mut link: ServerLink, now_ns: u64) needs { masks.M
                 link.stage = .LoggingIn { until_ns }
             }
         }
-        .Open { beat } => judge_silence(mut link, beat, now_ns)
+        .Open { beat, tick_ns } => judge_silence(mut link, beat, tick_ns, now_ns)
         .Stopping { until_ns } => {
             if now_ns >= until_ns {
                 finish(mut link, .Stopped)
@@ -107,8 +107,16 @@ pub fn ServerLink.time_passed(mut link: ServerLink, now_ns: u64) needs { masks.M
     }
 }
 
-pub fn ServerLink.send(mut link: ServerLink, message: protocol.ClientMessage) needs { masks.Masks } {
-    if link.stage is .Open { .. } { send_text(mut link, message) }
+pub fn ServerLink.send(mut link: ServerLink, message: protocol.ClientMessage) -> Sent needs { masks.Masks } {
+    if !(link.stage is .Open { .. }) { return .NoRoom }
+    let ceiling = link.limits.queued_bytes - link.limits.reserve_bytes
+    send_text(mut link, message, ceiling)
+}
+
+pub fn ServerLink.send_reserved(mut link: ServerLink, message: protocol.ClientMessage) -> Sent needs { masks.Masks } {
+    if !(link.stage is .Open { .. }) { return .NoRoom }
+    let ceiling = link.limits.queued_bytes
+    send_text(mut link, message, ceiling)
 }
 
 pub fn ServerLink.close(mut link: ServerLink, now_ns: u64) needs { masks.Masks } {
@@ -124,13 +132,14 @@ pub fn ServerLink.close(mut link: ServerLink, now_ns: u64) needs { masks.Masks }
         .Ended { end } => link.stage = .Ended { end }
         .Reported => {}
     }
+    if link.stage is .Ended { .. } { link.stage = .Ended { end: .Stopped } }
 }
 
 pub fn ServerLink.due_ns(link: ServerLink) -> Option<u64> {
     match link.stage {
         .Upgrading { until_ns, .. } => .Some(until_ns)
         .LoggingIn { until_ns } | .Stopping { until_ns } | .Flushing { until_ns, .. } => .Some(until_ns)
-        .Open { beat } => .Some(beat.due_ns())
+        .Open { beat, tick_ns } => .Some(std.num.min(beat.due_ns(), tick_ns.saturating_add(link.limits.jump_ns / 2u64)))
         .Ended { .. } | .Reported => .None
     }
 }
@@ -146,23 +155,26 @@ pub fn ServerLink.take_end(mut link: ServerLink) -> Option<End> {
 }
 
 priv fn alive(mut link: ServerLink, now_ns: u64) {
-    if link.stage is .Open { beat } {
+    if link.stage is .Open { beat, tick_ns } {
         let heard = beat
         heard.heard(now_ns)
-        link.stage = .Open { beat: heard }
+        link.stage = .Open { beat: heard, tick_ns }
     }
 }
 
-priv fn judge_silence(mut link: ServerLink, beat: heartbeat.Heartbeat, now_ns: u64) needs { masks.Masks } {
+priv fn judge_silence(mut link: ServerLink, beat: heartbeat.Heartbeat, tick_ns: u64, now_ns: u64) needs { masks.Masks } {
     let kept = beat
-    if now_ns >= kept.due_ns().saturating_add(link.limits.late_ns) {
+    if now_ns.saturating_sub(tick_ns) > link.limits.jump_ns {
         kept = heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns.saturating_sub(link.limits.ping_after_ns))
     }
     let found = kept.beat(now_ns)
-    link.stage = .Open { beat: kept }
+    link.stage = .Open { beat: kept, tick_ns: now_ns }
     match found {
         .Quiet => {}
-        .PingDue => send_text(mut link, .Ping)
+        .PingDue => {
+            let ceiling = link.limits.queued_bytes
+            let _ = send_text(mut link, .Ping, ceiling)
+        }
         .Gone => finish(mut link, .Failed { outcome: .ServerSilent })
     }
 }

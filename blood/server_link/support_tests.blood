@@ -19,8 +19,8 @@ priv fn plain_login() -> Login {
     Login { token: std.Redacted.new(TOKEN.clone()), auth: .None, name: .None }
 }
 
-priv fn connecting(limits: Limits) -> ServerLink {
-    ServerLink.new(server(), plain_login(), nonce(), 0u64, limits)
+priv fn connecting(move limits: Limits) -> ServerLink {
+    ServerLink.new(server(), plain_login(), nonce(), 0u64, move limits)
 }
 
 priv fn drained(mut link: ServerLink) -> Vec<u8> {
@@ -29,8 +29,8 @@ priv fn drained(mut link: ServerLink) -> Vec<u8> {
     bytes
 }
 
-priv fn switched(limits: Limits) -> ServerLink needs { masks.Masks } {
-    let link = connecting(limits)
+priv fn switched(move limits: Limits) -> ServerLink needs { masks.Masks } {
+    let link = connecting(move limits)
     let _ = drained(mut link)
     let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
     let _ = drained(mut link)
@@ -45,8 +45,8 @@ priv fn registered() -> protocol.ServerMessage {
     .Registered { subdomain: "amber", url: "https://amber.share.example.com" }
 }
 
-priv fn opened(limits: Limits) -> ServerLink needs { masks.Masks } {
-    let link = switched(limits)
+priv fn opened(move limits: Limits) -> ServerLink needs { masks.Masks } {
+    let link = switched(move limits)
     let _ = link.received(from_server(registered()).view_of(), 0u64)
     link
 }

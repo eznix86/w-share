@@ -2,12 +2,14 @@ namespace local_stream
 
 priv const FRAME_HEADER_BYTES: u64 = 14u64
 
+priv const QUEUED_BYTES: u64 = 16_777_216u64 + FRAME_HEADER_BYTES
+
 @derive(Copy)
 pub struct Limits {
     pub open_ns: u64 = 10_000_000_000u64,
     pub close_wait_ns: u64 = 5_000_000_000u64,
     pub waiting_bytes: u64 = 1_048_576u64,
-    pub queued_bytes: u64 = 16_777_216u64,
+    pub queued_bytes: u64 = QUEUED_BYTES,
     pub tunnel_bytes: u64 = protocol.MAX_WS_MESSAGE_BYTES,
 }
 

@@ -1,16 +1,23 @@
 namespace server_link
 
+priv fn tick_until(mut link: ServerLink, until_ns: u64) needs { masks.Masks } {
+    while link.due_ns() is .Some(due_ns) && due_ns < until_ns {
+        link.time_passed(due_ns)
+    }
+    link.time_passed(until_ns)
+}
+
 test "a quiet server is pinged after thirty seconds and given up after two minutes" {
     provide { masks.Masks.Counting } {
         let link = opened(Limits {})
 
-        link.time_passed(30u64 * SECOND - 1u64)
+        tick_until(mut link, 30u64 * SECOND - 1u64)
         let early = link.queued()
-        link.time_passed(30u64 * SECOND)
+        tick_until(mut link, 30u64 * SECOND)
         let pinged = sent_events(mut link)
-        link.time_passed(120u64 * SECOND - 1u64)
+        tick_until(mut link, 120u64 * SECOND - 1u64)
         let waiting = link.take_end()
-        link.time_passed(120u64 * SECOND)
+        tick_until(mut link, 120u64 * SECOND)
 
         assert early == 0u64
         assert pinged == [ping_text()]
@@ -23,12 +30,15 @@ test "any byte from the server counts as life" {
     provide { masks.Masks.Counting } {
         let link = opened(Limits {})
         let pong = from_server(.Pong)
+        tick_until(mut link, 29u64 * SECOND)
 
         let _ = link.received(pong.view_range(0u64, 1u64), 29u64 * SECOND)
-        link.time_passed(58u64 * SECOND)
+        tick_until(mut link, 58u64 * SECOND)
+        let before = link.queued()
+        tick_until(mut link, 59u64 * SECOND)
 
-        assert link.queued() == 0u64
-        assert link.due_ns() == .Some(59u64 * SECOND)
+        assert before == 0u64
+        assert sent_events(mut link) == [ping_text()]
     }
 }
 
@@ -38,12 +48,26 @@ test "bytes taken by a full socket count as life and bytes taken at once do not"
         let direct = opened(Limits {})
         waited.send(.Pong)
         direct.send(.Pong)
-
         waited.sent(1u64, .AfterWaiting, 20u64 * SECOND)
         direct.sent(1u64, .AtOnce, 20u64 * SECOND)
+        let _ = drained(mut waited)
+        let _ = drained(mut direct)
 
-        assert waited.due_ns() == .Some(50u64 * SECOND)
-        assert direct.due_ns() == .Some(30u64 * SECOND)
+        tick_until(mut waited, 30u64 * SECOND)
+        tick_until(mut direct, 30u64 * SECOND)
+
+        assert waited.queued() == 0u64
+        assert sent_events(mut direct) == [ping_text()]
+    }
+}
+
+test "an open link asks for a tick within half the jump limit" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits {})
+
+        link.time_passed(SECOND)
+
+        assert link.due_ns() == .Some(SECOND + 2_500_000_000u64)
     }
 }
 
@@ -58,16 +82,17 @@ test "a clock that jumped gives a ping first and never an end" {
     }
 }
 
-test "a clock that jumped while a ping waits gives one more ping and never an end" {
+test "a sleep that ends just after the silence limit gives a new ping and no end" {
     provide { masks.Masks.Counting } {
         let link = opened(Limits {})
-        link.time_passed(30u64 * SECOND)
+        tick_until(mut link, 30u64 * SECOND)
         let _ = drained(mut link)
+        tick_until(mut link, 31u64 * SECOND)
 
-        link.time_passed(3_600u64 * SECOND)
+        link.time_passed(122u64 * SECOND)
         let pinged = sent_events(mut link)
         let kept = link.take_end()
-        link.time_passed(3_690u64 * SECOND)
+        tick_until(mut link, 212u64 * SECOND)
 
         assert pinged == [ping_text()]
         assert kept == .None

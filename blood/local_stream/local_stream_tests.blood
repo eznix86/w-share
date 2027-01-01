@@ -300,6 +300,18 @@ test "a local site that does not read gets at most 16 mebibytes queued, then 100
     }
 }
 
+test "a visitor message of exactly 16 mebibytes still goes to the local site" {
+    provide { masks.Masks.Counting } {
+        let stream = started()
+        stream.received(SWITCH, 0u64)
+        let _ = drained(mut stream)
+
+        stream.from_visitor(text("a".repeat(16_777_216u64)), 0u64)
+
+        assert stream.unsent().len == 16_777_230u64
+    }
+}
+
 test "empty messages pass in both directions" {
     provide { masks.Masks.Counting } {
         let stream = started()

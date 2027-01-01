@@ -71,20 +71,33 @@ test "a close that the server never reads ends after five seconds" {
     }
 }
 
-test "a message of sixteen mebibytes is accepted" {
+test "a visitor message of sixteen mebibytes from an old server is accepted" {
     provide { masks.Masks.Counting } {
         let link = opened(Limits {})
-        let head = r#"{"type":"pong","pad":""#
-        let pad = protocol.MAX_WS_MESSAGE_BYTES - head.len() - 2u64
-        let text = std.bytes.of_str(head)
-        for _ in 0u64..pad { text.push(97u8) }
-        text.push_str("\"}")
+        let data: Vec<u8> = Vec.filled(protocol.MAX_WS_MESSAGE_BYTES, 97u8)
+        let message: protocol.ServerMessage = .ProxyData { id: protocol.RequestId("7"), kind: .Binary, data }
 
-        let _ = link.received(websocket.encode_server_binary(text.view_of()).view_of(), SECOND)
+        let wire = from_server(message)
+        let events = link.received(wire.view_of(), SECOND)
 
-        assert text.len() == 16_777_216u64
+        assert wire.len() > 22_000_000u64
+        assert events.len() == 1u64
         assert link.take_end() == .None
-        assert link.queued() == 0u64
+    }
+}
+
+test "a message of twenty four mebibytes is accepted and one byte more is not" {
+    provide { masks.Masks.Counting } {
+        let within = opened(Limits {})
+        let above = opened(Limits {})
+        let bytes: Vec<u8> = Vec.filled(25_165_825u64, 32u8)
+
+        let _ = within.received(websocket.encode_server_binary(bytes.view_range(0u64, 25_165_824u64)).view_of(), SECOND)
+        let _ = above.received(websocket.encode_server_binary(bytes.view_of()).view_of(), SECOND)
+
+        assert within.take_end() == .None
+        assert within.queued() == 0u64
+        assert sent_events(mut above) == [close_of(1009u16)]
     }
 }
 
@@ -102,14 +115,91 @@ test "a message above the limit closes with 1009" {
     }
 }
 
-test "output that the server never takes ends the link at the limit" {
+priv fn response(bytes: u64) -> protocol.ClientMessage {
+    .Response { response: protocol.TunnelResponse { id: protocol.RequestId("7"), status: protocol.HttpStatus(200u16), headers: [], body: Vec.filled(bytes, 97u8), content_length: .None } }
+}
+
+priv fn small_queue() -> Limits {
+    Limits { queued_bytes: 2_000u64, reserve_bytes: 1_000u64 }
+}
+
+test "output above the limit is refused and the link stays open" {
     provide { masks.Masks.Counting } {
-        let link = opened(Limits { queued_bytes: 200u64 })
+        let link = opened(small_queue())
 
-        for _ in 0u64..20u64 { link.send(.Ping) }
+        let first = link.send(response(300u64))
+        let held = link.queued()
+        let second = link.send(response(600u64))
 
-        assert link.take_end() == failed(.ConnectionLost)
-        assert link.queued() == 0u64
+        assert first == .Queued
+        assert second == .NoRoom
+        assert link.queued() == held
+        assert link.take_end() == .None
+    }
+}
+
+test "the reserve takes what an ordinary message may not" {
+    provide { masks.Masks.Counting } {
+        let link = opened(small_queue())
+
+        let ordinary = link.send(response(900u64))
+        let reserved = link.send_reserved(response(900u64))
+        let full = link.send_reserved(response(900u64))
+
+        assert ordinary == .NoRoom
+        assert reserved == .Queued
+        assert full == .NoRoom
+        assert link.take_end() == .None
+    }
+}
+
+test "pings of a server that reads nothing never fill more than the limit" {
+    provide { masks.Masks.Counting } {
+        let link = opened(small_queue())
+        let ping: Vec<u8> = try { websocket.encode_server_ping(b"0123456789012345678901234567890123456789")? } catch {
+            websocket.ControlTooLong { .. } => []
+        }
+
+        for _ in 0u64..100u64 { let _ = link.received(ping.view_of(), SECOND) }
+
+        assert link.queued() <= 2_000u64
+        assert link.take_end() == .None
+    }
+}
+
+test "a close goes out even when the queue is full" {
+    provide { masks.Masks.Counting } {
+        let link = opened(Limits { queued_bytes: 1_000u64, reserve_bytes: 0u64 })
+        let _ = link.send(response(600u64))
+        while link.send(.Ping) == .Queued {}
+        let held = link.queued()
+
+        link.close(SECOND)
+
+        assert link.queued() > held
+    }
+}
+
+test "after close every end is stopped" {
+    provide { masks.Masks.Counting } {
+        let refused = switched(Limits {})
+        let _ = refused.received(from_server(protocol.ServerMessage.failure(.AuthFailed)).view_of(), SECOND)
+        let silent = opened(Limits {})
+        tick_until(mut silent, 30u64 * SECOND)
+        tick_until(mut silent, 120u64 * SECOND)
+        let unreachable = ServerLink.new(server(), plain_login(), nonce(), 0u64, Limits {})
+        unreachable.connection_lost()
+        let closing = opened(Limits {})
+        let links: Vec<ServerLink> = [move refused, move silent, move unreachable]
+
+        closing.close(SECOND)
+        closing.connection_lost()
+        for link in move links {
+            link.close(SECOND)
+            link.connection_lost()
+            assert link.take_end() == .Some(.Stopped)
+        }
+        assert closing.take_end() == .Some(.Stopped)
     }
 }
 

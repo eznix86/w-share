@@ -9,6 +9,7 @@ pub fn message(next: reconnect.Next) -> str {
             "${what_happened(trouble)} Trying again in $seconds s."
         }
         .Stop { reason } => why_stopped(reason)
+        .NewName => "Your old address is still taken. Getting a new one."
     }
 }
 

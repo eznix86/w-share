@@ -15,7 +15,7 @@ test "data and close of the visitor go to the stream of their id" {
 test "a message for an id that is gone changes nothing" {
     let session = started(Limits {})
     let _ = session.from_link(proxy_open("s"), moment(0u64))
-    session.stream_ended(id("s"))
+    let _ = session.stream_ended(id("s"), [])
 
     let data = session.from_link(proxy_text("s"), moment(0u64))
     let closed = session.from_link(proxy_close("other"), moment(0u64))
@@ -33,7 +33,7 @@ test "what a live stream says goes to the server in order" {
         .ProxyClose { id: id("s"), code: .None, reason: .None },
     ])
 
-    assert kinds(said) == ["send data s", "send close s 0"]
+    assert kinds(said) == ["send data s, close s 0"]
 }
 
 test "stream 1001 is closed with 1013" {
@@ -71,4 +71,17 @@ test "the end of the link ends every call and stream once" {
 
     assert kinds(steps) == ["end call a", "end stream s"]
     assert again.len() + late.len() == 0u64
+}
+
+test "the last messages of a stream go out with its end" {
+    let session = started(Limits { streams: 1u64 })
+    let _ = session.from_link(proxy_open("s"), moment(0u64))
+
+    let ended = session.stream_ended(id("s"), [.ProxyClose { id: id("s"), code: .Some(1000i64), reason: .None }])
+    let again = session.stream_ended(id("s"), [.ProxyClose { id: id("s"), code: .Some(1000i64), reason: .None }])
+    let next = session.from_link(proxy_open("t"), moment(0u64))
+
+    assert kinds(ended) == ["send close s 1000"]
+    assert again.len() == 0u64
+    assert kinds(next) == ["start stream t /socket"]
 }

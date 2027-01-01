@@ -128,10 +128,11 @@ What the Blood client's request, answer and address packages do differently from
 | When colour is off | `chalk` decides: terminal, `FORCE_COLOR`, `--no-color`, `TERM`, CI variables. `NO_COLOR` is not read | Off when `NO_COLOR` has a value or the output is not a terminal. Nothing else is read |
 | QR code of a text with only digits, or only capitals and ` $%*+-./:` | The shorter numeric or alphanumeric mode | Byte mode. A public URL has small letters, so it is drawn the same |
 | QR code of an empty text or of more than 200 bytes | Drawn | Refused |
+| Name the server gave, still in use after 3 minutes | Not kept at all | The client connects at once without a name and gets a new one. A name chosen with `--name` is never dropped: the client stops |
 | Delay before the next try | Always 2 seconds | 2 seconds, doubled for each failure in a row up to 30. Back to 2 after a registered session |
 | Refused token | Tries again | Stops |
 | Refused server certificate | Tries again | Stops on a first session. After a registered session it waits 30 seconds |
-| Name in use | Tries again | Tries again for 3 minutes from the first refusal, then stops |
+| Name in use | Tries again | Tries again for 3 minutes from the first refusal. Then it stops for a `--name`, and asks for a new name when the server gave the old one |
 | Name the server calls invalid | Tries again | Stops |
 | Upgrade refused with 429 | Tries again after 2 seconds | Waits at least 60 seconds |
 | `RATE_LIMITED` after wrong tokens | Tries again after 2 seconds | Waits at least 300 seconds |
@@ -162,14 +163,19 @@ What the Blood client's request, answer and address packages do differently from
 | Empty WebSocket message | The server answers an empty `ws-proxy-data` from the client with `Invalid message`, and the client then drops the tunnel and connects again. The client ignores an empty one from the server, so the message is lost | Passed on in both directions. With a Bun server, an empty message of the local site still gets `Invalid message` from that server |
 | Data still queued for a local WebSocket 5 seconds into its closing | The runtime decides | Lost |
 | Connections for local requests | Reused: three requests in a row used one connection on Bun 1.5.0 | A new one for each request |
-| `error` message from the server after the login | Ends the session and connects again | One fixed line is shown, the tunnel stays. Before and during the login it ends the link |
+| `error` message from the server after the login | Ends the session and connects again | One fixed line is shown once per link, the tunnel stays. Before and during the login it ends the link |
 | Name the server gave, after a reconnect | Not kept, a new name is given unless `--name` was used | Kept and asked for again. A given name that cannot be asked for (such as one with `_`, which the Bun server makes) is not kept |
 | Ping to the server | An application ping every 15 seconds | An application ping after 30 quiet seconds |
-| Silent server | No check of its own | The link ends after 120 quiet seconds. After a jump of the clock a ping goes first |
+| Silent server | No check of its own | The link ends after 120 quiet seconds. After a jump of the clock, a gap of more than 5 seconds between two ticks, a ping goes first. An open link asks for a tick every 2.5 seconds |
 | Upgrade and login of the tunnel | No time limit of its own | 10 seconds each |
 | Extensions on the tunnel | `permessage-deflate` is offered | None is offered, an answer with one is refused |
 | Server message before the registration | Handled | Skipped |
 | Requests and WebSockets at once | No limit | 250 requests, then 503. 1,000 WebSockets, then close 1013 |
+| Request bodies of the open requests | No limit | At most 256 MiB together, above it 503 |
+| Output that the server does not take | Kept without limit | At most 128 MiB wait for the tunnel. An answer without room is replaced by a small 503, a WebSocket is closed with 1013. The last 1 MiB is kept for pings, pongs, closes and these 503. The tunnel stays. The request line shows what the visitor got, and there is no line when nothing could be queued |
+| Message from the server | No limit of its own | At most 24 MiB, so that a visitor message of 16 MiB from an old Bun server fits as base64. Messages to the server stay at 16 MiB |
+| Tunnel message while there is no registered link | Handled | Starts nothing |
+| `close` of the link | Not applicable | Every end after it is a stop, never a reason to connect again |
 | A second message with an id in use | A second request is forwarded too, a second WebSocket replaces the first | Skipped |
 | Ctrl-C | The process ends | Close 1000 to the server, at most 5 seconds for the answer |
 | Local calls when the tunnel is lost | Finish, their answers are thrown away | Ended |

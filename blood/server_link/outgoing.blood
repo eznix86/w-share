@@ -11,13 +11,13 @@ priv fn give_up(mut link: ServerLink, move status: websocket.CloseStatus, outcom
     send_close(mut link, move status)
 }
 
-priv fn send_text(mut link: ServerLink, message: protocol.ClientMessage) needs { masks.Masks } {
+priv fn send_text(mut link: ServerLink, message: protocol.ClientMessage, ceiling: u64) -> Sent needs { masks.Masks } {
     let .Some(mask) = masks.Masks.next_mask() else {
         finish(mut link, .Failed { outcome: .ConnectionLost })
-        return
+        return .NoRoom
     }
     let text = protocol.encode_client_message(message)
-    queue(mut link, websocket.encode_client_text(text, mask).view_of())
+    queue_within(mut link, websocket.encode_client_text(text, mask).view_of(), ceiling)
 }
 
 priv fn send_pong(mut link: ServerLink, payload: [u8]) needs { masks.Masks } {
@@ -28,7 +28,8 @@ priv fn send_pong(mut link: ServerLink, payload: [u8]) needs { masks.Masks } {
     let frame: Vec<u8> = try { websocket.encode_client_pong(payload, mask)? } catch {
         websocket.ControlTooLong { .. } => []
     }
-    queue(mut link, frame.view_of())
+    let ceiling = link.limits.queued_bytes
+    let _ = queue_within(mut link, frame.view_of(), ceiling)
 }
 
 priv fn send_close(mut link: ServerLink, move status: websocket.CloseStatus) needs { masks.Masks } {
@@ -36,7 +37,7 @@ priv fn send_close(mut link: ServerLink, move status: websocket.CloseStatus) nee
         finish(mut link, .Failed { outcome: .ConnectionLost })
         return
     }
-    queue(mut link, close_frame(move status, mask).view_of())
+    link.out.push(close_frame(move status, mask).view_of())
 }
 
 priv fn close_frame(move status: websocket.CloseStatus, mask: [u8; 4]) -> Vec<u8> {
@@ -51,9 +52,10 @@ priv fn plain_close_frame(mask: [u8; 4]) -> Vec<u8> {
     }
 }
 
-priv fn queue(mut link: ServerLink, frame: [u8]) {
+priv fn queue_within(mut link: ServerLink, frame: [u8], ceiling: u64) -> Sent {
+    if link.out.queued() + frame.len > ceiling { return .NoRoom }
     link.out.push(frame)
-    if link.out.queued() > link.limits.queued_bytes { finish(mut link, .Failed { outcome: .ConnectionLost }) }
+    .Queued
 }
 
 priv fn end_when_flushed(mut link: ServerLink) {

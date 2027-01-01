@@ -27,15 +27,16 @@ pub fn Limits.standard() -> Limits {
 
 pub struct Reconnect {
     priv limits: Limits,
+    priv name: NameSource,
     priv delay_ns: u64,
     priv had_session: bool,
     priv name_refused_ns: Option<u64>,
 }
 
-pub fn Reconnect.new(limits: Limits) -> Reconnect
+pub fn Reconnect.new(limits: Limits, name: NameSource) -> Reconnect
     requires limits.first_delay_ns > 0u64 && limits.first_delay_ns <= limits.longest_delay_ns
 {
-    Reconnect { limits, delay_ns: limits.first_delay_ns, had_session: false, name_refused_ns: .None }
+    Reconnect { limits, name, delay_ns: limits.first_delay_ns, had_session: false, name_refused_ns: .None }
 }
 
 pub fn Reconnect.registered(mut reconnect: Reconnect) {
@@ -74,10 +75,21 @@ priv fn Reconnect.while_name_is_held(mut reconnect: Reconnect, now_ns: u64) -> N
     let since_ns = reconnect.name_refused_ns ?? now_ns
     reconnect.name_refused_ns = .Some(since_ns)
     let left_ns = since_ns.saturating_add(reconnect.limits.name_hold_ns).saturating_sub(now_ns)
-    if left_ns == 0u64 { return .Stop { reason: .NameInUse } }
+    if left_ns == 0u64 { return reconnect.after_name_hold() }
     match reconnect.again(.NameInUse, 0u64) {
         .Again { after_ns, trouble } => .Again { after_ns: std.num.min(after_ns, left_ns), trouble }
         .Stop { reason } => .Stop { reason }
+        .NewName => .NewName
+    }
+}
+
+priv fn Reconnect.after_name_hold(mut reconnect: Reconnect) -> Next {
+    match reconnect.name {
+        .Chosen => .Stop { reason: .NameInUse }
+        .Given => {
+            reconnect.name_refused_ns = .None
+            .NewName
+        }
     }
 }
 

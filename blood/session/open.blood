@@ -1,0 +1,106 @@
+namespace session
+
+priv const NANOS_PER_MILLI: u64 = 1_000_000u64
+
+priv struct Call {
+    method: str,
+    path: str,
+    body_bytes: u64,
+    started_ns: u64,
+}
+
+@derive(std.Eq, Copy)
+priv enum Complaint {
+    Unshown,
+    Shown,
+}
+
+struct Open {
+    calls: Map<str, Call>,
+    streams: Set<str>,
+    complaint: Complaint,
+}
+
+fn Open.new() -> Open {
+    Open { calls: Map.new(), streams: Set.new(), complaint: .Unshown }
+}
+
+fn Open.ended(open: Open) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for id in open.calls.keys_view() {
+        steps.push(.EndCall { id: protocol.RequestId(id.clone()) })
+    }
+    for id in open.streams.items_view() {
+        steps.push(.EndStream { id: protocol.RequestId(id.clone()) })
+    }
+    steps
+}
+
+fn Open.from_server(mut open: Open, settings: Settings, move message: protocol.ServerMessage, moment: Moment) -> Vec<Step> {
+    match move message {
+        .Request { id, method, path, headers, body } => open.asked(settings, id, local_request.Incoming { method, path, headers, body }, moment)
+        .ProxyOpen { id, path, headers } => open.proxy_opened(settings.limits, id, move path, move headers)
+        .ProxyData { id, kind, data } => open.to_stream(id, .Data { kind, data })
+        .ProxyClose { id, code, reason } => open.to_stream(id, .Close { code, reason })
+        .AuthOk | .Registered { .. } | .Failure { .. } | .Ping | .Pong => []
+    }
+}
+
+fn Open.call_ended(mut open: Open, target: addresses.Target, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+    let .Some(call) = open.calls.remove(id) else { return [] }
+    let response = match move outcome {
+        .Received { response } => local_answer.local_answer(local_answer.Asked { id: id.clone(), method: call.method.clone() }, target, move response)
+        .Failed { failure } => local_answer.failure_answer(id, failure, target)
+    }
+    [answered(call, move response, moment)]
+}
+
+fn Open.is_taken(open: Open, id: protocol.RequestId) -> bool {
+    open.calls.contains(id) || open.streams.contains(id)
+}
+
+fn Open.body_bytes(open: Open) -> u64 {
+    let total: u64 = 0
+    for id in open.calls.keys_view() {
+        if open.calls.get_view(id) is .Some(call) { total += call.body_bytes }
+    }
+    total
+}
+
+fn Open.asked(mut open: Open, settings: Settings, id: protocol.RequestId, move incoming: local_request.Incoming, moment: Moment) -> Vec<Step> {
+    if open.is_taken(id) { return [] }
+    let call = Call { method: incoming.method.clone(), path: incoming.path.clone(), body_bytes: incoming.body.len(), started_ns: moment.now_ns }
+    if open.calls.len() >= settings.limits.calls || open.body_bytes() + call.body_bytes > settings.limits.body_bytes {
+        return [answered(call, busy_answer(id), moment)]
+    }
+    open.calls.insert(key_of(id), move call)
+    [.StartCall { id: id.clone(), request: local_request.local_request(settings.site, move incoming) }]
+}
+
+fn Open.proxy_opened(mut open: Open, limits: Limits, id: protocol.RequestId, move path: str, move headers: Vec<protocol.Header>) -> Vec<Step> {
+    if open.is_taken(id) { return [] }
+    if open.streams.len() >= limits.streams { return relay(id, [busy_close(id)]) }
+    let _ = open.streams.insert(key_of(id))
+    [.StartStream { id: id.clone(), path, headers }]
+}
+
+fn Open.to_stream(open: Open, id: protocol.RequestId, move message: local_frames.FromVisitor) -> Vec<Step> {
+    if !open.streams.contains(id) { return [] }
+    [.ToStream { id: id.clone(), message }]
+}
+
+priv fn answered(call: Call, move response: protocol.TunnelResponse, moment: Moment) -> Step {
+    let answer = Answer {
+        response,
+        method: call.method.clone(),
+        path: call.path.clone(),
+        at: moment.at,
+        duration_ms: moment.now_ns.saturating_sub(call.started_ns) / NANOS_PER_MILLI,
+    }
+    .Send { outgoing: .Answer { answer } }
+}
+
+priv fn key_of(id: protocol.RequestId) -> str {
+    let text: str = id.clone()
+    text
+}

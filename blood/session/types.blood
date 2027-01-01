@@ -4,6 +4,7 @@ namespace session
 pub struct Limits {
     pub calls: u64 = protocol.MAX_PENDING_REQUESTS_PER_TUNNEL,
     pub streams: u64 = 1_000u64,
+    pub body_bytes: u64 = 268_435_456u64,
 }
 
 pub struct Settings {
@@ -26,6 +27,6 @@ pub enum Step {
     ToStream { id: protocol.RequestId, message: local_frames.FromVisitor },
     EndCall { id: protocol.RequestId },
     EndStream { id: protocol.RequestId },
-    Send { message: protocol.ClientMessage },
+    Send { outgoing: Outgoing },
     Show { text: str },
 }

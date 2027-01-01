@@ -220,6 +220,16 @@ test "the message for a redirect on a first session reads as in its snapshot" {
     }
 }
 
+test "the message for a new name reads as in its snapshot" {
+    provide { std.sys.Host } {
+        let expected = snapshot("new_name")?
+
+        let shown = message(.NewName)
+
+        assert "$shown\n" == expected
+    }
+}
+
 test "a wait that is not a whole second is told rounded up" {
     let next = reconnect.Next.Again { after_ns: 1_500_000_000u64, trouble: .ConnectionLost }
 

@@ -1,7 +1,7 @@
 namespace session
 
 test "a registration shows the public URL and the local target" {
-    let session = started(Limits {})
+    let session = offline(Limits {})
 
     let steps = session.from_link(registered("amber"), moment(0u64))
 
@@ -9,7 +9,7 @@ test "a registration shows the public URL and the local target" {
 }
 
 test "the name the server gave is asked for again after the link ends" {
-    let session = started(Limits {})
+    let session = offline(Limits {})
     let _ = session.from_link(registered("amber"), moment(0u64))
 
     let _ = session.link_ended()
@@ -18,7 +18,7 @@ test "the name the server gave is asked for again after the link ends" {
 }
 
 test "a given name that cannot be asked for is not kept" {
-    let session = started(Limits {})
+    let session = offline(Limits {})
 
     let _ = session.from_link(registered("ab_cd"), moment(0u64))
 
@@ -34,4 +34,44 @@ test "an error of the server is shown with a fixed line" {
 
         assert shown(steps) == expected
     }
+}
+
+test "a forgotten name is not asked for again" {
+    let session = started(Limits {})
+
+    session.forget_name()
+
+    assert session.name_to_ask() == .None
+}
+
+test "an error of the server is shown once for each link" {
+    let session = started(Limits {})
+
+    let first = session.from_link(.ServerError, moment(0u64))
+    let second = session.from_link(.ServerError, moment(0u64))
+    let _ = session.link_ended()
+    let _ = session.from_link(registered("amber"), moment(0u64))
+    let later = session.from_link(.ServerError, moment(0u64))
+
+    assert first.len() == 1u64
+    assert second.len() == 0u64
+    assert later.len() == 1u64
+}
+
+test "a session without a link starts nothing" {
+    let session = offline(Limits {})
+    let never = [
+        session.from_link(request("a", "/a"), moment(0u64)).len(),
+        session.from_link(proxy_open("s"), moment(0u64)).len(),
+    ]
+    let lost = started(Limits {})
+    let _ = lost.link_ended()
+
+    let late = [
+        lost.from_link(request("a", "/a"), moment(0u64)).len(),
+        lost.from_link(proxy_open("s"), moment(0u64)).len(),
+    ]
+
+    assert never == [0u64, 0u64]
+    assert late == [0u64, 0u64]
 }

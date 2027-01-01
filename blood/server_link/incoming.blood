@@ -3,7 +3,8 @@ namespace server_link
 priv fn log_in(mut link: ServerLink, move login: Login, now_ns: u64) needs { masks.Masks } {
     link.stage = .LoggingIn { until_ns: now_ns.saturating_add(link.limits.login_ns) }
     let Login { token, auth, name } = move login
-    send_text(mut link, .Register { token: token.expose().to_owned(), auth: move auth, name: move name })
+    let ceiling = link.limits.queued_bytes
+    let _ = send_text(mut link, .Register { token: token.expose().to_owned(), auth: move auth, name: move name }, ceiling)
 }
 
 priv fn read(mut link: ServerLink, bytes: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
@@ -42,7 +43,7 @@ priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut event
         }
         .Registered { subdomain, url } => {
             if !(link.stage is .LoggingIn { .. }) { return }
-            link.stage = .Open { beat: heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns) }
+            link.stage = .Open { beat: heartbeat.Heartbeat.new(heartbeat_limits(link.limits), now_ns), tick_ns: now_ns }
             events.push(.Registered { subdomain, url })
         }
         .Request { id, method, path, headers, body } => pass_on(link, .Request { id, method, path, headers, body }, mut events)
