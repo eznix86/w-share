@@ -39,7 +39,7 @@ priv fn open_pair() -> (Line, std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.
     match move accepted {
         .Ok(peer) => (move line, move peer)
         .Err(error) => {
-            line.close()
+            let _ = line.close()
             fail error
         }
     }
@@ -50,6 +50,8 @@ priv fn phase_name(line: Line) -> str {
         .Connecting => "connecting"
         .Handshake => "handshake"
         .Open => "open"
+        .Finishing => "finishing"
+        .Finished => "finished"
         .Closed { failure } => "closed $failure"
     }
 }
@@ -87,7 +89,7 @@ test "a plain line connects, sends and receives" {
         assert phase_name(done) == "open"
         assert arrived == 5u64 && accepted_count(written) == "accepted 5" && got.view_of().eq(b"hello")
         assert answer == "world"
-        done.close()
+        let _ = done.close()
     }
 }
 
@@ -99,7 +101,7 @@ test "a line starts as connecting" {
         let line = start(std.sys.SocketAddr.localhost(port), .Plain, wall())?
 
         assert phase_name(line) == "connecting"
-        line.close()
+        let _ = line.close()
     }
 }
 
@@ -114,7 +116,7 @@ test "a read gives at most what was asked and the rest stays for the next read" 
         let (third, empty) = read_text(move second, 64u64)
 
         assert head == "abc" && tail == "defg" && empty == "waiting"
-        third.close()
+        let _ = third.close()
     }
 }
 
@@ -128,24 +130,75 @@ test "the end of the peer is a clean end, also when read again" {
 
         assert once == "ended" && again == "ended"
         assert second.interest(Want { read: true, write: false }) is .Nothing
-        second.close()
+        let _ = second.close()
     }
 }
 
-test "after end_output the peer sees the end and its answer still arrives" {
+test "finish sends what was accepted before the end and the peer sees both" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
         let (line, peer) = open_pair()?
         defer std.sys.Net.close_quiet(move peer)
+        let (sent, written) = line.write(b"the last words")
 
-        let ended = line.end_output()
+        let finished = sent.finish()
         let got = std.bytes.Bytes.new()
-        let count = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 99u64
-        std.sys.Net.send(peer, b"late") ?? ()
-        let (done, answer) = read_text(move ended, 64u64)
+        let first = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 0u64
+        let second = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 99u64
 
-        assert count == 0u64
-        assert answer == "late"
-        done.close()
+        assert accepted_count(written) == "accepted 14"
+        assert first == 14u64 && second == 0u64 && got.view_of().eq(b"the last words")
+        assert phase_name(finished) == "finished"
+        assert finished.interest(Want { read: true, write: true }) is .Nothing
+        assert finished.close() == 0u64
+    }
+}
+
+test "what arrives around finish is never data and never a clean end" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        std.sys.Net.send(peer, b"too late") ?? ()
+
+        let finished = line.finish()
+        std.sys.Net.close_quiet(move peer)
+        let (done, answer) = read_text(move finished, 64u64)
+        let (after, written) = done.write(b"more")
+
+        assert answer == "waiting"
+        assert accepted_count(written) == "failed Failure.Reset"
+        let _ = after.close()
+    }
+}
+
+test "finish while connecting just ends" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (server, port) = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let started = start(std.sys.SocketAddr.localhost(port), .Plain, wall())?
+
+        let finished = started.finish()
+
+        assert phase_name(finished) == "finished"
+        assert finished.close() == 0u64
+    }
+}
+
+test "a failed write keeps the answer, stops the wish to write and ends the reading as failed" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        std.sys.Net.send(peer, b"413 too large") ?? ()
+        std.sys.Net.close_quiet(move peer)
+
+        let (sent, first) = line.write(b"a body")
+        let (again, second) = sent.write(b"more body")
+        let wish = again.interest(Want { read: false, write: true })
+        let (answered, answer) = read_text(move again, 64u64)
+        let (ended, last) = read_text(move answered, 64u64)
+
+        assert accepted_count(first).starts_with("failed ") && accepted_count(second) == accepted_count(first)
+        assert wish is .Nothing
+        assert answer == "413 too large"
+        assert last.starts_with("failed ") && phase_name(ended).starts_with("closed ")
+        let _ = ended.close()
     }
 }
 
@@ -155,7 +208,7 @@ test "a connection nobody listens for is refused" {
 
         match move refused {
             .Ok(line) => {
-                provide { tls.Disabled, localtls.UncheckedTls.Refusing } { line.close() }
+                provide { tls.Disabled, localtls.UncheckedTls.Refusing } { let _ = line.close() }
                 assert false
             }
             .Err(failure) => assert failure == line_failure.Failure.Refused
@@ -171,7 +224,7 @@ test "a connection refused later closes the line as refused" {
 
         assert phase_name(line) == "closed Failure.Refused"
         assert line.interest(Want { read: true, write: true }) is .Nothing
-        line.close()
+        let _ = line.close()
     }
 }
 
@@ -186,7 +239,7 @@ test "a connection that is not ready yet stays connecting and waits to write" {
 
         assert phase_name(line) == "connecting"
         assert line.interest(Want { read: true, write: false }) is .Ready { interest } && interest == std.sys.Interest.of(.Writable)
-        line.close()
+        let _ = line.close()
     }
 }
 
@@ -201,7 +254,7 @@ test "an open line waits only for what is wanted" {
         assert line.interest(Want { read: true, write: false }) is .Ready { interest } && interest == std.sys.Interest.of(.Readable)
         assert line.interest(Want { read: false, write: true }) is .Ready { interest: out } && out == std.sys.Interest.of(.Writable)
         assert line.interest(Want { read: true, write: true }) is .Ready { interest: both } && both == std.sys.Interest.of(.Readable).with(.Writable)
-        line.close()
+        let _ = line.close()
     }
 }
 
@@ -215,7 +268,7 @@ test "a socket that takes nothing gives zero accepted bytes" {
         let (done, written) = line.write(b"hello")
 
         assert accepted_count(written) == "accepted 0" && phase_name(done) == "open"
-        done.close()
+        let _ = done.close()
     }
 }
 
@@ -229,7 +282,7 @@ test "a reset connection fails the read as reset and closes the line" {
         let (done, read) = read_text(move line, 64u64)
 
         assert read == "failed Failure.Reset" && phase_name(done) == "closed Failure.Reset"
-        done.close()
+        let _ = done.close()
     }
 }
 
@@ -240,11 +293,14 @@ test "a local line whose target is not local is closed by the refusing layer bef
         let name = localtls.parse_local_name("localhost")
         assert name is .Some(_)
         if move name is .Some(local) {
-            let line = turn(start(std.sys.SocketAddr.localhost(port), .Local { name: move local }, wall())?)
+            let near = local_address.near(std.sys.SocketAddr.localhost(port))
+            assert near is .Some(_)
+            let target = near ?? return
+            let line = turn(start_local(target, move local, wall())?)
 
             assert line.phase() is .Closed { failure } && failure is .Tls { .. }
             assert line.unsent() == 0u64
-            line.close()
+            let _ = line.close()
         }
     }
 }

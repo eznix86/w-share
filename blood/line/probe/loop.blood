@@ -5,7 +5,8 @@ priv const BUDGET_NS: u64 = 20_000_000_000u64
 priv const QUIET_NS: u64 = 3_000_000_000u64
 
 priv fn wanted(job: Job) -> line.Want {
-    line.Want { read: true, write: job.sent < job.spec.send }
+    let listening = !job.spec.deaf_until_refused || job.refused
+    line.Want { read: listening, write: job.sent < job.spec.send && !job.refused }
 }
 
 priv fn say(text: str) needs { std.sys.Stdio } {
@@ -13,9 +14,12 @@ priv fn say(text: str) needs { std.sys.Stdio } {
 }
 
 priv fn finish(move job: Job, outcome: str) needs { std.sys.Net, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
-    let Job { spec, line, attempt, token, received, same, .. } = move job
-    say("$token ${rule_name(attempt)} received=$received same=$same end=$outcome")
-    line.close()
+    let Job { spec, line, attempt, token, sent, received, same, .. } = move job
+    let accepted = if spec.finish_when_blocked { " accepted=$sent" } else { "" }
+    let used = rule_name(attempt)
+    let lost = line.close()
+    let dropped = if lost > 0u64 { " lost=$lost" } else { "" }
+    say("$token $used received=$received same=$same$accepted end=$outcome$dropped")
 }
 
 priv fn failed(
@@ -23,53 +27,56 @@ priv fn failed(
     failure: line_failure.Failure,
     roots: std.sync.Shared<tls.TrustStore>,
 ) -> After needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
-    let Job { spec, line, attempt, token, sent, received, same, closing } = move job
-    line.close()
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    let _ = line.close()
     let used = rule_name(attempt)
     match move next_attempt(move attempt, failure) {
-        .Some(next) => {
+        .Again { attempt: next } => {
             say("$token $used refused $failure")
             let reopened: Option<line.Line> = try open_line(next, spec, roots)
             match move reopened {
-                .Some(fresh) => .Going { job: Job { spec: move spec, line: move fresh, attempt: move next, token, sent: 0u64, received: 0u64, same: true, closing: false } }
+                .Some(fresh) => .Going { job: Job { spec: move spec, line: move fresh, attempt: move next, token, sent: 0u64, received: 0u64, same: true, refused: false } }
                 .None => {
                     say("$token no second attempt")
                     .Finished
                 }
             }
         }
-        .None => {
-            say("$token $used received=$received same=$same end=$failure")
+        .End { failure: last } => {
+            say("$token $used received=$received same=$same end=$last")
             .Finished
         }
     }
 }
 
 priv fn push(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
-    let Job { spec, line, attempt, token, sent, received, same, closing } = move job
-    if sent >= spec.send { return Job { spec: move spec, line: move line, attempt: move attempt, token, sent, received, same, closing } }
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    if sent >= spec.send || refused { return Job { spec: move spec, line: move line, attempt: move attempt, token, sent, received, same, refused } }
     let piece: Vec<u8> = []
     for position in sent..std.num.min(spec.send, sent + PIECE) { piece.push(byte_at(position, spec.send)) }
     let (next, result) = line.write(piece.view_of())
-    let accepted = match result {
-        .Accepted { n } => n
-        .Failed { .. } => 0u64
+    let (accepted, failed_write): (u64, bool) = match result {
+        .Accepted { n } => (n, false)
+        .Failed { .. } => (0u64, true)
     }
-    Job { spec: move spec, line: move next, attempt: move attempt, token, sent: sent + accepted, received, same, closing }
+    Job { spec: move spec, line: move next, attempt: move attempt, token, sent: sent + accepted, received, same, refused: refused || failed_write }
 }
 
-priv fn close_when_sent(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
-    let open = job.line.phase() is .Open
-    if !job.spec.close_output || job.closing || !open || job.sent < job.spec.send { return move job }
-    let Job { spec, line, attempt, token, sent, received, same, .. } = move job
-    Job { spec: move spec, line: line.end_output(), attempt: move attempt, token, sent, received, same, closing: true }
+priv fn finish_when_due(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let phase = job.line.phase()
+    let after_sending = job.spec.finish_when_sent && phase is .Open && job.sent >= job.spec.send
+    let in_handshake = job.spec.finish_in_handshake && phase is .Handshake
+    let while_blocked = job.spec.finish_when_blocked && phase is .Open && job.line.unsent() > 0u64
+    if !after_sending && !in_handshake && !while_blocked { return move job }
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
+    Job { spec: move spec, line: line.finish(), attempt: move attempt, token, sent, received, same, refused }
 }
 
 priv fn pull(
     move job: Job,
     roots: std.sync.Shared<tls.TrustStore>,
 ) -> After needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, tls.Tls, localtls.UncheckedTls } {
-    let Job { spec, line, attempt, token, sent, received, same, closing } = move job
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
     let into = std.bytes.Bytes.new()
     let (next, result) = line.read(mut into, spec.max)
     assert into.len() <= spec.max
@@ -78,7 +85,7 @@ priv fn pull(
     for i in 0u64..seen.len() {
         if spec.send > 0u64 && seen[i] != byte_at(received + i, spec.send) { ok = false }
     }
-    let now = Job { spec: move spec, line: move next, attempt: move attempt, token, sent, received: received + seen.len(), same: ok, closing }
+    let now = Job { spec: move spec, line: move next, attempt: move attempt, token, sent, received: received + seen.len(), same: ok, refused }
     match result {
         .Data { .. } => if now.spec.expect > 0u64 && now.received >= now.spec.expect {
             finish(move now, "enough")
@@ -117,19 +124,23 @@ priv fn step(
     }
     let now = job.line.interest(wanted(job)) is .Now
     if ready is .None && !now { return .Going { job: move job } }
-    let Job { spec, line, attempt, token, sent, received, same, closing } = move job
+    let Job { spec, line, attempt, token, sent, received, same, refused } = move job
     let advanced = match ready {
         .Some(event) => line.advance(event)
         .None => move line
     }
-    let moved = Job { spec: move spec, line: move advanced, attempt: move attempt, token, sent, received, same, closing }
-    if moved.line.phase() is .Closed { failure } { return failed(move moved, failure, roots) }
-    let written = close_when_sent(push(move moved))
+    let moved = Job { spec: move spec, line: move advanced, attempt: move attempt, token, sent, received, same, refused }
+    let written = finish_when_due(push(move moved))
+    if written.line.phase() is .Finished {
+        finish(move written, "finished")
+        return .Finished
+    }
+    if written.spec.deaf_until_refused && !written.refused && written.line.phase() is .Open { return .Going { job: move written } }
     pull(move written, roots)
 }
 
 priv fn discard(move jobs: Vec<Job>) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
-    jobs.drain_with { move job => job.line.close() }
+    jobs.drain_with { move job => { let _ = job.line.close() } }
 }
 
 priv fn run(

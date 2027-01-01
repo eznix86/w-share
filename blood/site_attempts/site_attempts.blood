@@ -1,0 +1,64 @@
+namespace site_attempts
+
+pub struct Attempts<N: std.Clone + std.Storable> {
+    priv order: address_order.Order,
+    priv secure: bool,
+    priv local: Option<N>,
+    priv current: Option<Current<N>>,
+}
+
+@derive(Copy)
+priv struct Current<N: std.Clone + std.Storable> {
+    priv site: tls_choice.Site<N>,
+    priv address: std.sys.SocketAddr,
+    priv until_ns: u64,
+}
+
+pub enum Step<N: std.Clone + std.Storable> {
+    Plain { address: std.sys.SocketAddr, until_ns: u64 }
+    Checked { address: std.sys.SocketAddr, until_ns: u64 }
+    Local { target: local_address.Near, name: N, until_ns: u64 }
+    GiveUp { failure: line_failure.Failure }
+}
+
+pub fn Attempts.new<N: std.Clone + std.Storable>(found: [std.sys.SocketAddr], secure: bool, move local: Option<N>, now_ns: u64) -> Attempts<N> {
+    Attempts { order: address_order.Order.new(found, now_ns), secure, local: move local, current: .None }
+}
+
+pub fn Attempts.first<N: std.Clone + std.Storable>(mut attempts: Attempts<N>, now_ns: u64) -> Step<N>
+    requires attempts.current is .None
+{
+    let step = attempts.order.first(now_ns)
+    onward(mut attempts, step)
+}
+
+pub fn Attempts.after<N: std.Clone + std.Storable>(mut attempts: Attempts<N>, failure: line_failure.Failure, now_ns: u64) -> Step<N>
+    requires attempts.current is .Some(_)
+{
+    let taken = std.mem.replace<Option<Current<N>>>(mut attempts.current, .None)
+    if move taken is .Some(current) {
+        let Current { site, address, until_ns } = move current
+        if local_address.near(address) is .Some(target) && now_ns < until_ns {
+            if move site.after(failure) is .Some(next) {
+                if next is .Local { name } {
+                    let step: Step<N> = .Local { target, name: name.clone(), until_ns }
+                    attempts.current = .Some(Current { site: move next, address, until_ns })
+                    return move step
+                }
+            }
+        }
+    }
+    let step = attempts.order.after(failure, now_ns)
+    onward(mut attempts, step)
+}
+
+priv fn onward<N: std.Clone + std.Storable>(mut attempts: Attempts<N>, step: address_order.Step) -> Step<N> {
+    match step {
+        .Try { address, until_ns } => {
+            let site: tls_choice.Site<N> = tls_choice.site<N>(attempts.secure, attempts.local.clone())
+            attempts.current = .Some(Current { site: move site, address, until_ns })
+            if attempts.secure { .Checked { address, until_ns } } else { .Plain { address, until_ns } }
+        }
+        .GiveUp { failure } => .GiveUp { failure: failure.clone() }
+    }
+}

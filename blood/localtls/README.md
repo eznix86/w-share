@@ -5,14 +5,17 @@ It does not check the certificate. The connection that carries the user's token 
 
 ```blood
 let .Some(local) = localtls.parse_local_name(host) else { return }
+let .Some(near) = local_address.near(address) else { return }
 provide { localtls.Sys, localtls.Live(local) } {
-    let opened = line.start(address, .Local { name: local }, std.sys.Clock.wall())?
+    let opened = line.start_local(near, local, std.sys.Clock.wall())?
 }
 ```
 
 A local name is `localhost` or a name that ends in `.test`, `.localhost` or `.local`.
 IP addresses are not local names, as in the Bun client.
-The name does not prove where `fd` is connected. The caller opens the socket to the host it named.
+The name does not prove where the connection goes, so `line.start_local` also needs a `local_address.Near`.
+That is a loopback address, a private one (10/8, 172.16/12, 192.168/16, fc00::/7), a link-local one (169.254/16, fe80::/10) or one in 100.64/10, also in the IPv4-mapped form.
+With `connect`, the caller opens the socket to the host it named.
 
 ## Differences from `tls.awslc`
 

@@ -10,6 +10,8 @@ pub enum Phase {
     Connecting
     Handshake
     Open
+    Finishing
+    Finished
     Closed { failure: line_failure.Failure }
 }
 
@@ -43,6 +45,22 @@ pub fn start(
     move security: Security,
     wall: std.time.Timestamp,
 ) -> Line needs { std.sys.Net } fails { line_failure.Failure } {
+    connect(address, .Verified { security: move security }, wall)?
+}
+
+pub fn start_local(
+    target: local_address.Near,
+    move name: localtls.LocalName,
+    wall: std.time.Timestamp,
+) -> Line needs { std.sys.Net } fails { line_failure.Failure } {
+    connect(target.address(), .Local { name: move name }, wall)?
+}
+
+priv fn connect(
+    address: std.sys.SocketAddr,
+    move rule: Rule,
+    wall: std.time.Timestamp,
+) -> Line needs { std.sys.Net } fails { line_failure.Failure } {
     let started = try std.sys.Net.connect_start(address)
     let fd = match move started {
         .Ok(connect) => match move connect {
@@ -50,18 +68,18 @@ pub fn start(
             .InProgress { fd } => move fd
         }
         .Err(error) => {
-            release(move security)
+            release(move rule)
             fail from_socket(error)
         }
     }
     try { std.sys.Net.set_nonblocking(fd, true)? } catch {
         error => {
-            release(move security)
+            release(move rule)
             std.sys.Net.close_quiet(move fd)
             fail from_socket(error)
         }
     }
-    Line { channel: .Connecting { fd: move fd, security: move security, wall }, held: std.bytes.Bytes.new(), ended: false }
+    Line { channel: .Connecting { fd: move fd, rule: move rule, wall }, held: std.bytes.Bytes.new(), ended: false }
 }
 
 pub fn Line.advance(
@@ -70,38 +88,39 @@ pub fn Line.advance(
 ) -> Line needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
     let Line { channel, held, ended } = move line
     let next: Channel = match move channel {
-        .Connecting { fd, security, wall } => connected(move fd, move security, wall, event)
+        .Connecting { fd, rule, wall } => connected(move fd, move rule, wall, event)
         .Handshake { wire, conn, local } => if local {
             provide { AsTls } { shake(move wire, move conn, local) }
         } else {
             shake(move wire, move conn, local)
         }
-        .Plain { fd } => .Plain { fd: move fd }
-        .Encrypted { stream, local } => if local {
-            provide { AsTls } { flushed(move stream, local) }
+        .Plain { fd, broken } => .Plain { fd: move fd, broken: move broken }
+        .Encrypted { stream, local, queued } => if local {
+            provide { AsTls } { flushed(move stream, local, queued) }
         } else {
-            flushed(move stream, local)
+            flushed(move stream, local, queued)
         }
-        .Ending { wire, shut } => drain_ending(move wire, shut)
-        .Failed { wire, failure } => .Failed { wire: move wire, failure }
+        .Finishing { wire, queued, peer_gone } => drain_finishing(move wire, queued, peer_gone)
+        .Finished { wire } => .Finished { wire: move wire }
+        .Failed { wire, failure, lost } => .Failed { wire: move wire, failure, lost }
     }
     Line { channel: move next, held: move held, ended }
 }
 
 priv fn connected(
     move fd: std.os.Fd,
-    move security: Security,
+    move rule: Rule,
     wall: std.time.Timestamp,
     event: std.sys.PollEvent,
 ) -> Channel needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
     if !(event.writable || event.error || event.hangup) {
-        return .Connecting { fd: move fd, security: move security, wall }
+        return .Connecting { fd: move fd, rule: move rule, wall }
     }
     match try std.sys.Net.connect_finish(fd) {
-        .Ok(()) => begin(move fd, move security, wall)
+        .Ok(()) => begin(move fd, move rule, wall)
         .Err(error) => {
-            release(move security)
-            .Failed { wire: tls.io.Wire.new(move fd), failure: from_socket(error) }
+            release(move rule)
+            .Failed { wire: tls.io.Wire.new(move fd), failure: from_socket(error), lost: 0u64 }
         }
     }
 }
@@ -121,23 +140,17 @@ pub fn Line.read(
     if ended { return (Line { channel: move channel, held: move held, ended }, .Ended) }
     let before = into.len()
     let (next, clean_end): (Channel, bool) = match move channel {
-        .Connecting { fd, security, wall } => (.Connecting { fd: move fd, security: move security, wall }, false)
+        .Connecting { fd, rule, wall } => (.Connecting { fd: move fd, rule: move rule, wall }, false)
         .Handshake { wire, conn, local } => (.Handshake { wire: move wire, conn: move conn, local }, false)
-        .Plain { fd } => match try std.sys.Net.recv_upto(fd, mut into, max) {
-            .Ok(n) => (.Plain { fd: move fd }, n == 0u64)
-            .Err(error) => if error.kind is .WouldBlock {
-                (.Plain { fd: move fd }, false)
-            } else {
-                (.Failed { wire: tls.io.Wire.new(move fd), failure: from_socket(error) }, false)
-            }
-        }
-        .Encrypted { stream, local } => if local {
-            provide { AsTls } { receive(move stream, mut held, local) }
+        .Plain { fd, broken } => receive_plain(move fd, move broken, mut into, max)
+        .Encrypted { stream, local, queued } => if local {
+            provide { AsTls } { receive(move stream, mut held, local, queued) }
         } else {
-            receive(move stream, mut held, local)
+            receive(move stream, mut held, local, queued)
         }
-        .Ending { wire, shut } => discard_arrivals(move wire, shut)
-        .Failed { wire, failure } => (.Failed { wire: move wire, failure }, false)
+        .Finishing { wire, queued, peer_gone } => (drain_finishing(move wire, queued, peer_gone), false)
+        .Finished { wire } => (.Finished { wire: move wire }, false)
+        .Failed { wire, failure, lost } => (.Failed { wire: move wire, failure, lost }, false)
     }
     if held.len() > 0u64 { let _ = hand_over(mut held, mut into, max) }
     let given = into.len() - before
@@ -149,7 +162,7 @@ pub fn Line.read(
     } else {
         match after.phase() {
             .Closed { failure } => .Failed { failure }
-            .Connecting | .Handshake | .Open => .Waiting
+            .Connecting | .Handshake | .Open | .Finishing | .Finished => .Waiting
         }
     }
     (after, result)
@@ -162,13 +175,27 @@ priv fn hand_over(mut held: std.bytes.Bytes, mut into: std.bytes.Bytes, max: u64
     n
 }
 
-priv fn discard_arrivals(move wire: tls.io.Wire, shut: bool) -> (Channel, bool) needs { std.sys.Net } {
-    let flow = wire.receive()
-    wire.clear_read()
-    match move flow {
-        .Ended => (.Ending { wire: move wire, shut }, true)
-        .Failed { error } => (.Failed { wire: move wire, failure: from_tls(move error) }, false)
-        .Moved { .. } | .Blocked => (.Ending { wire: move wire, shut }, false)
+priv fn receive_plain(
+    move fd: std.os.Fd,
+    move broken: Option<line_failure.Failure>,
+    mut into: std.bytes.Bytes,
+    max: u64,
+) -> (Channel, bool) needs { std.sys.Net } {
+    match try std.sys.Net.recv_upto(fd, mut into, max) {
+        .Ok(n) => if n > 0u64 {
+            (.Plain { fd: move fd, broken: move broken }, false)
+        } else {
+            match move broken {
+                .Some(failure) => (.Failed { wire: tls.io.Wire.new(move fd), failure, lost: 0u64 }, false)
+                .None => (.Plain { fd: move fd, broken: .None }, true)
+            }
+        }
+        .Err(error) => if error.kind is .WouldBlock {
+            (.Plain { fd: move fd, broken: move broken }, false)
+        } else {
+            let failure = broken ?? from_socket(error)
+            (.Failed { wire: tls.io.Wire.new(move fd), failure, lost: 0u64 }, false)
+        }
     }
 }
 
@@ -178,24 +205,39 @@ pub fn Line.write(
 ) -> (Line, Write) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let Line { channel, held, ended } = move line
     let (next, result): (Channel, Write) = match move channel {
-        .Connecting { fd, security, wall } => (.Connecting { fd: move fd, security: move security, wall }, .Accepted { n: 0u64 })
+        .Connecting { fd, rule, wall } => (.Connecting { fd: move fd, rule: move rule, wall }, .Accepted { n: 0u64 })
         .Handshake { wire, conn, local } => (.Handshake { wire: move wire, conn: move conn, local }, .Accepted { n: 0u64 })
-        .Plain { fd } => {
-            let result = send_plain(fd, bytes)
-            (.Plain { fd: move fd }, result)
-        }
-        .Encrypted { stream, local } => if local {
-            provide { AsTls } { send(move stream, bytes, local) }
+        .Plain { fd, broken } => write_plain(move fd, move broken, bytes)
+        .Encrypted { stream, local, queued } => if local {
+            provide { AsTls } { send(move stream, bytes, local, queued) }
         } else {
-            send(move stream, bytes, local)
+            send(move stream, bytes, local, queued)
         }
-        .Ending { wire, shut } => (.Ending { wire: move wire, shut }, .Failed { failure: .Reset })
-        .Failed { wire, failure } => {
+        .Finishing { wire, queued, peer_gone } => (.Finishing { wire: move wire, queued, peer_gone }, .Failed { failure: .Reset })
+        .Finished { wire } => (.Finished { wire: move wire }, .Failed { failure: .Reset })
+        .Failed { wire, failure, lost } => {
             let seen = failure.clone()
-            (.Failed { wire: move wire, failure }, .Failed { failure: seen })
+            (.Failed { wire: move wire, failure, lost }, .Failed { failure: seen })
         }
     }
     (Line { channel: move next, held: move held, ended }, result)
+}
+
+priv fn write_plain(
+    move fd: std.os.Fd,
+    move broken: Option<line_failure.Failure>,
+    bytes: [u8],
+) -> (Channel, Write) needs { std.sys.Net } {
+    if broken is .Some(failure) {
+        let seen = failure.clone()
+        return (.Plain { fd: move fd, broken: move broken }, .Failed { failure: seen })
+    }
+    let result = send_plain(fd, bytes)
+    let kept: Option<line_failure.Failure> = match result {
+        .Failed { failure } => .Some(failure.clone())
+        .Accepted { .. } => .None
+    }
+    (.Plain { fd: move fd, broken: move kept }, result)
 }
 
 priv fn send_plain(fd: std.os.Fd, bytes: [u8]) -> Write needs { std.sys.Net } {
@@ -215,32 +257,55 @@ priv fn send_plain(fd: std.os.Fd, bytes: [u8]) -> Write needs { std.sys.Net } {
     .Accepted { n: accepted }
 }
 
-pub fn Line.end_output(move line: Line) -> Line needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
-    let Line { channel, held, ended } = move line
+pub fn Line.finish(move line: Line) -> Line needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let Line { channel, held: _, ended } = move line
     let next: Channel = match move channel {
-        .Plain { fd } => {
-            std.sys.Net.shutdown_write(fd) ?? ()
-            .Plain { fd: move fd }
+        .Connecting { fd, rule, .. } => {
+            release(move rule)
+            .Finished { wire: tls.io.Wire.new(move fd) }
         }
-        .Encrypted { stream, local } => if local {
-            provide { AsTls } { finish(move stream) }
+        .Handshake { wire, conn, local } => {
+            if local {
+                provide { AsTls } { tls.Tls.close(move conn) }
+            } else {
+                tls.Tls.close(move conn)
+            }
+            wire.half_close() ?? ()
+            .Finished { wire: move wire }
+        }
+        .Plain { fd, broken } => finish_plain(move fd, move broken)
+        .Encrypted { stream, local, queued } => if local {
+            provide { AsTls } { finish_encrypted(move stream, queued) }
         } else {
-            finish(move stream)
+            finish_encrypted(move stream, queued)
         }
-        .Connecting { fd, security, wall } => .Connecting { fd: move fd, security: move security, wall }
-        .Handshake { wire, conn, local } => .Handshake { wire: move wire, conn: move conn, local }
-        .Ending { wire, shut } => .Ending { wire: move wire, shut }
-        .Failed { wire, failure } => .Failed { wire: move wire, failure }
+        .Finishing { wire, queued, peer_gone } => .Finishing { wire: move wire, queued, peer_gone }
+        .Finished { wire } => .Finished { wire: move wire }
+        .Failed { wire, failure, lost } => .Failed { wire: move wire, failure, lost }
     }
-    Line { channel: move next, held: move held, ended }
+    Line { channel: move next, held: std.bytes.Bytes.new(), ended }
 }
 
-pub fn Line.close(move line: Line) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+priv fn finish_plain(move fd: std.os.Fd, move broken: Option<line_failure.Failure>) -> Channel needs { std.sys.Net } {
+    match move broken {
+        .Some(failure) => .Failed { wire: tls.io.Wire.new(move fd), failure, lost: 0u64 }
+        .None => {
+            let wire = tls.io.Wire.new(move fd)
+            let _ = wire.receive()
+            wire.clear_read()
+            wire.half_close() ?? ()
+            .Finished { wire: move wire }
+        }
+    }
+}
+
+pub fn Line.close(move line: Line) -> u64 needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let Line { channel, .. } = move line
     match move channel {
-        .Connecting { fd, security, .. } => {
-            release(move security)
+        .Connecting { fd, rule, .. } => {
+            release(move rule)
             std.sys.Net.close_quiet(move fd)
+            0u64
         }
         .Handshake { wire, conn, local } => {
             if local {
@@ -249,15 +314,34 @@ pub fn Line.close(move line: Line) needs { std.sys.Net, tls.Tls, localtls.Unchec
                 tls.Tls.close(move conn)
             }
             wire.close()
+            0u64
         }
-        .Plain { fd } => std.sys.Net.close_quiet(move fd)
-        .Encrypted { stream, local } => if local {
-            provide { AsTls } { stream.close() }
-        } else {
-            stream.close()
+        .Plain { fd, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            0u64
         }
-        .Ending { wire, .. } => wire.close()
-        .Failed { wire, .. } => wire.close()
+        .Encrypted { stream, local, queued } => {
+            let lost = lost_of(stream, queued)
+            if local {
+                provide { AsTls } { stream.close() }
+            } else {
+                stream.close()
+            }
+            lost
+        }
+        .Finishing { wire, queued, .. } => {
+            let lost = still_queued(queued, wire.sent_bytes(), wire.pending_write()).plain
+            wire.close()
+            lost
+        }
+        .Finished { wire } => {
+            wire.close()
+            0u64
+        }
+        .Failed { wire, lost, .. } => {
+            wire.close()
+            lost
+        }
     }
 }
 
@@ -265,9 +349,10 @@ pub fn Line.raw_fd(line: Line) -> i32 {
     match line.channel {
         .Connecting { fd, .. } => fd.borrow().raw_fd()
         .Handshake { wire, .. } => wire.borrow().raw_fd()
-        .Plain { fd } => fd.borrow().raw_fd()
+        .Plain { fd, .. } => fd.borrow().raw_fd()
         .Encrypted { stream, .. } => stream.borrow_fd().raw_fd()
-        .Ending { wire, .. } => wire.borrow().raw_fd()
+        .Finishing { wire, .. } => wire.borrow().raw_fd()
+        .Finished { wire } => wire.borrow().raw_fd()
         .Failed { wire, .. } => wire.borrow().raw_fd()
     }
 }
@@ -276,7 +361,9 @@ pub fn Line.phase(line: Line) -> Phase {
     match line.channel {
         .Connecting { .. } => .Connecting
         .Handshake { .. } => .Handshake
-        .Plain { .. } | .Encrypted { .. } | .Ending { .. } => .Open
+        .Plain { .. } | .Encrypted { .. } => .Open
+        .Finishing { .. } => .Finishing
+        .Finished { .. } => .Finished
         .Failed { failure, .. } => .Closed { failure: failure.clone() }
     }
 }
@@ -285,8 +372,8 @@ pub fn Line.unsent(line: Line) -> u64 {
     match line.channel {
         .Handshake { wire, .. } => wire.pending_write()
         .Encrypted { stream, .. } => stream.pending_write()
-        .Ending { wire, .. } => wire.pending_write()
-        .Connecting { .. } | .Plain { .. } | .Failed { .. } => 0u64
+        .Finishing { wire, .. } => wire.pending_write()
+        .Connecting { .. } | .Plain { .. } | .Finished { .. } | .Failed { .. } => 0u64
     }
 }
 
@@ -296,13 +383,13 @@ pub fn Line.interest(line: Line, want: Want) -> Wait {
     match line.channel {
         .Connecting { .. } => wait_for(false, true)
         .Handshake { wire, .. } => if wire.wants_write() { wait_for(false, true) } else { wait_for(true, false) }
-        .Plain { .. } => wait_for(readable, want.write)
+        .Plain { broken, .. } => wait_for(readable, want.write && broken is .None)
         .Encrypted { stream, .. } => {
             if readable && (stream.peer_closed() || !stream.needs_recv()) { return .Now }
             wait_for(readable, want.write || stream.wants_write())
         }
-        .Ending { wire, .. } => wait_for(readable, wire.wants_write())
-        .Failed { .. } => .Nothing
+        .Finishing { wire, peer_gone, .. } => wait_for(!peer_gone, wire.wants_write())
+        .Finished { .. } | .Failed { .. } => .Nothing
     }
 }
 

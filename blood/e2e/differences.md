@@ -167,6 +167,8 @@ What the Blood client's request, answer and address packages do differently from
 | A second message with an id in use | A second request is forwarded too, a second WebSocket replaces the first | Skipped |
 | Ctrl-C | The process ends | Close 1000 to the server, at most 5 seconds for the answer |
 | Local calls when the tunnel is lost | Finish, their answers are thrown away | Ended |
+| Local `https` name that leads to a public address, with a certificate the checked rule refuses | Reached without the check | Refused with the certificate or version failure of the first try. The local rule needs a loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10) or 100.64/10 address, also IPv4-mapped |
+| Local `https` site that answers early, such as 413, and resets during an upload | Not verified | The visitor gets a 502, the early answer is lost. Over plain `http` it arrives |
 
 ## Linux
 

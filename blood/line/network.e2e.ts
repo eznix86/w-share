@@ -54,6 +54,7 @@ describe("the checked rule", () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toStartWith("1 checked received=0 same=true end=Failure.Certificate");
     expect(out[0]).toContain(`CertError.${fault}`);
+    await server.gone(1);
     expect(server.arrived()).toBe(0);
   });
 
@@ -64,6 +65,7 @@ describe("the checked rule", () => {
 
     expect(out).toHaveLength(1);
     expect(out[0]).toStartWith("1 checked received=0 same=true end=Failure.Version");
+    await server.gone(1);
     expect(server.arrived()).toBe(0);
   });
 
@@ -75,6 +77,7 @@ describe("the checked rule", () => {
 
     expect(out.at(-1)).toBe(clean("local", 5000));
     expect(out.slice(0, -1).filter((line) => line.includes("end=Failure.Certificate"))).toHaveLength(unverifiable.length);
+    await Promise.all(bad.map((server) => server.gone(1)));
     expect(bad.map((server) => server.arrived())).toEqual([0, 0, 0, 0]);
   });
 });
@@ -88,9 +91,9 @@ describe.each(["TLSv1.3", "TLSv1.2"] as Version[])("the local rule with %s", (ve
     expect(out).toEqual([clean("local", 100)]);
   });
 
-  test("a clean end and a cut connection are different", async () => {
+  test("a clean end and a connection cut inside a record are different", async () => {
     const whole = await peer("self", "greet", 6, version);
-    const cut = await peer("self", "cut", 6, version);
+    const cut = await peer("self", "cutInside", 8000, version);
 
     const out = await lines({ rule: "local", port: whole.port }, { rule: "local", port: cut.port });
 
@@ -113,11 +116,12 @@ test("a local name is refused when it is not the name of the layer", async () =>
   const out = await lines({ rule: "local", host: "other.test", port: server.port, send: 100 });
 
   expect(out[0]).toContain("NameMismatch");
+  await server.gone(1);
   expect(server.arrived()).toBe(0);
 });
 
-test("a cut is not a clean end with the checked rule", async () => {
-  const server = await peer("good", "cut", 6);
+test("a cut inside a record is not a clean end with the checked rule", async () => {
+  const server = await peer("good", "cutInside", 8000);
 
   const out = await lines({ rule: "checked", port: server.port });
 
@@ -191,17 +195,76 @@ test("a name that is not local is never tried with the local rule", async () => 
   expect(out[0]).toStartWith("1 checked received=0 same=true end=Failure.Certificate");
 });
 
-test.each([
+describe.each([
   ["checked", "good"],
   ["local", "self"],
   ["plain", "plain"],
-] as Array<[string, CertName | "plain"]>)("after end_output on a %s line the peer sees the end and the line ends", async (rule, cert) => {
-  const server = await peer(cert, "hold");
+] as Array<[string, CertName | "plain"]>)("finishing a %s line", (rule, cert) => {
+  test("sends all accepted bytes to a slow peer, then the end", async () => {
+    const server = await peer(cert, "slowSink");
 
-  const out = await lines({ rule: `~${rule}`, port: server.port });
+    const out = await lines({ rule: `~${rule}`, port: server.port, send: 4 * MIB });
 
-  expect(out).toEqual([clean(rule, 0)]);
+    expect(out).toEqual([`1 ${rule} received=0 same=true end=finished`]);
+    await server.ended();
+    expect(server.arrived()).toBe(4 * MIB);
+  });
+
+  test("a peer that says nothing sees the end", async () => {
+    const server = await peer(cert, "hold");
+
+    const out = await lines({ rule: `~${rule}`, port: server.port });
+
+    expect(out).toEqual([`1 ${rule} received=0 same=true end=finished`]);
+    await server.ended();
+  });
+});
+
+test.each([
+  ["checked", "good"],
+  ["local", "self"],
+] as Array<[string, CertName]>)("finishing a %s line while accepted bytes still wait sends every one of them", async (rule, cert) => {
+  const server = await peer(cert, "slowSink");
+
+  const out = await lines({ rule: `%${rule}`, port: server.port, send: 64 * MIB });
+
+  const accepted = Number(/ accepted=(\d+) /.exec(out[0])?.[1]);
+  expect(out).toEqual([`1 ${rule} received=0 same=true accepted=${accepted} end=finished`]);
+  expect(accepted).toBeLessThan(64 * MIB);
   await server.ended();
+  expect(server.arrived()).toBe(accepted);
+});
+
+test("finishing in the handshake just ends", async () => {
+  const port = rawServer("silent");
+
+  const out = await lines({ rule: "^checked", port, send: 100 });
+
+  expect(out).toEqual(["1 checked received=0 same=true end=finished"]);
+});
+
+test.each([
+  ["checked", "good", / lost=16384$/],
+  ["local", "self", / lost=16384$/],
+  ["plain", "plain", /end=timeout$/],
+] as Array<[string, CertName | "plain", RegExp]>)("closing a %s line with a peer that stopped reading tells what was lost", async (rule, cert, ending) => {
+  const server = await peer(cert, "deaf");
+
+  const out = await lines({ rule, port: server.port, send: 32 * MIB });
+
+  expect(out).toHaveLength(1);
+  expect(out[0]).toContain("end=timeout");
+  expect(out[0]).toMatch(ending);
+});
+
+test("an answer that came before the peer reset a plain line is read after the write failed", async () => {
+  const server = await peer("plain", "refuseEarly", 13);
+
+  const out = await lines({ rule: "!plain", port: server.port, send: 32 * MIB });
+
+  expect(out).toHaveLength(1);
+  expect(out[0]).toStartWith("1 plain received=13 ");
+  expect(out[0]).toContain("end=Failure.Reset");
 });
 
 test.each([

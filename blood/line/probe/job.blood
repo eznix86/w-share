@@ -7,7 +7,10 @@ pub struct Spec {
     send: u64,
     max: u64,
     expect: u64,
-    close_output: bool,
+    finish_when_sent: bool,
+    finish_in_handshake: bool,
+    finish_when_blocked: bool,
+    deaf_until_refused: bool,
 }
 
 pub struct Job {
@@ -18,7 +21,7 @@ pub struct Job {
     sent: u64,
     received: u64,
     same: bool,
-    closing: bool,
+    refused: bool,
 }
 
 pub enum After {
@@ -44,7 +47,10 @@ priv fn spec_from(text: str) -> Spec {
         send: number(parts[3u64]),
         max: number(parts[4u64]),
         expect: number(parts[5u64]),
-        close_output: false,
+        finish_when_sent: false,
+        finish_in_handshake: false,
+        finish_when_blocked: false,
+        deaf_until_refused: false,
     }
 }
 

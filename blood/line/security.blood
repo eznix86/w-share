@@ -3,11 +3,17 @@ namespace line
 pub enum Security {
     Plain
     Checked { name: tls.ServerName, roots: std.sync.Shared<tls.TrustStore> }
+}
+
+priv enum Rule {
+    Verified { security: Security }
     Local { name: localtls.LocalName }
 }
 
-priv fn release(move security: Security) {
-    if move security is .Checked { roots, .. } {
-        std.sync.Shared.release<tls.TrustStore>(move roots)
+priv fn release(move rule: Rule) {
+    if move rule is .Verified { security } {
+        if move security is .Checked { roots, .. } {
+            std.sync.Shared.release<tls.TrustStore>(move roots)
+        }
     }
 }

@@ -9,7 +9,19 @@ priv fn jobs_from(
     for i in 2u64..args.len() {
         let spec = spec_from(args[i])
         if spec.rule.starts_with("~") {
-            spec.close_output = true
+            spec.finish_when_sent = true
+            spec.rule = spec.rule[1u64..spec.rule.len()].clone()
+        }
+        if spec.rule.starts_with("%") {
+            spec.finish_when_blocked = true
+            spec.rule = spec.rule[1u64..spec.rule.len()].clone()
+        }
+        if spec.rule.starts_with("^") {
+            spec.finish_in_handshake = true
+            spec.rule = spec.rule[1u64..spec.rule.len()].clone()
+        }
+        if spec.rule.starts_with("!") {
+            spec.deaf_until_refused = true
             spec.rule = spec.rule[1u64..spec.rule.len()].clone()
         }
         let copies = if spec.rule.starts_with("*") { 50u64 } else { 1u64 }
@@ -19,7 +31,7 @@ priv fn jobs_from(
             let attempt = first_attempt(spec)
             let opened: Option<line.Line> = try open_line(attempt, spec, roots)
             match move opened {
-                .Some(line) => jobs.push_linear(Job { spec: spec.clone(), line: move line, attempt: move attempt, token, sent: 0u64, received: 0u64, same: true, closing: false })
+                .Some(line) => jobs.push_linear(Job { spec: spec.clone(), line: move line, attempt: move attempt, token, sent: 0u64, received: 0u64, same: true, refused: false })
                 .None => say("$token not started")
             }
         }

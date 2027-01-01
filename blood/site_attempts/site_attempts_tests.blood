@@ -1,0 +1,112 @@
+namespace site_attempts
+
+const SECOND: u64 = 1_000_000_000u64
+
+priv fn near(last: u32) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + last), 443u16)
+}
+
+priv fn far() -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x08080808u32), 443u16)
+}
+
+priv fn expired() -> line_failure.Failure { .Certificate { reason: "expired" } }
+
+priv fn shown(step: Step<str>) -> str {
+    match step {
+        .Plain { address, until_ns } => "plain ${address.text()} until ${until_ns / SECOND}"
+        .Checked { address, until_ns } => "checked ${address.text()} until ${until_ns / SECOND}"
+        .Local { target, name, until_ns } => "local $name ${target.address().text()} until ${until_ns / SECOND}"
+        .GiveUp { failure } => "give up $failure"
+    }
+}
+
+priv fn run(found: [std.sys.SocketAddr], secure: bool, local: Option<str>, failures: [line_failure.Failure]) -> Vec<str> {
+    let attempts = Attempts.new<str>(found, secure, local.clone(), 0u64)
+    let seen: Vec<str> = []
+    seen.push(shown(attempts.first(0u64)))
+    for failure in failures { seen.push(shown(attempts.after(failure, 0u64))) }
+    seen
+}
+
+test "a certificate failure on a near address gives the same address with the local rule and the same deadline" {
+    let seen = run([near(1u32), near(2u32)], true, .Some("app.test"), [expired()])
+
+    let expected: Vec<str> = ["checked 127.0.0.1:443 until 3", "local app.test 127.0.0.1:443 until 3"]
+    assert seen == expected
+}
+
+test "a version failure on a near address gives the local rule too" {
+    let seen = run([near(1u32)], true, .Some("app.test"), [.Version { reason: "1.2" }])
+
+    let expected: Vec<str> = ["checked 127.0.0.1:443 until 10", "local app.test 127.0.0.1:443 until 10"]
+    assert seen == expected
+}
+
+test "after the local rule failed the next address starts with the checked rule again" {
+    let seen = run([near(1u32), near(2u32)], true, .Some("app.test"), [expired(), .Reset, expired()])
+
+    let expected: Vec<str> = [
+        "checked 127.0.0.1:443 until 3",
+        "local app.test 127.0.0.1:443 until 3",
+        "checked 127.0.0.2:443 until 10",
+        "local app.test 127.0.0.2:443 until 10",
+    ]
+    assert seen == expected
+}
+
+test "another failure goes to the next address without the local rule" {
+    let seen = run([near(1u32), near(2u32)], true, .Some("app.test"), [.Refused])
+
+    let expected: Vec<str> = ["checked 127.0.0.1:443 until 3", "checked 127.0.0.2:443 until 10"]
+    assert seen == expected
+}
+
+test "a certificate failure on an address that is not near ends with that failure" {
+    let seen = run([far()], true, .Some("app.test"), [expired()])
+
+    let expected: Vec<str> = ["checked 8.8.8.8:443 until 10", "give up ${expired()}"]
+    assert seen == expected
+}
+
+test "a near address after a far one still gets the local rule" {
+    let seen = run([far(), near(1u32)], true, .Some("app.test"), [expired(), expired()])
+
+    let expected: Vec<str> = [
+        "checked 8.8.8.8:443 until 3",
+        "checked 127.0.0.1:443 until 10",
+        "local app.test 127.0.0.1:443 until 10",
+    ]
+    assert seen == expected
+}
+
+test "a name that is not local never gets the local rule" {
+    let seen = run([near(1u32)], true, .None, [expired()])
+
+    let expected: Vec<str> = ["checked 127.0.0.1:443 until 10", "give up ${expired()}"]
+    assert seen == expected
+}
+
+test "a plain site stays plain and ends after its addresses" {
+    let seen = run([near(1u32), near(2u32)], false, .Some("app.test"), [.Refused, expired()])
+
+    let expected: Vec<str> = ["plain 127.0.0.1:443 until 3", "plain 127.0.0.2:443 until 10", "give up ${expired()}"]
+    assert seen == expected
+}
+
+test "no local attempt starts when the time of the address is over" {
+    let attempts = Attempts.new<str>([near(1u32)], true, .Some("app.test"), 0u64)
+    let _ = attempts.first(0u64)
+
+    let step = attempts.after(expired(), 10u64 * SECOND)
+
+    assert shown(step) == "give up ${expired()}"
+}
+
+test "a name with no address gives up at once" {
+    let attempts = Attempts.new<str>([], true, .Some("app.test"), 0u64)
+
+    let step = attempts.first(0u64)
+
+    assert shown(step) == "give up ${line_failure.Failure.Unreachable { reason: "no address" }}"
+}

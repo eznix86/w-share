@@ -4,12 +4,14 @@ priv const ALPN: str = "http/1.1"
 
 priv fn begin(
     move fd: std.os.Fd,
-    move security: Security,
+    move rule: Rule,
     wall: std.time.Timestamp,
 ) -> Channel needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
-    match move security {
-        .Plain => .Plain { fd: move fd }
-        .Checked { name, roots } => open_client(tls.io.Wire.new(move fd), name, move roots, wall, false)
+    match move rule {
+        .Verified { security } => match move security {
+            .Plain => .Plain { fd: move fd, broken: .None }
+            .Checked { name, roots } => open_client(tls.io.Wire.new(move fd), name, move roots, wall, false)
+        }
         .Local { name } => {
             let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
             let wire = tls.io.Wire.new(move fd)
@@ -34,7 +36,7 @@ priv fn open_client(
     } catch {
         error => {
             std.sync.Shared.release<tls.TrustStore>(move roots)
-            return .Failed { wire: move wire, failure: .Tls { reason: "$error" } }
+            return .Failed { wire: move wire, failure: .Tls { reason: "$error" }, lost: 0u64 }
         }
     }
     let offered: Vec<str> = [ALPN]
@@ -42,7 +44,7 @@ priv fn open_client(
     std.sync.Shared.release<tls.TrustStore>(move roots)
     match move opened {
         .Ok(conn) => shake(move wire, move conn, local)
-        .Err(error) => .Failed { wire: move wire, failure: from_tls(move error) }
+        .Err(error) => .Failed { wire: move wire, failure: from_tls(move error), lost: 0u64 }
     }
 }
 
@@ -72,7 +74,7 @@ priv fn shake(
             }
             .Established { peer } => {
                 let stream = tls.io.Stream.from_conn(move wire, move conn, peer.alpn)
-                return flushed(move stream, local)
+                return flushed(move stream, local, nothing_queued())
             }
             .ServerEstablished { .. } => return abandon(move wire, move conn, .Tls { reason: "a server handshake on a client line" })
         }
@@ -86,5 +88,5 @@ priv fn abandon(
 ) -> Channel needs { std.sys.Net, tls.Tls } {
     tls.Tls.close(move conn)
     let _ = wire.flush()
-    .Failed { wire: move wire, failure }
+    .Failed { wire: move wire, failure, lost: 0u64 }
 }
