@@ -4,7 +4,10 @@ priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket
 priv const REQUEST: str = "GET /ws HTTP/1.1\r\nHost: share.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
 
 priv fn server() -> addresses.Server {
-    addresses.Server { secure: true, host: "share.example.com", port: protocol.Port(443u16), path: "/ws", host_header: "share.example.com" }
+    try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        server()
+    } }
 }
 
 priv fn nonce() -> [u8; 16] {

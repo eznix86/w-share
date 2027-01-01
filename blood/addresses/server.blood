@@ -2,12 +2,22 @@ namespace addresses
 
 @derive(std.Eq, std.Show)
 pub struct Server {
-    pub secure: bool,
-    pub host: str,
-    pub port: protocol.Port,
-    pub path: str,
-    pub host_header: str,
+    priv secure: bool,
+    priv host: str,
+    priv port: protocol.Port,
+    priv path: str,
+    priv host_header: str,
 }
+
+pub fn Server.secure(server: Server) -> bool { server.secure }
+
+pub fn Server.host(server: Server) -> str { server.host.clone() }
+
+pub fn Server.port(server: Server) -> protocol.Port { server.port }
+
+pub fn Server.path(server: Server) -> str { server.path.clone() }
+
+pub fn Server.host_header(server: Server) -> str { server.host_header.clone() }
 
 @derive(Copy)
 priv struct Way {

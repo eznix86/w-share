@@ -24,8 +24,8 @@ pub layer ServerCheck.Answering(reached: Reach, login: Login, right_token: str):
 }
 
 priv fn note(record: view std.sync.Shared<std.sync.Mutex<Vec<str>>>, check: str, server: addresses.Server) {
-    let port: u16 = server.port
-    let line = "$check ${server.host}:$port"
+    let port: u16 = server.port()
+    let line = "$check ${server.host()}:$port"
     std.sync.Shared.with_mutex<Vec<str>, ()>(record, |mut lines: Vec<str>| {
         lines.push(line.clone())
     })

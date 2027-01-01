@@ -20,7 +20,11 @@ fn ServerWire.conclude(
 ) needs { std.sys.Net, tls.Tls } {
     wire.end_with(end)
     if end is .Stopped && line.phase() is .Open {
-        wire.finish_on(line.finish(), now_ns.saturating_add(wire.limits.finish_ns), now_ns)
+        let until_ns: u64 = match wire.deadline {
+            .Stop { at_ns } => at_ns
+            .Login { .. } | .Off => now_ns.saturating_add(wire.limits.finish_ns)
+        }
+        wire.finish_on(line.finish(), until_ns, now_ns)
     } else {
         wire.discard(move line)
     }
@@ -51,6 +55,11 @@ fn ServerWire.discard(mut wire: ServerWire, move line: checked_line.CheckedLine)
 fn ServerWire.end_with(mut wire: ServerWire, end: server_link.End) needs { std.sys.Net, tls.Tls } {
     wire.become(.Done)
     wire.end = .Some(if wire.stopping { .Stopped } else { end })
+}
+
+fn ServerWire.give_up_on(mut wire: ServerWire, move line: checked_line.CheckedLine) needs { std.sys.Net, tls.Tls } {
+    wire.discard(move line)
+    wire.end_with(.Failed { outcome: .CouldNotConnect })
 }
 
 fn outcome_of(failure: line_failure.Failure) -> reconnect.Outcome {

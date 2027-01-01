@@ -30,6 +30,9 @@ pub fn ServerLink.queued(link: ServerLink) -> u64 {
 
 pub fn ServerLink.sent(mut link: ServerLink, count: u64, written: Written, now_ns: u64) requires count <= link.queued() {
     link.out.advance(count)
+    if link.stage is .LoggingIn { until_ns, unsent } {
+        link.stage = .LoggingIn { until_ns, unsent: unsent.saturating_sub(count) }
+    }
     if written == .AfterWaiting && count > 0u64 { alive(mut link, now_ns) }
     end_when_flushed(mut link)
 }
@@ -80,11 +83,11 @@ pub fn ServerLink.time_passed(mut link: ServerLink, now_ns: u64) needs { masks.M
                 link.stage = .Upgrading { opening, login, until_ns }
             }
         }
-        .LoggingIn { until_ns } => {
+        .LoggingIn { until_ns, unsent } => {
             if now_ns >= until_ns {
                 finish(mut link, .Failed { outcome: .ServerSilent })
             } else {
-                link.stage = .LoggingIn { until_ns }
+                link.stage = .LoggingIn { until_ns, unsent }
             }
         }
         .Open { beat, tick_ns } => judge_silence(mut link, beat, tick_ns, now_ns)
@@ -138,7 +141,7 @@ pub fn ServerLink.close(mut link: ServerLink, now_ns: u64) needs { masks.Masks }
 pub fn ServerLink.due_ns(link: ServerLink) -> Option<u64> {
     match link.stage {
         .Upgrading { until_ns, .. } => .Some(until_ns)
-        .LoggingIn { until_ns } | .Stopping { until_ns } | .Flushing { until_ns, .. } => .Some(until_ns)
+        .LoggingIn { until_ns, .. } | .Stopping { until_ns } | .Flushing { until_ns, .. } => .Some(until_ns)
         .Open { beat, tick_ns } => .Some(std.num.min(beat.due_ns(), tick_ns.saturating_add(link.limits.jump_ns / 2u64)))
         .Ended { .. } | .Reported => .None
     }

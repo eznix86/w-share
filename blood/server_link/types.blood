@@ -45,7 +45,7 @@ pub enum Written {
 
 priv enum Stage {
     Upgrading { opening: server_opening.ServerOpening, login: Login, until_ns: u64 },
-    LoggingIn { until_ns: u64 },
+    LoggingIn { until_ns: u64, unsent: u64 },
     Open { beat: heartbeat.Heartbeat, tick_ns: u64 },
     Stopping { until_ns: u64 },
     Flushing { end: End, until_ns: u64 },

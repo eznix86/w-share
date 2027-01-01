@@ -15,7 +15,7 @@ priv fn found(server: Option<str>, token: Option<str>) -> Found {
 priv fn outcome(chosen: Option<str>, saved: Option<str>, token: Option<str>) -> str fails { WordError } {
     let built: Result<client.Settings, FoundError> = try settings(request(chosen)?, found(saved, token), .Plain)
     match move built {
-        .Ok(done) => "${done.server.host} ${done.token.expose()}",
+        .Ok(done) => "${done.server.host()} ${done.token.expose()}",
         .Err(error) => error.text(),
     }
 }

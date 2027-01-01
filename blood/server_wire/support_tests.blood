@@ -58,7 +58,7 @@ priv fn started(server: str, move with: server_link.Login) -> ServerWire
     let parsed = addresses.parse_server(server)?
     let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
     let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
-    ServerWire.start(move parsed, move with, server_link.Limits {}, Limits {}, move roots, moment)
+    ServerWire.start(move parsed, move with, server_link.Limits {}, Limits {}, move roots, moment, socket_watch.LastAttempt.none())
 }
 
 priv fn everything() -> std.sys.PollEvent {
@@ -147,4 +147,65 @@ priv fn address(text: str) -> std.sys.IpAddr fails { std.Malformed } {
 
 priv fn both_addresses() -> lookup.Outcome fails { std.Malformed } {
     .Found { addresses: [address("127.0.0.1")?, address("::1")?] }
+}
+
+priv fn looked_up(mut wire: ServerWire, move outcome: lookup.Outcome, now_ns: u64) needs { std.sys.Net, tls.Tls } {
+    if wire.take_question() is .Some(question) { wire.answered(move question, move outcome, now_ns) }
+}
+
+priv fn numbered(count: u64) -> Vec<std.sys.IpAddr> {
+    [.V4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + i.to_u32())) for i in 1u64..=count]
+}
+
+priv fn listeners(count: u64) -> Vec<std.os.Fd> needs { std.sys.Net } fails { std.sys.IoError } {
+    let found: Vec<std.os.Fd> = []
+    errdefer close_all(move found)
+    for i in 1u64..=count {
+        found.push(listener(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000u32 + i.to_u32()), 8000u16))?)
+    }
+    move found
+}
+
+priv fn close_all(move servers: Vec<std.os.Fd>) needs { std.sys.Net } {
+    for server in move servers { std.sys.Net.close_quiet(move server) }
+}
+
+priv fn lasting(mut wire: ServerWire) -> (u64, u64) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    let attempt = 0u64
+    for second in 0u64..=120u64 {
+        turn(mut wire, mut attempt, second * SECOND)
+        wire.time_passed(second * SECOND)
+        if wire.take_end() is .Some(end) {
+            assert end == .Failed { outcome: .CouldNotConnect }
+            return (second, attempt)
+        }
+    }
+    (121u64, attempt)
+}
+
+priv fn with_limits(move link_limits: server_link.Limits) -> ServerWire
+    needs { std.sys.Net, tls.Tls }
+    fails { addresses.AddressError }
+{
+    let parsed = addresses.parse_server("ws://127.0.0.1:8000")?
+    let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.new())
+    let moment = server_dial.Moment { now_ns: 0u64, wall: std.time.Timestamp { ns: 0i64 } }
+    ServerWire.start(move parsed, login(), move link_limits, Limits {}, move roots, moment, socket_watch.LastAttempt.none())
+}
+
+priv layer CutInTheLogin: std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, head: [u8], tail: [u8]) -> u64 fails { std.sys.IoError } {
+        if head.len() > 0u64 && head[0u64] == 0x47u8 { return std.sys.Net.send_vectored2(fd, head, tail)? }
+        if head.len() > 0u64 && head[0u64] == 0x81u8 { return std.sys.Net.send_vectored2(fd, head[0u64..5u64], "")? }
+        fail std.sys.io_of(std.os.ECONNRESET, "cut")
+    }
+    ..
+}
+
+priv layer NoLoginTaken: std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, head: [u8], tail: [u8]) -> u64 fails { std.sys.IoError } {
+        if head.len() > 0u64 && head[0u64] == 0x81u8 { fail std.sys.io_of(std.os.EAGAIN, "full") }
+        std.sys.Net.send_vectored2(fd, head, tail)?
+    }
+    ..
 }

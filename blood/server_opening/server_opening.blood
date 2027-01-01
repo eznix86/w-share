@@ -18,8 +18,8 @@ pub fn ServerOpening.new(server: addresses.Server, nonce: [u8; 16], mut wire: se
     let accept: str = try { websocket.accept_key(key)? } catch { websocket.InvalidKey { .. } => return .None }
     let request = http1.client.ClientRequest {
         method: "GET",
-        target: server.path.clone(),
-        headers: [http1.Header { name: "Host", value: server.host_header.clone() }],
+        target: server.path(),
+        headers: [http1.Header { name: "Host", value: server.host_header() }],
         form: .Websocket { key: key.clone(), protocols: [] },
     }
     let head: Vec<u8> = try { http1.client.encode_request(request)? } catch {

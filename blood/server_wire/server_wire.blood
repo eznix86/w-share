@@ -6,12 +6,26 @@ pub struct Limits {
     pub lookup_ns: u64 = 10_000_000_000u64,
     pub tls_ns: u64 = 10_000_000_000u64,
     pub finish_ns: u64 = 5_000_000_000u64,
+    pub total_ns: u64 = 60_000_000_000u64,
 }
 
 @derive(Copy)
 priv enum Securing {
     Connecting { until_ns: u64 }
     Shaking { since_ns: u64, until_ns: u64 }
+}
+
+pub struct Question {
+    priv host: str,
+}
+
+pub fn Question.host(question: Question) -> str { question.host.clone() }
+
+@derive(Copy)
+priv enum Deadline {
+    Login { at_ns: u64 }
+    Stop { at_ns: u64 }
+    Off
 }
 
 priv enum State {
@@ -32,7 +46,8 @@ pub struct ServerWire {
     priv wall: std.time.Timestamp,
     priv state: State,
     priv socket: socket_watch.SocketWatch,
-    priv question: Option<str>,
+    priv question: Option<Question>,
+    priv deadline: Deadline,
     priv events: Vec<server_link.LinkEvent>,
     priv end: Option<server_link.End>,
     priv stopping: bool,
@@ -46,9 +61,10 @@ pub fn ServerWire.start(
     limits: Limits,
     move roots: std.sync.Shared<tls.TrustStore>,
     moment: server_dial.Moment,
+    after: socket_watch.LastAttempt,
 ) -> ServerWire needs { std.sys.Net, tls.Tls } {
-    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(server.host)?) } catch { std.Malformed { .. } => .None }
-    let host = server.host.clone()
+    let host = server.host()
+    let typed: Option<std.sys.IpAddr> = try { .Some(std.sys.IpAddr.parse(host)?) } catch { std.Malformed { .. } => .None }
     let wire = ServerWire {
         server: move server,
         login: move login,
@@ -57,8 +73,9 @@ pub fn ServerWire.start(
         roots: move roots,
         wall: moment.wall,
         state: .Done,
-        socket: socket_watch.SocketWatch.new(),
+        socket: socket_watch.SocketWatch.after(after),
         question: .None,
+        deadline: .Login { at_ns: moment.now_ns.saturating_add(limits.total_ns) },
         events: [],
         end: .None,
         stopping: false,
@@ -67,19 +84,25 @@ pub fn ServerWire.start(
     match typed {
         .Some(address) => wire.connect([address], moment.now_ns)
         .None => {
-            wire.question = .Some(host)
+            wire.question = .Some(Question { host: move host })
             wire.become(.Naming { until_ns: moment.now_ns.saturating_add(limits.lookup_ns) })
         }
     }
     wire
 }
 
-pub fn ServerWire.take_question(mut wire: ServerWire) -> Option<str> {
+pub fn ServerWire.take_question(mut wire: ServerWire) -> Option<Question> {
     std.mem.replace(mut wire.question, .None)
 }
 
-pub fn ServerWire.answered(mut wire: ServerWire, move outcome: lookup.Outcome, now_ns: u64) needs { std.sys.Net, tls.Tls } {
-    if !(wire.state is .Naming { .. }) { return }
+pub fn ServerWire.answered(
+    mut wire: ServerWire,
+    move question: Question,
+    move outcome: lookup.Outcome,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls } {
+    let Question { host } = move question
+    if !(wire.state is .Naming { .. }) || host != wire.server.host() { return }
     match move outcome {
         .Found { addresses } => wire.connect(move addresses, now_ns)
         .NotFound => wire.end_with(.Failed { outcome: .NameNotFound })
@@ -92,7 +115,7 @@ pub fn ServerWire.take_events(mut wire: ServerWire) -> Vec<server_link.LinkEvent
 }
 
 pub fn ServerWire.take_end(mut wire: ServerWire) -> Option<server_link.End> {
-    if !(wire.state is .Done) { return .None }
+    if !(wire.state is .Done) || wire.events.len() > 0u64 { return .None }
     std.mem.replace(mut wire.end, .None)
 }
 
@@ -122,7 +145,9 @@ pub fn ServerWire.on_link<R>(
 }
 
 pub fn ServerWire.stop(mut wire: ServerWire, now_ns: u64) needs { std.sys.Net, tls.Tls, masks.Masks } {
+    if wire.stopping { return }
     wire.stopping = true
+    wire.deadline = .Stop { at_ns: now_ns.saturating_add(wire.limits.finish_ns) }
     match move std.mem.replace(mut wire.state, .Done) {
         .Naming { .. } => wire.end_with(.Stopped)
         .Opening { line, .. } => {
@@ -142,10 +167,11 @@ pub fn ServerWire.stop(mut wire: ServerWire, now_ns: u64) needs { std.sys.Net, t
     }
 }
 
-pub fn ServerWire.close(move wire: ServerWire) needs { std.sys.Net, tls.Tls } {
-    let ServerWire { state, roots, .. } = move wire
+pub fn ServerWire.close(move wire: ServerWire) -> socket_watch.LastAttempt needs { std.sys.Net, tls.Tls } {
+    let ServerWire { state, roots, socket, .. } = move wire
     release(move state)
     std.sync.Shared.release<tls.TrustStore>(move roots)
+    socket.last()
 }
 
 fn ServerWire.become(mut wire: ServerWire, move next: State) needs { std.sys.Net, tls.Tls } {

@@ -11,8 +11,8 @@ pub fn start(
     roots: std.sync.Shared<tls.TrustStore>,
     wall: std.time.Timestamp,
 ) -> CheckedLine needs { std.sys.Net } fails { line_failure.Failure } {
-    let security: line.Security = if server.secure {
-        let name = try tls.ServerName.parse(server.host)
+    let security: line.Security = if server.secure() {
+        let name = try tls.ServerName.parse(server.host())
         match move name {
             .Ok(name) => .Checked { name: move name, roots: roots.share() }
             .Err(error) => fail line_failure.Failure.Tls { reason: "$error" }

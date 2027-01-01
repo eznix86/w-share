@@ -28,13 +28,23 @@ pub fn ServerWire.time_passed(
 pub fn ServerWire.due_ns(wire: ServerWire) -> Option<u64> {
     if wire.events.len() > 0u64 || (wire.state is .Done && wire.end is .Some(_)) { return .Some(0u64) }
     if wire.wait() is .Now { return .Some(0u64) }
-    match wire.state {
+    let state_ns: Option<u64> = match wire.state {
         .Naming { until_ns } => .Some(until_ns)
         .Opening { securing, .. } => .Some(limit_of(securing))
         .Upgrading { link, .. } => link.due_ns()
         .Committed { link, .. } => link.due_ns()
         .Finishing { until_ns, .. } => .Some(until_ns)
         .Done => .None
+    }
+    let .Some(at_ns) = wire.deadline_ns() else { return state_ns }
+    if wire.state is .Done { return state_ns }
+    .Some(std.num.min(at_ns, state_ns ?? at_ns))
+}
+
+fn ServerWire.deadline_ns(wire: ServerWire) -> Option<u64> {
+    match wire.deadline {
+        .Login { at_ns } | .Stop { at_ns } => .Some(at_ns)
+        .Off => .None
     }
 }
 

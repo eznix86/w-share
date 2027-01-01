@@ -134,3 +134,92 @@ test "random address lists are each tried once within the time, whatever the clo
         }
     }
 }
+
+priv fn told(failures: [line_failure.Failure]) -> Step {
+    let found: Vec<std.sys.SocketAddr> = [v4(i.to_u32()) for i in 1u64..=failures.len()]
+    let order = Order.for_server(found.view_of(), 0u64)
+    let step = order.first(0u64)
+    for failure in failures { step = order.after(failure, 0u64) }
+    step
+}
+
+test "a server connection tries at most eight different addresses" {
+    let found: Vec<std.sys.SocketAddr> = [v4((i / 2u64).to_u32() + 1u32) for i in 0u64..1_000u64]
+    let order = Order.for_server(found.view_of(), 0u64)
+    let tried = 0u64
+
+    let step = order.first(0u64)
+    while address_of(step) is .Some(_) {
+        tried += 1u64
+        step = order.after(.Refused, 0u64)
+    }
+
+    assert tried == SERVER_ADDRESSES && tried == 8u64
+}
+
+test "a certificate or version failure of a server is told unless another address may work later" {
+    let bad: line_failure.Failure = .Certificate { reason: "expired" }
+    let old: line_failure.Failure = .Version { reason: "1.2" }
+    let cases: Vec<(Vec<line_failure.Failure>, line_failure.Failure)> = [
+        ([bad.clone(), bad.clone()], bad.clone()),
+        ([old.clone(), bad.clone()], bad.clone()),
+        ([old.clone()], old.clone()),
+        ([bad.clone(), .Refused], .Refused),
+        ([.TimedOut, bad.clone()], .TimedOut),
+        ([old.clone(), .Unreachable { reason: "none" }], old.clone()),
+        ([.Unreachable { reason: "none" }, bad.clone()], bad.clone()),
+        ([.Unreachable { reason: "none" }, .Tls { reason: "alert" }], .Tls { reason: "alert" }),
+        ([bad.clone(), .Unreachable { reason: "none" }, .Reset], .Reset),
+        ([.Unreachable { reason: "none" }, .Unreachable { reason: "none" }], .Unreachable { reason: "none" }),
+    ]
+    for (failures, expected) in cases {
+        let step = told(failures.view_of())
+
+        assert step == Step.GiveUp { failure: expected.clone() }
+    }
+}
+
+test "an address that the time did not allow keeps a certificate failure from being told" {
+    let order = Order.for_server([v4(1u32), v4(2u32)], 0u64)
+    let _ = order.first(0u64)
+
+    let step = order.after(.Certificate { reason: "expired" }, TOTAL_LIMIT_NS)
+
+    assert step == Step.GiveUp { failure: .TimedOut }
+}
+
+priv fn tried_for_a_server(found: [std.sys.SocketAddr]) -> Vec<std.sys.SocketAddr> {
+    let order = Order.for_server(found, 0u64)
+    let tried: Vec<std.sys.SocketAddr> = []
+    let step = order.first(0u64)
+    while address_of(step) is .Some(address) {
+        tried.push(address)
+        step = order.after(.Refused, 0u64)
+    }
+    tried
+}
+
+priv fn numbered_v6(last: u64) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0u64, lo: last }, port: 80u16 }
+}
+
+test "both families of a server are tried in turn before the cut to eight addresses" {
+    let found: Vec<std.sys.SocketAddr> = [numbered_v6(i) for i in 1u64..=20u64]
+    found.push(v4(1u32))
+    found.push(v4(2u32))
+
+    let tried = tried_for_a_server(found.view_of())
+
+    let expected: Vec<std.sys.SocketAddr> = [
+        numbered_v6(1u64), v4(1u32), numbered_v6(2u64), v4(2u32),
+        numbered_v6(3u64), numbered_v6(4u64), numbered_v6(5u64), numbered_v6(6u64),
+    ]
+    assert tried == expected
+}
+
+test "the family that the lookup gave first starts, and a repeated address does not lose its turn" {
+    let tried = tried_for_a_server([v4(1u32), v4(1u32), v4(2u32), numbered_v6(1u64), numbered_v6(1u64), numbered_v6(2u64)])
+
+    let expected: Vec<std.sys.SocketAddr> = [v4(1u32), numbered_v6(1u64), v4(2u32), numbered_v6(2u64)]
+    assert tried == expected
+}

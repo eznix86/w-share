@@ -5,7 +5,7 @@ fn ServerWire.connect(
     move found: Vec<std.sys.IpAddr>,
     now_ns: u64,
 ) needs { std.sys.Net, tls.Tls } {
-    let port: u16 = wire.server.port
+    let port: u16 = wire.server.port()
     let addresses: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.from_ip(address, port) for address in found]
     let moment = server_dial.Moment { now_ns, wall: wire.wall }
     wire.take_up(server_dial.start(wire.server.clone(), addresses.view_of(), wire.roots, moment))
@@ -31,6 +31,7 @@ fn ServerWire.try_next(
     now_ns: u64,
 ) needs { std.sys.Net, tls.Tls } {
     wire.discard(move line)
+    wire.events.clear()
     wire.take_up(dial.after(failure, beyond_connect_ns, wire.roots, now_ns))
 }
 

@@ -27,13 +27,18 @@ priv fn started(limits: Limits) -> Session {
 priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
 
 priv fn linked(move limits: server_link.Limits) -> server_link.ServerLink needs { masks.Masks } {
-    let server = addresses.Server { secure: true, host: "share.example.com", port: protocol.Port(443u16), path: "/ws", host_header: "share.example.com" }
+    let server = try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        return linked(move limits)
+    } }
     let sample = std.bytes.of_str("the sample nonce")
     let nonce: [u8; 16] = [0u8; 16]
     for index in 0u64..16u64 { nonce[index] = sample[index] }
     let login = server_link.Login { token: std.Redacted.new("fixture-token"), auth: .None, name: .None }
     let link = server_link.ServerLink.new(server, move login, nonce, 0u64, move limits)
+    link.sent(link.queued(), .AtOnce, 0u64)
     let _ = link.received(std.bytes.of_str(SWITCH).view_of(), 0u64)
+    link.sent(link.queued(), .AtOnce, 0u64)
     let registration = protocol.encode_server_message(.Registered { subdomain: "amber", url: "https://amber.share.example.com" })
     let _ = link.received(websocket.encode_server_text(registration).view_of(), 0u64)
     let _ = written(mut link)

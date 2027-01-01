@@ -24,7 +24,7 @@ pub fn start(
     roots: std.sync.Shared<tls.TrustStore>,
     moment: Moment,
 ) -> Dialed needs { std.sys.Net } {
-    let order = address_order.Order.new(found, moment.now_ns)
+    let order = address_order.Order.for_server(found, moment.now_ns)
     let step = order.first(moment.now_ns)
     let dial = Dial { order: move order, server: move server, wall: moment.wall, beyond_connect_ns: 0u64 }
     open(move dial, move step, roots, moment.now_ns)

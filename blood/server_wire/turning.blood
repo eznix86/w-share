@@ -7,6 +7,7 @@ fn ServerWire.turn(
     event: Option<std.sys.PollEvent>,
     now_ns: u64,
 ) needs { std.sys.Net, std.sys.Random, tls.Tls, masks.Masks } {
+    if wire.expired(now_ns) { return }
     match move std.mem.replace(mut wire.state, .Done) {
         .Naming { until_ns } => {
             if now_ns >= until_ns {
@@ -23,6 +24,26 @@ fn ServerWire.turn(
         .Finishing { line, until_ns } => wire.finish_on(advanced(move line, event), until_ns, now_ns)
         .Done => {}
     }
+}
+
+fn ServerWire.note_login(mut wire: ServerWire, found: Vec<server_link.LinkEvent>) {
+    if !(wire.deadline is .Login { .. }) { return }
+    for event in found {
+        if event is .Registered { .. } { wire.deadline = .Off }
+    }
+}
+
+fn ServerWire.expired(mut wire: ServerWire, now_ns: u64) -> bool needs { std.sys.Net, tls.Tls } {
+    if !(wire.deadline_ns() is .Some(at_ns) && now_ns >= at_ns) { return false }
+    match move std.mem.replace(mut wire.state, .Done) {
+        .Naming { .. } => wire.end_with(.Failed { outcome: .CouldNotConnect })
+        .Opening { line, .. } => wire.give_up_on(move line)
+        .Upgrading { line, .. } => wire.give_up_on(move line)
+        .Committed { line, .. } => wire.give_up_on(move line)
+        .Finishing { line, .. } => wire.discard(move line)
+        .Done => return false
+    }
+    true
 }
 
 priv fn advanced(
@@ -83,7 +104,9 @@ fn ServerWire.read_waiting(
             .Data { .. } => {
                 left = left.saturating_sub(into.len())
                 trial.heard(into.view_of())
-                wire.events.append_move(link.received(into.view_of(), now_ns))
+                let found = link.received(into.view_of(), now_ns)
+                wire.note_login(found)
+                wire.events.append_move(move found)
                 continue(move next)
             }
             .Waiting => break (move next, .None)

@@ -23,7 +23,7 @@ pub layer Client.Recording(code: u8): Client, ClientRuns {
 }
 
 priv fn described(settings: Settings) -> str {
-    let server_port: u16 = settings.server.port
+    let server_port: u16 = settings.server.port()
     let login: str = match settings.login {
         .Some(found) => "${found.username} ${found.password.expose()}",
         .None => "open",
@@ -45,7 +45,7 @@ priv fn described(settings: Settings) -> str {
         .Hidden => "no qr",
     }
     """
-        server ${settings.server.host}:$server_port
+        server ${settings.server.host()}:$server_port
         token ${settings.token.expose()}
         target ${settings.target.address()}
         host $host

@@ -93,3 +93,26 @@ test "a line that still finishes is kept until the limit and not at it" {
 
     assert before && !at && !finished
 }
+
+test "one limit of five seconds covers a stop, even when the link would wait longer for the close" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, masks.Masks.Counting } {
+        let server = listener(four())?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = with_limits(server_link.Limits { close_wait_ns: 60_000_000_000u64 })?
+        defer wire.close()
+        let attempt = 0u64
+        let peer = registered(server, mut wire, mut attempt)?
+        wire.stop(SECOND)
+        turn(mut wire, mut attempt, SECOND)
+        wire.stop(4u64 * SECOND)
+
+        wire.time_passed(6u64 * SECOND - 1u64)
+        let early = wire.take_end()
+        let due = wire.due_ns()
+        wire.time_passed(6u64 * SECOND)
+
+        assert early == .None && due == .Some(6u64 * SECOND)
+        assert wire.take_end() == .Some(.Stopped)
+        std.sys.Net.close_quiet(move peer)
+    }
+}

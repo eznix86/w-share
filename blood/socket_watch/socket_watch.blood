@@ -27,6 +27,23 @@ pub struct SocketWatch {
     priv socket: Socket,
 }
 
+@derive(Copy)
+pub struct LastAttempt {
+    priv number: u64,
+}
+
+pub fn LastAttempt.none() -> LastAttempt {
+    LastAttempt { number: 0u64 }
+}
+
+pub fn SocketWatch.after(last: LastAttempt) -> SocketWatch {
+    SocketWatch { attempt: last.number, socket: .None }
+}
+
+pub fn SocketWatch.last(watch: SocketWatch) -> LastAttempt {
+    LastAttempt { number: watch.attempt }
+}
+
 pub fn SocketWatch.new() -> SocketWatch {
     SocketWatch { attempt: 0u64, socket: .None }
 }

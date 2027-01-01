@@ -51,7 +51,7 @@ priv fn probe() -> u8
     defer waker.release()
     let roots = std.sync.Shared.new<tls.TrustStore>(roots_from(args[1u64].clone())?)
     let moment = server_dial.Moment { now_ns: std.sys.Clock.now(), wall: std.sys.Clock.wall() }
-    let wire = server_wire.ServerWire.start(move server, move login, move link_limits, server_wire.Limits {}, move roots, moment)
+    let wire = server_wire.ServerWire.start(move server, move login, move link_limits, server_wire.Limits {}, move roots, moment, socket_watch.LastAttempt.none())
     let desk = lookup.system.Desk.new()
     let outcome: u8 = provide { lookup.system.Queued(desk.share()) } {
         lookup.system.run(move desk, waker, signals, { =>
@@ -66,6 +66,6 @@ priv fn probe() -> u8
             }
         })
     }
-    wire.close()
+    let _ = wire.close()
     outcome
 }

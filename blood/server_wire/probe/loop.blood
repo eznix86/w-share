@@ -43,10 +43,16 @@ priv fn drive(mut poller: std.sys.Poller, mut wire: server_wire.ServerWire, sign
     let sockets = 0u64
     let stops = 0u64
     let events: Vec<std.sys.PollEvent> = []
+    let asked: Option<(lookup.Ticket, server_wire.Question)> = .None
     loop {
-        if wire.take_question() is .Some(host) { let _ = questions.ask(host, std.sys.Clock.now()) }
+        if wire.take_question() is .Some(question) {
+            let ticket = questions.ask(question.host(), std.sys.Clock.now())
+            asked = .Some((ticket, move question))
+        }
         while questions.take(std.sys.Clock.now()) is .Some(answer) {
-            wire.answered(answer.outcome.clone(), std.sys.Clock.now())
+            if move std.mem.replace(mut asked, .None) is .Some((ticket, question)) {
+                if ticket == answer.ticket { wire.answered(move question, answer.outcome.clone(), std.sys.Clock.now()) }
+            }
         }
         report(mut wire, std.sys.Clock.now())
         if wire.take_end() is .Some(end) {

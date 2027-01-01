@@ -5,7 +5,10 @@ priv const SWITCH: str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket
 priv const TOKEN: str = "fixture-token"
 
 priv fn server() -> addresses.Server {
-    addresses.Server { secure: true, host: "share.example.com", port: protocol.Port(443u16), path: "/ws", host_header: "share.example.com" }
+    try { addresses.parse_server("share.example.com")? } catch { _ => {
+        assert false
+        server()
+    } }
 }
 
 priv fn nonce() -> [u8; 16] {

@@ -131,7 +131,7 @@ test "a server is trimmed and kept as typed, and an empty one is not given" {
     let without = accepted(move empty)?
 
     let typed_as: str = match with_server.server {
-        .Some(chosen) => "${chosen.typed} ${chosen.address.host}",
+        .Some(chosen) => "${chosen.typed} ${chosen.address.host()}",
         .None => "none",
     }
     assert typed_as == "share.example.com share.example.com"

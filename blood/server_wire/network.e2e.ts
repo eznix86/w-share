@@ -57,6 +57,34 @@ async function answered(server: ServerUnderTest, subdomain: string, path = "/hel
 
 type Front = { port: number; arrived: () => number; freeze: () => void };
 
+async function tapped(port: number): Promise<{ port: number; raw: () => Buffer }> {
+  const chunks: Buffer[] = [];
+  const open = new Set<Socket>();
+  const tap = createServer((visitor) => {
+    const upstream = connect(port, "127.0.0.1");
+
+    for (const socket of [visitor, upstream]) {
+      open.add(socket);
+      socket.on("error", () => socket.destroy());
+    }
+    visitor.on("data", (bytes: Buffer) => chunks.push(bytes));
+    visitor.pipe(upstream).pipe(visitor);
+  });
+  const tapPort = await freePort();
+  await new Promise<void>((resolve) => tap.listen(tapPort, "127.0.0.1", resolve));
+  onCleanup(() => {
+    tap.close();
+    open.forEach((socket) => socket.destroy());
+  });
+
+  return { port: tapPort, raw: () => Buffer.concat(chunks) };
+}
+
+function expectOnlyTlsOnTheWire(raw: Buffer) {
+  expect(raw[0]).toBe(0x16);
+  for (const readable of [TOKEN, "register", "Upgrade", "GET /"]) expect(raw.includes(readable)).toBe(false);
+}
+
 async function front(server: ServerUnderTest, host: string, tls?: { cert: CertName; onlyTls12?: boolean }): Promise<Front> {
   let arrived = 0;
   const open = new Set<Socket>();
@@ -196,31 +224,38 @@ describe.each([
   test.each(["expired", "self", "wrong"] as const)("sends nothing over wss to the %s certificate", async (cert) => {
     const server = await start();
     const proxy = await front(server, "127.0.0.1", { cert });
+    const wire = await tapped(proxy.port);
 
-    const program = client({ server: `https://localhost:${proxy.port}` });
+    const program = client({ server: `https://127.0.0.1:${wire.port}` });
 
     expect(await line(program, "end ")).toStartWith("end Outcome.CertificateRefused");
     expect(proxy.arrived()).toBe(0);
+    expectOnlyTlsOnTheWire(wire.raw());
     await server.stop();
   });
 
   test("ends on a server that offers only TLS 1.2", async () => {
     const server = await start();
     const proxy = await front(server, "127.0.0.1", { cert: "good", onlyTls12: true });
+    const wire = await tapped(proxy.port);
 
-    const program = client({ server: `https://localhost:${proxy.port}` });
+    const program = client({ server: `https://127.0.0.1:${wire.port}` });
 
     expect(await line(program, "end ")).toStartWith("end Outcome.NoSecureConnection");
     expect(proxy.arrived()).toBe(0);
+    expectOnlyTlsOnTheWire(wire.raw());
     await server.stop();
   });
 
   test("ends on a server that does not speak TLS", async () => {
     const server = await start();
 
-    const program = client({ server: `https://127.0.0.1:${server.port}` });
+    const wire = await tapped(server.port);
+
+    const program = client({ server: `https://127.0.0.1:${wire.port}` });
 
     expect(await line(program, "end ")).toStartWith("end Outcome.NoSecureConnection");
+    expectOnlyTlsOnTheWire(wire.raw());
     await server.stop();
   });
 });
