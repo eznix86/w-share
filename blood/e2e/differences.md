@@ -17,6 +17,9 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Several `set-cookie` headers | Only the last one reaches the browser (the client and the protocol hold one value per name) | All of them, when the client sends the `setCookies` field. The Bun client does not, so through it only the last one | asserts the last one, with the Bun client |
 | Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
 | A `/ws` socket that has not registered | No limit of its own | Closed after 10 seconds (1008) or a message above 64 KiB (1009) | not tested here, unit tests |
+| Limits per client address over IPv6 (upgrade, login, password) | Per full address | Per /64 network. The log keeps the full address | required |
+| A port that another program holds for IPv4 only | Not checked here | Refused at start | not tested here, unit tests |
+| A machine without IPv6 | Not checked here | Listens on 0.0.0.0 and logs `ipv6_unavailable` | not tested here, unit tests |
 | Message from a visitor WebSocket | No limit of its own | At most 11 MiB, then 1009 | not tested here, unit tests |
 | Request body that stalls | No limit of its own | 408 after 60 seconds without a byte or 10 minutes in total | not tested here, unit tests |
 | Unfinished bodies and WebSocket messages | No limit of its own | 256 MiB over all connections, then 503 or 1013 | not tested here, unit tests |

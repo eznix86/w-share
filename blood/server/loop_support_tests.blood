@@ -2,7 +2,7 @@ namespace server
 
 priv const SECOND: u64 = 1_000_000_000u64
 
-priv const PEER: u32 = 0xcb00_7107u32
+priv const PEER: str = "203.0.113.7"
 
 priv struct ScriptState {
     events: Vec<str> = [],
@@ -23,8 +23,9 @@ priv layer Scripted: Sessions, Script {
     let state: std.sync.Shared<std.sync.Mutex<ScriptState>> =
         std.sync.Shared.new_mutex<ScriptState>(ScriptState {})
 
-    fn connected(connection: engine.ConnectionId, peer: Option<u32>, now_ns: u64) {
-        record(state, "connected ${connection.serial} ${peer ?? 0u32}")
+    fn connected(connection: engine.ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64) {
+        let shown: str = if peer is .Some(address) { address.text() } else { "unknown" }
+        record(state, "connected ${connection.serial} $shown")
     }
     fn received(connection: engine.ConnectionId, bytes: [u8], now_ns: u64) -> Vec<engine.Output> {
         let text = std.text.from_utf8(bytes.to_vec()) ?? "binary"
@@ -150,8 +151,8 @@ priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output>
 }
 
 priv layer FixedPeers: Peers {
-    fn address(socket: std.os.Fd) -> Option<u32> {
-        .Some(PEER)
+    fn address(socket: std.os.Fd) -> Option<std.sys.IpAddr> {
+        .Some(.V4(std.sys.Ipv4Addr.from_octets([203u8, 0u8, 113u8, 7u8])))
     }
 }
 
@@ -304,6 +305,10 @@ priv layer FaultStore: Faults {
 }
 
 priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults, std.sim.ClockCtrl } {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if !addr.is_v6() { return std.sys.Net.listen(addr, options)? }
+        std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), addr.port()), std.sys.ListenOptions { backlog: options.backlog })?
+    }
     fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
         let code = Faults.next_accept_failure()
         if code != 0i32 { fail std.sys.io_of(code, "") }
@@ -373,8 +378,8 @@ priv fn started() -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
 }
 
 priv fn started_with(limits: Limits) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { ServeError, std.sys.IoError } {
-    let listener = listen_on(0u16)?
-    open_server(move listener, limits, "share.test", .From { lowest: .Info })?
+    let listening = listen_on(0u16)?
+    open_server(move listening, limits, "share.test", .From { lowest: .Info })?
 }
 
 priv fn turns(mut server: Server, count: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink, Peers } fails { std.sys.IoError } {

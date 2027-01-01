@@ -1,0 +1,17 @@
+namespace peer_address
+
+priv const ADDRESS_ROOM: u32 = 128u32
+
+pub fn of(socket: std.os.Fd) -> Option<std.sys.IpAddr> needs { std.os.Libc } {
+    try {
+        let address = std.os.sockaddr_in6(0u16, [0u8; 16], 0u32)
+        let length = std.os.SockLen { len: ADDRESS_ROOM }
+        std.os.Libc.getpeername(socket.borrow().raw_fd(), mut address, mut length)?
+        match std.os.sockaddr_decode(address, length.len)? {
+            .V4 { ip, .. } => .Some(.V4(ip))
+            .V6 { ip, .. } => .Some(access.unmapped(.V6(ip)))
+        }
+    } catch {
+        std.os.Errno { .. } => .None
+    }
+}

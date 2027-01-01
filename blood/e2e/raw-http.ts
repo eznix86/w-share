@@ -31,8 +31,8 @@ export class RawConnection {
     socket.on("error", () => socket.destroy());
   }
 
-  static async open(port: number): Promise<RawConnection> {
-    const socket = createConnection({ port, host: "127.0.0.1" });
+  static async open(port: number, address = "127.0.0.1"): Promise<RawConnection> {
+    const socket = createConnection({ port, host: address });
     const connected = new Promise<void>((resolve, reject) => {
       socket.once("connect", () => resolve());
       socket.once("error", reject);

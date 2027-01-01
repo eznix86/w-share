@@ -26,6 +26,7 @@ pub enum Event {
     RequestForwarded { request: Request },
     RequestCompleted { request: Request, status: u16, duration_ms: u64 },
     ServerStarted { port: u16, domain: str },
+    Ipv6Unavailable { port: u16 },
     SystemError { operation: str, error: str },
     LogLinesDropped { count: u64 },
     ConnectionLimitReached { limit: u64 },

@@ -44,7 +44,7 @@ priv fn client_ip_of(engine: Engine, serial: u64) -> str {
 
 priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str) -> bool {
     let client_ip = client_ip_of(engine, serial)
-    if !engine.failures.allow(client_ip, turn.now_ns) {
+    if !engine.failures.allow(access.ClientKey.of(client_ip), turn.now_ns) {
         note(mut turn, .AuthRateLimited { client_ip: client_ip.clone() })
         refuse_tunnel(mut engine, mut turn, serial, .RateLimited)
         return false
@@ -54,7 +54,7 @@ priv fn authenticate(mut engine: Engine, mut turn: Turn, serial: u64, token: str
         refuse_tunnel(mut engine, mut turn, serial, .AuthFailed)
         return false
     }
-    engine.failures.reset(client_ip)
+    engine.failures.reset(access.ClientKey.of(client_ip))
     prove(mut turn, serial)
     true
 }

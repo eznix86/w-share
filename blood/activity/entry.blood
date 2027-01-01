@@ -53,6 +53,7 @@ pub fn entry(event: Event) -> logline.Entry {
             client(.Info, "request_completed", "Request completed", request.client_ip, move fields)
         }
         .ServerStarted { port, domain } => entry_of(.Info, "server_started", "Server started", [logline.number_field("port", port.to_u64()), logline.text_field("domain", domain)])
+        .Ipv6Unavailable { port } => entry_of(.Warn, "ipv6_unavailable", "IPv6 is not available, listening on IPv4 only", [logline.number_field("port", port.to_u64())])
         .SystemError { operation, error } => entry_of(.Error, "system_error", "System error", [logline.text_field("operation", operation), logline.text_field("error", error)])
         .LogLinesDropped { count } => entry_of(.Error, "log_lines_dropped", "Log lines dropped", [logline.number_field("count", count)])
         .ConnectionLimitReached { limit } => entry_of(.Warn, "connection_limit_reached", "Connection limit reached", [logline.number_field("limit", limit)])

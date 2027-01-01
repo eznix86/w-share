@@ -33,9 +33,10 @@ pub linear struct Server {
     priv events: Vec<std.sys.PollEvent>,
 }
 
-priv fn open_server(move listener: std.os.Fd, limits: Limits, domain: str, threshold: loglevel.Threshold) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { std.sys.IoError } {
+priv fn open_server(move opened: listening.Listening, limits: Limits, domain: str, threshold: loglevel.Threshold) -> Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, logsink.LogSink } fails { std.sys.IoError } {
     let log = Journal { lines: logbuffer.LogBuffer.holding(logbuffer.CAPACITY), threshold }
     errdefer flush_log(mut log)
+    let (listener, reach) = opened.into_parts()
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let port = std.sys.Net.local_port(listener)?
@@ -49,6 +50,7 @@ priv fn open_server(move listener: std.os.Fd, limits: Limits, domain: str, thres
         std.sys.Poll.register_fd(mut poller, descriptor, std.sys.Token { raw: SIGNAL_TOKEN }, std.sys.Interest.of(.Readable))?
     }
     log_entry(mut log, activity.entry(.ServerStarted { port, domain: domain.clone() }))
+    if reach == .Ipv4Only { log_entry(mut log, activity.entry(.Ipv6Unavailable { port })) }
     if limits.short_of_files is .Some(allowed) { log_entry(mut log, activity.entry(.OpenFilesLimited { open_files: allowed, connections: limits.connections })) }
     flush_log(mut log)
     Server {

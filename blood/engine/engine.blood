@@ -54,7 +54,7 @@ pub fn Engine.with_unfinished_limit(move settings: Settings, max_unfinished_byte
     }
 }
 
-pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Option<u32>, now_ns: u64) {
+pub fn Engine.connected(mut engine: Engine, connection: ConnectionId, peer: Option<std.sys.IpAddr>, now_ns: u64) {
     if engine.connections.contains(connection.serial) { return }
     keep(mut engine, connection.serial, .Http { http: new_http(peer, now_ns) })
 }

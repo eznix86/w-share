@@ -1,0 +1,9 @@
+Package {
+    name: "peer_address"
+    caps: [.Net]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "access", caps: [] }
+        Dep { name: "listening", caps: [.Net] }
+    ]
+}

@@ -3,6 +3,8 @@ Package {
     caps: [.Clock, .Net, .Process, .Random, .Stdio]
     ffi: Ffi {}
     deps: [
+        Dep { name: "listening", caps: [.Net] }
+        Dep { name: "peer_address", allow_ffi: true, caps: [.Net] }
         Dep { name: "outbox", caps: [] }
         Dep { name: "watermark", caps: [] }
         Dep { name: "backlog", caps: [] }

@@ -3,7 +3,7 @@ namespace engine
 priv const ANSWERS_PER_TURN: u64 = 32u64
 
 priv struct Http {
-    peer: Option<u32>,
+    peer: Option<std.sys.IpAddr>,
     reader: http_link.Link,
     stage: Stage,
 }
@@ -15,13 +15,13 @@ priv enum Stage {
 }
 
 priv struct Incoming {
-    peer: Option<u32>,
+    peer: Option<std.sys.IpAddr>,
     event: http1.server.Event,
     last: bool,
     admitted_by: Option<lifecycle.TunnelId>,
 }
 
-priv fn new_http(peer: Option<u32>, now_ns: u64) -> Http {
+priv fn new_http(peer: Option<std.sys.IpAddr>, now_ns: u64) -> Http {
     Http { peer, reader: http_link.Link.open(protocol.MAX_HTTP_BODY_BYTES, now_ns), stage: .Reading }
 }
 

@@ -1,6 +1,13 @@
 namespace access
 
 priv fn parse_address(text: str) -> Option<std.sys.IpAddr> {
+    let parts = std.text.split(text, "%")
+    if parts.len() == 1u64 { return parse_literal(text) }
+    if parts.len() != 2u64 || parts[1u64].is_empty() || !parts[0u64].contains(":") { return .None }
+    parse_literal(parts[0u64])
+}
+
+priv fn parse_literal(text: str) -> Option<std.sys.IpAddr> {
     try {
         .Some(unmapped(std.sys.IpAddr.parse(text)?))
     } catch {
@@ -13,7 +20,7 @@ priv fn is_trusted_proxy(ip: str) -> bool {
     is_trusted_address(address)
 }
 
-priv fn unmapped(address: std.sys.IpAddr) -> std.sys.IpAddr {
+pub fn unmapped(address: std.sys.IpAddr) -> std.sys.IpAddr {
     match address {
         .V4(v4) => .V4(v4)
         .V6(v6) => {
@@ -51,5 +58,5 @@ priv fn is_trusted_v6(address: std.sys.Ipv6Addr) -> bool {
     address == std.sys.Ipv6Addr.LOCALHOST
         || first == 0xfcu8
         || first == 0xfdu8
-        || (first == 0xfeu8 && octets[1u64] == 0x80u8)
+        || (first == 0xfeu8 && (octets[1u64] & 0xc0u8) == 0x80u8)
 }

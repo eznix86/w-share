@@ -77,8 +77,8 @@ test "lines that the log refuses are counted and do not hold up the server" {
 
 test "the level of the settings leaves out the lines below it" {
     provide { Simulated } {
-        let listener = listen_on(0u16)?
-        let server = open_server(move listener, Limits.standard(), "share.test", .From { lowest: .Warn })?
+        let listening = listen_on(0u16)?
+        let server = open_server(move listening, Limits.standard(), "share.test", .From { lowest: .Warn })?
         defer close_server(move server)
 
         log_entry(mut server.log, saying("ordinary"))

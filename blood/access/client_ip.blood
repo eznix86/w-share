@@ -11,9 +11,8 @@ pub fn ClientIpSource.header(name: str) -> Option<ClientIpSource> {
     .Some(ClientIpSource.Header { name: std.text.ascii_lower_str(name) })
 }
 
-pub fn client_ip(peer: Option<u32>, fields: Vec<protocol.Header>, source: ClientIpSource) -> str ensures { r => r.len() > 0u64 } {
-    let .Some(bits) = peer else { return "unknown" }
-    let address: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_bits(bits))
+pub fn client_ip(peer: Option<std.sys.IpAddr>, fields: Vec<protocol.Header>, source: ClientIpSource) -> str ensures { r => r.len() > 0u64 } {
+    let .Some(address) = peer else { return "unknown" }
     if !is_trusted_address(address) { return address.text() }
     forwarded_client(fields, source).unwrap_or(address).text()
 }

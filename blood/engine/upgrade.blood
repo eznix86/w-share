@@ -30,7 +30,7 @@ priv fn switching_protocols(accept: str, fields: Vec<protocol.Header>) -> Option
 
 priv fn serve_tunnel_upgrade(mut engine: Engine, mut turn: Turn, serial: u64, visit: Visit, move upgrade: Option<Vec<u8>>) {
     let client_ip = visit.client_ip
-    if !engine.upgrades.allow(client_ip, turn.now_ns) {
+    if !engine.upgrades.allow(access.ClientKey.of(client_ip), turn.now_ns) {
         note(mut turn, .UpgradeRateLimited { client_ip: client_ip.clone() })
         let _ = respond(mut engine, mut turn, serial, visit.framing, answers.plain(429u16, "Too many WebSocket upgrade attempts"))
         return

@@ -7,7 +7,7 @@ struct Ran {
 }
 
 priv layer NoPeers: server.Peers {
-    fn address(socket: std.os.Fd) -> Option<u32> { .None }
+    fn address(socket: std.os.Fd) -> Option<std.sys.IpAddr> { .None }
 }
 
 priv layer NoReleases: releases.Releases {

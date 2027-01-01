@@ -10,19 +10,18 @@ pub fn serve(move settings: Settings, limits: Limits) needs { std.sys.Net, std.s
 }
 
 priv fn run_until_signalled(move settings: Settings, limits: Limits) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, Peers, logsink.LogSink } fails { ServeError, std.sys.IoError } {
-    let listener = listen_on(settings.port)?
+    let listening = listen_on(settings.port)?
     let Settings { domain, client_ip, token, log_level, .. } = move settings
     let served: str = domain.clone()
     provide { Sessions.Engine(engine.Settings { token: move token, domain: move domain, client_ip: move client_ip }) } {
-        let server = open_server(move listener, limits, served, log_level)?
+        let server = open_server(move listening, limits, served, log_level)?
         defer close_server(move server)
         while turn(mut server)? {}
     }
 }
 
-priv fn listen_on(port: u16) -> std.os.Fd needs { std.sys.Net } fails { ServeError } {
-    let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), port)
-    try { std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 1024i32 })? } catch {
-        std.sys.IoError { kind, .. } => fail ServeError { message: "cannot listen on 0.0.0.0:$port: ${kind.message()}" },
+priv fn listen_on(port: u16) -> listening.Listening needs { std.sys.Net } fails { ServeError } {
+    try { listening.open(port)? } catch {
+        std.sys.IoError { kind, .. } => fail ServeError { message: "cannot listen on port $port: ${kind.message()}" },
     }
 }

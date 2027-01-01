@@ -1,5 +1,13 @@
 namespace access
 
+priv fn ipv4(bits: u32) -> Option<std.sys.IpAddr> {
+    .Some(.V4(std.sys.Ipv4Addr.from_bits(bits)))
+}
+
+priv fn ipv6(hi: u64, lo: u64) -> Option<std.sys.IpAddr> {
+    .Some(.V6(std.sys.Ipv6Addr { hi, lo }))
+}
+
 test "an unknown peer gives unknown even with forwarded headers" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.7" }]
 
@@ -11,7 +19,7 @@ test "an unknown peer gives unknown even with forwarded headers" {
 test "an untrusted peer keeps its own address" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.9" }]
 
-    let client = client_ip(.Some(0xcb007101u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0xcb007101u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "203.0.113.1"
 }
@@ -19,7 +27,7 @@ test "an untrusted peer keeps its own address" {
 test "an untrusted peer keeps its own address despite the named header" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "198.51.100.9" }]
 
-    let client = client_ip(.Some(0xcb007101u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0xcb007101u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "203.0.113.1"
 }
@@ -27,7 +35,7 @@ test "an untrusted peer keeps its own address despite the named header" {
 test "a trusted peer with no headers keeps its own address" {
     let headers: Vec<protocol.Header> = []
 
-    let client = client_ip(.Some(0x0a010203u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x0a010203u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "10.1.2.3"
 }
@@ -35,7 +43,7 @@ test "a trusted peer with no headers keeps its own address" {
 test "other forwarding headers are not read by default" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "cf-connecting-ip", value: "198.51.100.1" }, protocol.Header { name: "true-client-ip", value: "198.51.100.2" }, protocol.Header { name: "x-real-ip", value: "198.51.100.3" }, protocol.Header { name: "forwarded", value: "for=198.51.100.4" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -43,7 +51,7 @@ test "other forwarding headers are not read by default" {
 test "x forwarded for gives the rightmost untrusted address" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4, 198.51.100.5" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "198.51.100.5"
 }
@@ -51,7 +59,7 @@ test "x forwarded for gives the rightmost untrusted address" {
 test "x forwarded for skips trusted proxies from the right" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4, 198.51.100.5, 10.0.0.1, 10.0.0.2" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "198.51.100.5"
 }
@@ -59,7 +67,7 @@ test "x forwarded for skips trusted proxies from the right" {
 test "x forwarded for with only proxies gives the leftmost one" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "10.0.0.1, 10.0.0.2" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "10.0.0.1"
 }
@@ -67,7 +75,7 @@ test "x forwarded for with only proxies gives the leftmost one" {
 test "a garbage entry stops the walk at the last valid address" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4, junk, 10.0.0.2" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "10.0.0.2"
 }
@@ -75,7 +83,7 @@ test "a garbage entry stops the walk at the last valid address" {
 test "a garbage rightmost entry leaves the peer" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4, junk" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -83,7 +91,7 @@ test "a garbage rightmost entry leaves the peer" {
 test "a trailing comma leaves the peer" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4," }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -91,7 +99,7 @@ test "a trailing comma leaves the peer" {
 test "an ipv4 entry may carry a port" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5:4711" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "203.0.113.5"
 }
@@ -99,7 +107,7 @@ test "an ipv4 entry may carry a port" {
 test "a bracketed ipv6 entry may carry a port" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[2001:db8::1]:4711" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "2001:db8::1"
 }
@@ -107,7 +115,7 @@ test "a bracketed ipv6 entry may carry a port" {
 test "a bracketed ipv6 entry may have no port" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[2001:db8::1]" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "2001:db8::1"
 }
@@ -115,7 +123,7 @@ test "a bracketed ipv6 entry may have no port" {
 test "the highest port is accepted" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5:65535" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "203.0.113.5"
 }
@@ -123,7 +131,7 @@ test "the highest port is accepted" {
 test "a port past the range makes the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5:65536" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -131,7 +139,7 @@ test "a port past the range makes the entry garbage" {
 test "a port with letters makes the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5:47a" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -139,7 +147,7 @@ test "a port with letters makes the entry garbage" {
 test "an empty port makes the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5:" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -147,7 +155,7 @@ test "an empty port makes the entry garbage" {
 test "text after a bracket makes the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[2001:db8::1]x" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -155,7 +163,7 @@ test "text after a bracket makes the entry garbage" {
 test "an unclosed bracket makes the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[2001:db8::1" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -163,7 +171,7 @@ test "an unclosed bracket makes the entry garbage" {
 test "brackets around ipv4 make the entry garbage" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[203.0.113.5]:80" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "127.0.0.1"
 }
@@ -171,7 +179,7 @@ test "brackets around ipv4 make the entry garbage" {
 test "a mapped ipv4 entry gives the plain ipv4 key" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "::FFFF:1.2.3.4" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "1.2.3.4"
 }
@@ -179,7 +187,7 @@ test "a mapped ipv4 entry gives the plain ipv4 key" {
 test "a mapped ipv4 written in hex gives the plain ipv4 key" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "0:0:0:0:0:ffff:102:304" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "1.2.3.4"
 }
@@ -187,7 +195,7 @@ test "a mapped ipv4 written in hex gives the plain ipv4 key" {
 test "an ipv4 compatible address is not treated as mapped" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "::1.2.3.4" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "::102:304"
 }
@@ -195,7 +203,7 @@ test "an ipv4 compatible address is not treated as mapped" {
 test "two spellings of one ipv6 address give one key" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "2001:0DB8:0000:0000:0000:0000:0000:0001" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "2001:db8::1"
 }
@@ -203,7 +211,7 @@ test "two spellings of one ipv6 address give one key" {
 test "a long ipv6 address is returned whole" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "2001:db8:1111:2222:3333:4444:5555:6666" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
 
     assert client == "2001:db8:1111:2222:3333:4444:5555:6666"
 }
@@ -211,7 +219,7 @@ test "a long ipv6 address is returned whole" {
 test "the named header is read" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }, protocol.Header { name: "x-real-ip", value: "198.51.100.3" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "198.51.100.3"
 }
@@ -219,7 +227,7 @@ test "the named header is read" {
 test "the named header is compared in lowercase" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "198.51.100.3" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "X-Real-IP" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "X-Real-IP" })
 
     assert client == "198.51.100.3"
 }
@@ -227,7 +235,7 @@ test "the named header is compared in lowercase" {
 test "the named header may carry a port" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "[2001:db8::1]:4711" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "2001:db8::1"
 }
@@ -235,7 +243,7 @@ test "the named header may carry a port" {
 test "a named header with two addresses leaves the peer" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "198.51.100.1, 198.51.100.2" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "127.0.0.1"
 }
@@ -243,7 +251,7 @@ test "a named header with two addresses leaves the peer" {
 test "a named header with garbage leaves the peer" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "junk" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "127.0.0.1"
 }
@@ -251,7 +259,7 @@ test "a named header with garbage leaves the peer" {
 test "a missing named header does not fall back to x forwarded for" {
     let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
 
-    let client = client_ip(.Some(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
 
     assert client == "127.0.0.1"
 }
@@ -504,8 +512,8 @@ test "a link local address is trusted" {
     assert trusted
 }
 
-test "an address just outside fe80 is not trusted" {
-    let address = "fe81::1"
+test "an address just below the link local range is not trusted" {
+    let address = "fe7f::1"
 
     let trusted = is_trusted_proxy(address)
 
@@ -558,4 +566,92 @@ test "a name starting like unique local is refused" {
     let trusted = is_trusted_proxy(address)
 
     assert !trusted
+}
+
+test "a zone is not part of the address" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "2001:db8::1%eth0" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "2001:db8::1"
+}
+
+test "a bracketed entry may carry a zone and a port" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "[2001:db8::1%eth0]:4711" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "2001:db8::1"
+}
+
+test "the named header may carry a zone" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-real-ip", value: "2001:db8::1%7" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.Header { name: "x-real-ip" })
+
+    assert client == "2001:db8::1"
+}
+
+test "an empty zone makes the entry garbage" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "2001:db8::1%" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "127.0.0.1"
+}
+
+test "a zone on an IPv4 address makes the entry garbage" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "203.0.113.5%eth0" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "127.0.0.1"
+}
+
+test "two zones make the entry garbage" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "2001:db8::1%a%b" }]
+
+    let client = client_ip(ipv4(0x7f000001u32), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "127.0.0.1"
+}
+
+test "the IPv6 loopback peer is trusted" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
+
+    let client = client_ip(ipv6(0u64, 1u64), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "198.51.100.4"
+}
+
+test "a unique local IPv6 peer is trusted" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
+
+    let client = client_ip(ipv6(0xfd00_0000_0000_0000u64, 1u64), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "198.51.100.4"
+}
+
+test "the last link local IPv6 peer is trusted" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
+
+    let client = client_ip(ipv6(0xfebf_0000_0000_0000u64, 1u64), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "198.51.100.4"
+}
+
+test "an IPv6 peer above the link local range keeps its own address" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
+
+    let client = client_ip(ipv6(0xfec0_0000_0000_0000u64, 1u64), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "fec0::1"
+}
+
+test "a public IPv6 peer keeps its full address" {
+    let headers: Vec<protocol.Header> = [protocol.Header { name: "x-forwarded-for", value: "198.51.100.4" }]
+
+    let client = client_ip(ipv6(0x2001_0db8_0000_0001u64, 0x0002_0003_0004_0005u64), headers, ClientIpSource.ForwardedFor)
+
+    assert client == "2001:db8:0:1:2:3:4:5"
 }

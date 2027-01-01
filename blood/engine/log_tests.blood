@@ -22,7 +22,7 @@ test "a completed request is logged with its status and duration" {
 
 test "a trusted proxy names the client in the log" {
     let d = driver()
-    d.engine.connected(ConnectionId { serial: 1u64 }, .Some(0x7f000001u32), d.now_ns)
+    d.engine.connected(ConnectionId { serial: 1u64 }, ipv4(0x7f000001u32), d.now_ns)
 
     let outputs = feed(mut d, 1u64, get("share.test", "/no", "X-Forwarded-For: 198.51.100.4\r\n"))
 

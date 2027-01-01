@@ -19,8 +19,8 @@ pub fn RateLimiter.new(move key: std.crypto.SipKey, limit: u64, window_ns: u64) 
     RateLimiter { windows: std.SecureMap.with_key(key), limit, window_ns, earliest_end_ns: std.u64.MAX }
 }
 
-pub fn RateLimiter.allow(mut limiter: RateLimiter, client: str, now_ns: u64) -> bool {
-    let key = client_key(client)
+pub fn RateLimiter.allow(mut limiter: RateLimiter, client: ClientKey, now_ns: u64) -> bool {
+    let key: str = client.text.clone()
     match limiter.windows.get_cloned_str(key) {
         .Some(window) => {
             if has_ended(window, now_ns, limiter.window_ns) {
@@ -40,8 +40,8 @@ pub fn RateLimiter.allow(mut limiter: RateLimiter, client: str, now_ns: u64) -> 
     }
 }
 
-pub fn RateLimiter.reset(mut limiter: RateLimiter, client: str) {
-    let _ = limiter.windows.remove(client_key(client))
+pub fn RateLimiter.reset(mut limiter: RateLimiter, client: ClientKey) {
+    let _ = limiter.windows.remove(client.text.clone())
 }
 
 pub fn RateLimiter.prune(mut limiter: RateLimiter, now_ns: u64) {
@@ -71,18 +71,4 @@ priv fn has_ended(window: Window, now_ns: u64, window_ns: u64) -> bool {
 priv fn end_of(window: Window, window_ns: u64) -> u64 {
     if window.started_at_ns > std.u64.MAX - window_ns { return std.u64.MAX }
     window.started_at_ns + window_ns
-}
-
-priv fn client_key(client: str) -> str {
-    let .Some(address) = parse_address(client) else { return client.clone() }
-    match address {
-        .V4(v4) => v4.text()
-        .V6(v6) => {
-            let octets = v6.octets()
-            for index in 8u64..16u64 {
-                octets[index] = 0u8
-            }
-            std.sys.Ipv6Addr.from_octets(octets).text()
-        }
-    }
 }

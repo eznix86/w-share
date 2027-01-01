@@ -55,3 +55,11 @@ test "a system error of the server itself is an error line without a client" {
 
     assert line == "{\"level\":50,\"event\":\"system_error\",\"operation\":\"cannot close the poller\",\"error\":\"bad descriptor\",\"msg\":\"System error\"}"
 }
+
+test "a missing IPv6 is a warning with the port" {
+    let event: Event = .Ipv6Unavailable { port: 8080u16 }
+
+    let line = written(event)
+
+    assert line == "{\"level\":40,\"event\":\"ipv6_unavailable\",\"port\":8080,\"msg\":\"IPv6 is not available, listening on IPv4 only\"}"
+}

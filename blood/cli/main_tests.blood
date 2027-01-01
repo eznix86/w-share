@@ -74,6 +74,6 @@ test "a port that is taken goes to stderr with exit code 1" {
         let result = ran_here(words, .Some("secret"))?
 
         assert result.code == 1u8
-        assert result.err.starts_with("error: cannot listen on 0.0.0.0:8080: ")
+        assert result.err.starts_with("error: cannot listen on port 8080: ")
     }
 }

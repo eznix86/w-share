@@ -4,8 +4,13 @@ priv const SECRET: str = "secret-token"
 priv const SECOND_NS: u64 = 1_000_000_000u64
 priv const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
 priv const VISITOR: u32 = 0xcb007107u32
+
 priv const UPGRADE_HEADERS: str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
 priv const ACCEPT_LINE: str = "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+
+priv fn ipv4(bits: u32) -> Option<std.sys.IpAddr> {
+    .Some(.V4(std.sys.Ipv4Addr.from_bits(bits)))
+}
 
 priv layer Counted(call: u64): std.sys.Random {
     fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
@@ -30,7 +35,7 @@ priv fn driver() -> Driver {
 }
 
 priv fn connect(mut d: Driver, serial: u64) {
-    d.engine.connected(ConnectionId { serial }, .Some(VISITOR), d.now_ns)
+    d.engine.connected(ConnectionId { serial }, ipv4(VISITOR), d.now_ns)
 }
 
 priv fn feed_bytes(mut d: Driver, serial: u64, bytes: [u8]) -> Vec<Output> {

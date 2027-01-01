@@ -1,0 +1,27 @@
+namespace access
+
+test "addresses of one IPv6 network have one key" {
+    let first = ClientKey.of("2001:db8:0:1::1")
+
+    let second = ClientKey.of("2001:db8:0:1:ffff:ffff:ffff:ffff")
+
+    assert first.text == second.text
+}
+
+test "a mapped address has the key of its IPv4 address" {
+    let mapped = "::ffff:203.0.113.5"
+
+    let key = ClientKey.of(mapped)
+
+    assert key.text == "203.0.113.5"
+}
+
+test "any number of addresses in one IPv6 network take one entry of the limiter" {
+    let limiter = RateLimiter.new(std.crypto.SipKey.from_bytes([7u8; 16]), 1u64, 100u64)
+
+    for index in 0u64..1_000u64 {
+        let _ = limiter.allow(ClientKey.of("2001:db8:0:1::$index"), 0u64)
+    }
+
+    assert limiter.tracked() == 1u64
+}

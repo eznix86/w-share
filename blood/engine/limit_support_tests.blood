@@ -33,7 +33,7 @@ priv fn fragment(first: u8, payload_bytes: u64) -> Vec<u8> {
 }
 
 priv fn attempt(mut d: Driver, serial: u64, peer: u32, host: str, headers: str) -> str {
-    d.engine.connected(ConnectionId { serial }, .Some(peer), d.now_ns)
+    d.engine.connected(ConnectionId { serial }, ipv4(peer), d.now_ns)
     let outputs = feed(mut d, serial, get(host, "/", headers))
     if request_ids_to(outputs, 1u64).len() == 1u64 { return "forwarded" }
     sent_to(outputs, serial)

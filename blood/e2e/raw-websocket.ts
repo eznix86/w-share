@@ -72,9 +72,9 @@ function parseFrame(buffered: Buffer): ParseResult<Frame> {
 
 export async function requestUpgrade(
   port: number,
-  options: { host: string; path: string; headers?: string[] },
+  options: { host: string; path: string; headers?: string[]; address?: string },
 ): Promise<{ connection: RawConnection; response: RawResponse }> {
-  const connection = await RawConnection.open(port);
+  const connection = await RawConnection.open(port, options.address);
 
   connection.write(
     requestText({

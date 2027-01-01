@@ -1,0 +1,23 @@
+namespace access
+
+pub struct ClientKey {
+    priv text: str,
+}
+
+pub fn ClientKey.of(client: str) -> ClientKey {
+    ClientKey { text: counted_as(client) }
+}
+
+priv fn counted_as(client: str) -> str {
+    let .Some(address) = parse_address(client) else { return client.clone() }
+    match address {
+        .V4(v4) => v4.text()
+        .V6(v6) => {
+            let octets = v6.octets()
+            for index in 8u64..16u64 {
+                octets[index] = 0u8
+            }
+            std.sys.Ipv6Addr.from_octets(octets).text()
+        }
+    }
+}
