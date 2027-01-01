@@ -30,7 +30,7 @@ priv struct Frame {
 }
 
 priv fn driver() -> Driver {
-    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor }
+    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks }
     Driver { engine: provide { Counted(1u64), names.Names.Listed(["name-1"]) } { Engine.new(move settings) }, now_ns: SECOND_NS, calls: 1u64 }
 }
 

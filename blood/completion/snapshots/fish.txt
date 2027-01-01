@@ -14,6 +14,7 @@ complete -c w-share -n '__fish_seen_subcommand_from version' -l text -d 'Print o
 complete -c w-share -n '__fish_seen_subcommand_from serve' -l domain -r -d 'Public wildcard domain'
 complete -c w-share -n '__fish_seen_subcommand_from serve' -l port -r -d 'Local listen port'
 complete -c w-share -n '__fish_seen_subcommand_from serve' -l client-ip-header -r -d 'Header with the client IP, set by a trusted proxy'
+complete -c w-share -n '__fish_seen_subcommand_from serve' -l trusted-proxy -r -d 'Proxies whose header counts, or none'
 
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l auth -r -d 'Protect the public URL with Basic Auth'
 complete -c w-share -n '__fish_seen_subcommand_from http share' -l host-header -r -a 'rewrite preserve' -d 'Host sent to the target'

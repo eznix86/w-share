@@ -6,6 +6,7 @@ priv fn serve_shape() -> Shape {
             OptionShape { name: "--domain", takes: .Value { placeholder: "<domain>" } },
             OptionShape { name: "--port", takes: .Value { placeholder: "<port>" } },
             OptionShape { name: "--client-ip-header", takes: .Value { placeholder: "<name>" } },
+            OptionShape { name: "--trusted-proxy", takes: .Value { placeholder: "<list>" } },
         ],
     }
 }
@@ -34,11 +35,19 @@ priv fn settings_from(arguments: Arguments, token: Option<str>, log_level: Optio
         let .Some(source) = access.ClientIpSource.header(name) else { return .Err(.BadClientIpHeader) }
         client_ip = source
     }
+    let trusted_proxies: access.TrustedProxies = .PrivateNetworks
+    if arguments.value("--trusted-proxy") is .Some(list) {
+        match access.TrustedProxies.parse(list) {
+            .Ok(listed) => trusted_proxies = move listed,
+            .Err(mistake) => return .Err(.BadTrustedProxy { mistake: move mistake }),
+        }
+    }
+    if trusted_proxies == .Nobody && client_ip != .ForwardedFor { return .Err(.HeaderNeverRead) }
     let .Some(secret) = token else { return .Err(.TokenMissing) }
     if secret.is_empty() { return .Err(.TokenEmpty) }
     if domain == secret { return .Err(.DomainIsToken) }
     let .Some(threshold) = threshold_of(log_level) else { return .Err(.BadLogLevel) }
-    .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, token: server.Token(secret.clone()), log_level: threshold })
+    .Ok(server.Settings { port, domain: server.Domain(domain.clone()), client_ip, trusted_proxies, token: server.Token(secret.clone()), log_level: threshold })
 }
 
 priv fn threshold_of(log_level: Option<str>) -> Option<loglevel.Threshold> {

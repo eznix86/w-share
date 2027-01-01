@@ -3,7 +3,7 @@ namespace w
 priv fn accepted(words: Vec<str>) -> server.Settings {
     match move parse_command(words.view_of(), .Some("secret"), .None) {
         .Serve { settings } => move settings,
-        _ => server.Settings { port: server.Port(1u16), domain: server.Domain("refused"), client_ip: .ForwardedFor, token: server.Token("refused"), log_level: .Silent },
+        _ => server.Settings { port: server.Port(1u16), domain: server.Domain("refused"), client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks, token: server.Token("refused"), log_level: .Silent },
     }
 }
 
@@ -151,4 +151,54 @@ test "an unknown level is refused without repeating it" {
     }
 
     assert reason == "error: LOG_LEVEL must be one of: trace, debug, info, warn, error, fatal, silent"
+}
+
+test "without the proxy option the private networks are trusted" {
+    let words: Vec<str> = ["serve", "--domain", "a"]
+
+    let settings = accepted(words)
+
+    assert settings.trusted_proxies == access.TrustedProxies.PrivateNetworks
+}
+
+test "the last proxy list counts" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "bad", "--trusted-proxy", "none"]
+
+    let settings = accepted(words)
+
+    assert settings.trusted_proxies == access.TrustedProxies.Nobody
+}
+
+test "a proxy list goes together with a client IP header" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "x-real-ip", "--trusted-proxy=10.0.0.0/8"]
+
+    let settings = accepted(words)
+
+    assert settings.client_ip == access.ClientIpSource.Header { name: "x-real-ip" }
+    assert access.TrustedProxies.parse("10.0.0.0/8") == .Ok(settings.trusted_proxies)
+}
+
+test "a wrong proxy list is refused and names the wrong part" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "10.0.0.1,10.0.0.1/8"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --trusted-proxy: '10.0.0.1/8' has bits after the prefix that are not 0"
+}
+
+test "a wrong part is shown with its control characters escaped" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--trusted-proxy", "x\u{1b}[2J"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert !reason.contains("\u{1b}")
+    assert reason.ends_with("is not an address, a network or 'none'")
+}
+
+test "none with a client IP header is refused" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--client-ip-header", "x-forwarded-for", "--trusted-proxy", "none"]
+
+    let reason = refusal(words, .Some("secret"))
+
+    assert reason == "error: --client-ip-header cannot be used with --trusted-proxy none, the header would never be read"
 }

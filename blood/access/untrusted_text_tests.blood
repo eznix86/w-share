@@ -29,8 +29,8 @@ test "random header text never traps and never becomes a client" (seed: u64, mut
         ]
         let authorization = "Basic $text"
 
-        let walked = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.ForwardedFor)
-        let named = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.Header { name: "x-real-ip" })
+        let walked = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.ForwardedFor, TrustedProxies.PrivateNetworks)
+        let named = client_ip(.Some(.V4(std.sys.Ipv4Addr.LOCALHOST)), headers, ClientIpSource.Header { name: "x-real-ip" }, TrustedProxies.PrivateNetworks)
         let _ = ClientIpSource.header(text)
         let _ = is_trusted_proxy(text)
         let _ = origin_allowed(.Some(text.clone()), "a.test")

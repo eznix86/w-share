@@ -110,3 +110,74 @@ test "a report that was written is not counted again" {
 
     assert read_all(mut log) == "third\n"
 }
+
+test "a loss in the middle of a line goes to its end and the next line starts on a new line" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first", 0u64)
+    log.push("second", 0u64)
+    let head = log.front(3u64)
+    log.written(head.len(), 0u64)
+
+    log.lost(2u64)
+
+    assert read_all(mut log) == "\nsecond\n${dropped(1u64)}\n"
+}
+
+test "a loss over several lines takes the last one whole" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first", 0u64)
+    log.push("second", 0u64)
+    log.push("third", 0u64)
+
+    log.lost(8u64)
+
+    assert read_all(mut log) == "third\n${dropped(2u64)}\n"
+}
+
+test "a loss between two lines adds no line break" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first", 0u64)
+    log.written(6u64, 0u64)
+    log.push("second", 0u64)
+
+    log.lost(3u64)
+    log.push("third", 0u64)
+
+    assert read_all(mut log) == "${dropped(1u64)}\nthird\n"
+}
+
+test "a line break that is owed and lost is still owed" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first", 0u64)
+    log.written(3u64, 0u64)
+    log.lost(3u64)
+    log.push("second", 0u64)
+
+    log.lost(log.front(CAPACITY).len())
+    log.push("third", 0u64)
+
+    assert read_all(mut log) == "\n${dropped(2u64)}\nthird\n"
+}
+
+test "a line longer than the search step is lost whole" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push(line_of(3u64 * LINE_SEARCH_STEP), 0u64)
+    log.push("next", 0u64)
+
+    log.lost(5u64)
+
+    assert read_all(mut log) == "next\n${dropped(1u64)}\n"
+}
+
+test "the lines that were not written are counted with the dropped ones" {
+    let log = LogBuffer.holding(155u64)
+    log.push(line_of(150u64), 0u64)
+    log.push("lost one", 0u64)
+    log.push("lost two", 0u64)
+    let before = log.unwritten()
+
+    log.written(151u64, 0u64)
+
+    assert before == 3u64
+    assert log.unwritten() == 2u64
+}

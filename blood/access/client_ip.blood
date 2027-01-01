@@ -11,17 +11,17 @@ pub fn ClientIpSource.header(name: str) -> Option<ClientIpSource> {
     .Some(ClientIpSource.Header { name: std.text.ascii_lower_str(name) })
 }
 
-pub fn client_ip(peer: Option<std.sys.IpAddr>, fields: Vec<protocol.Header>, source: ClientIpSource) -> str ensures { r => r.len() > 0u64 } {
+pub fn client_ip(peer: Option<std.sys.IpAddr>, fields: Vec<protocol.Header>, source: ClientIpSource, trusted: TrustedProxies) -> str ensures { r => r.len() > 0u64 } {
     let .Some(address) = peer else { return "unknown" }
-    if !is_trusted_address(address) { return address.text() }
-    forwarded_client(fields, source).unwrap_or(address).text()
+    if !trusted.trusts(address) { return address.text() }
+    forwarded_client(fields, source, trusted).unwrap_or(address).text()
 }
 
-priv fn forwarded_client(fields: Vec<protocol.Header>, source: ClientIpSource) -> Option<std.sys.IpAddr> {
+priv fn forwarded_client(fields: Vec<protocol.Header>, source: ClientIpSource, trusted: TrustedProxies) -> Option<std.sys.IpAddr> {
     match source {
         .ForwardedFor => {
             let .Some(value) = protocol.header_value(fields, "x-forwarded-for") else { return .None }
-            from_forwarded_for(value)
+            from_forwarded_for(value, trusted)
         }
         .Header { name } => {
             let .Some(value) = protocol.header_value(fields, std.text.ascii_lower_str(name)) else { return .None }
@@ -30,7 +30,7 @@ priv fn forwarded_client(fields: Vec<protocol.Header>, source: ClientIpSource) -
     }
 }
 
-priv fn from_forwarded_for(value: str) -> Option<std.sys.IpAddr> {
+priv fn from_forwarded_for(value: str, trusted: TrustedProxies) -> Option<std.sys.IpAddr> {
     let hops = headers.list_items(value)
     let reached: Option<std.sys.IpAddr> = .None
     let remaining = hops.len()
@@ -38,7 +38,7 @@ priv fn from_forwarded_for(value: str) -> Option<std.sys.IpAddr> {
         remaining -= 1u64
         let .Some(address) = parse_hop(hops[remaining]) else { break }
         reached = .Some(address)
-        if !is_trusted_address(address) { break }
+        if !trusted.trusts(address) { break }
     }
     reached
 }

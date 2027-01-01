@@ -9,7 +9,7 @@ pub fn of(socket: std.os.Fd) -> Option<std.sys.IpAddr> needs { std.os.Libc } {
         std.os.Libc.getpeername(socket.borrow().raw_fd(), mut address, mut length)?
         match std.os.sockaddr_decode(address, length.len)? {
             .V4 { ip, .. } => .Some(.V4(ip))
-            .V6 { ip, .. } => .Some(access.unmapped(.V6(ip)))
+            .V6 { ip, .. } => .Some(networks.unmapped(.V6(ip)))
         }
     } catch {
         std.os.Errno { .. } => .None

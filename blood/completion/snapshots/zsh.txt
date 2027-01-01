@@ -30,6 +30,7 @@ _w_share() {
         '--domain[Public wildcard domain]:domain:' \
         '--port[Local listen port]:port:' \
         '--client-ip-header[Header with the client IP, set by a trusted proxy]:name:' \
+        '--trusted-proxy[Proxies whose header counts, or none]:list:' \
         '--help[Display help]'
       ;;
     http|share)

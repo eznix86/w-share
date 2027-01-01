@@ -18,7 +18,12 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Requests that wait for an answer | At most 1,000 in total | At most 1,000 in total and 250 per tunnel, then 503 | not tested here, unit tests |
 | A `/ws` socket that has not registered | No limit of its own | Closed after 10 seconds (1008) or a message above 64 KiB (1009) | not tested here, unit tests |
 | Limits per client address over IPv6 (upgrade, login, password) | Per full address | Per /64 network. The log keeps the full address | required |
+| Limits over many /64 networks of one /48 | None | The /48 counts too, with a limit 16 times higher (320 upgrades, 160 logins or passwords). Both must allow. A right token gives its own attempt back to both. A right password frees the /64 only, and only wrong passwords count | not tested here, unit tests |
+| IPv4 address behind NAT64 (`64:ff9b::/96`) | Counted as IPv6 | Counted as its IPv4 address, never trusted as a proxy | not tested here, unit tests |
+| More clients than a limit table holds (10,000) | The table has no limit | The oldest entry is given up for the new one, no client is refused | not tested here, unit tests |
+| Which proxies are trusted to name the visitor | Loopback and private networks | The same, or only what `--trusted-proxy` lists, or nobody with `none` | `--trusted-proxy`: required |
 | A port that another program holds for IPv4 only | Not checked here | Refused at start | not tested here, unit tests |
+| A client in the first moment of the start | Not affected | The test bind for IPv4 can take the connection and then reset it. Connect again | not tested |
 | A machine without IPv6 | Not checked here | Listens on 0.0.0.0 and logs `ipv6_unavailable` | not tested here, unit tests |
 | Message from a visitor WebSocket | No limit of its own | At most 11 MiB, then 1009 | not tested here, unit tests |
 | Request body that stalls | No limit of its own | 408 after 60 seconds without a byte or 10 minutes in total | not tested here, unit tests |
@@ -52,6 +57,8 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | DEL, C1 controls, U+2028, U+2029 and marks that reorder text in a log value | Written as they are | Escaped as `\u....`, the value read back is the same | not tested here, unit tests |
 | Log lines of the server itself | None, the runtime prints errors as plain text | `system_error`, `log_lines_dropped`, `connection_limit_reached`, `connection_limit_cleared`, `open_files_limited` | not tested here, unit tests |
 | Stdout that takes nothing | Not looked at | Up to 1 MiB waits, then lines are dropped and counted. The server goes on | not tested here, unit tests |
+| A write to stdout that fails inside a line | Not looked at | The rest of that line is dropped and counted, the next line starts on a new line | not tested here, unit tests |
+| Log lines that wait at the stop | Not looked at | At most 1 second to go out, then one line on stderr says how many are left, if stderr takes it | not tested here, unit tests |
 | Unknown `LOG_LEVEL` | Stack trace, exit code 1 | One line on stderr, exit code 1 | not tested here, unit tests |
 
 ## Local commands
@@ -60,7 +67,7 @@ The suite above judges the server only. These points are covered by `blood test`
 
 | Point | Bun today | Blood |
 |---|---|---|
-| `completion serve` options | `--domain`, `--port` | Also `--client-ip-header` |
+| `completion serve` options | `--domain`, `--port` | Also `--client-ip-header`, `--trusted-proxy` |
 | zsh completion of the options after `version`, `serve`, `uninstall`, `completion` | Offers nothing | Offers them |
 | Unknown shell | `Unsupported shell. Expected one of: bash, zsh, fish` | `error: unsupported shell, expected one of: bash, zsh, fish` |
 | `uninstall` output | Decorated, warnings on stdout | Plain lines, warnings on stderr |

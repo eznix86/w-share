@@ -1,0 +1,55 @@
+namespace access
+
+@derive(Copy)
+priv struct Window {
+    priv count: u64,
+    priv started_at_ns: u64,
+}
+
+struct Tally {
+    priv windows: std.SecureMap<str, Window>,
+    priv oldest: std.BTreeSet<(u64, str)>,
+    priv window_ns: u64,
+    priv capacity: u64,
+}
+
+fn Tally.new(move key: std.crypto.SipKey, window_ns: u64, capacity: u64) -> Tally requires window_ns > 0u64 && capacity > 0u64 {
+    Tally { windows: std.SecureMap.with_key(key), oldest: std.BTreeSet.new(), window_ns, capacity }
+}
+
+fn Tally.open_window(tally: Tally, key: str, now_ns: u64) -> Option<Window> {
+    let .Some(found) = tally.windows.get_cloned_str(key) else { return .None }
+    if now_ns.saturating_sub(found.started_at_ns) >= tally.window_ns { return .None }
+    .Some(found)
+}
+
+fn Tally.count(tally: Tally, key: str, now_ns: u64) -> u64 {
+    if tally.open_window(key, now_ns) is .Some(window) { return window.count }
+    0u64
+}
+
+fn Tally.add(mut tally: Tally, key: str, now_ns: u64)
+    ensures { _ => tally.windows.len() <= tally.capacity }
+{
+    if tally.open_window(key, now_ns) is .Some(window) {
+        tally.windows.insert(key.clone(), Window { count: window.count.saturating_add(1u64), started_at_ns: window.started_at_ns })
+        return
+    }
+    tally.forget(key)
+    if tally.windows.len() >= tally.capacity { tally.drop_oldest() }
+    let _ = tally.oldest.insert((now_ns, key.clone()))
+    tally.windows.insert(key.clone(), Window { count: 1u64, started_at_ns: now_ns })
+}
+
+fn Tally.give_back(mut tally: Tally, key: str) {
+    let .Some(found) = tally.windows.get_cloned_str(key) else { return }
+    tally.windows.insert(key.clone(), Window { count: found.count.saturating_sub(1u64), started_at_ns: found.started_at_ns })
+}
+
+fn Tally.forget(mut tally: Tally, key: str) {
+    if tally.windows.remove(key.clone()) is .Some(found) { let _ = tally.oldest.remove((found.started_at_ns, key.clone())) }
+}
+
+fn Tally.drop_oldest(mut tally: Tally) {
+    if tally.oldest.pop_first() is .Some(first) { let _ = tally.windows.remove(first.1) }
+}

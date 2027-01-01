@@ -1,6 +1,7 @@
 namespace server
 
 priv const LOG_PIECE: u64 = 4_096u64
+priv const STOP_LOG_NS: u64 = 1_000_000_000u64
 
 priv struct Journal {
     lines: logbuffer.LogBuffer,
@@ -36,4 +37,24 @@ priv fn flush_log(mut journal: Journal) needs { std.sys.Clock, logsink.LogSink }
             }
         }
     }
+}
+
+priv fn drain_log(mut poller: std.sys.Poller, mut journal: Journal) needs { std.sys.Clock, std.sys.Poll, logsink.LogSink } {
+    let until = std.sys.Clock.now() + STOP_LOG_NS
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        flush_log(mut journal)
+        let now = std.sys.Clock.now()
+        if !journal.lines.has_pending() || now >= until { break }
+        try {
+            let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(std.num.min<u64>(LOG_RETRY_NS, until - now)))?
+        } catch {
+            std.sys.IoError { .. } => break,
+        }
+    }
+}
+
+priv fn warn_of_unwritten(journal: Journal) needs { logsink.LogSink } {
+    let left = journal.lines.unwritten()
+    if left > 0u64 { let _ = logsink.LogSink.warn("w-share: log lines not written before the stop: $left") }
 }

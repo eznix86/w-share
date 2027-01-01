@@ -5,7 +5,7 @@ priv const RIGHT_AUTH: str = "Authorization: Basic YWRhOnMzY3JldA==\r\n"
 priv const POST_HEAD: str = "POST / HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 100\r\n\r\n"
 
 priv fn limited_driver(max_unfinished_bytes: u64) -> Driver {
-    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor }
+    let settings = Settings { token: SECRET.clone(), domain: "share.test", client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks }
     Driver { engine: provide { Counted(1u64), names.Names.Listed(["name-1"]) } { Engine.with_unfinished_limit(move settings, max_unfinished_bytes) }, now_ns: SECOND_NS, calls: 1u64 }
 }
 

@@ -4,6 +4,7 @@ pub struct Settings {
     pub token: str,
     pub domain: str,
     pub client_ip: access.ClientIpSource,
+    pub trusted_proxies: access.TrustedProxies,
 }
 
 @derive(Copy, std.Eq, std.Show)

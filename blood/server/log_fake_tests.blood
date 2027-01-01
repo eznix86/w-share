@@ -8,12 +8,17 @@ priv struct LogState {
     bytes: Vec<u8> = [],
     blocked: bool = false,
     broken: bool = false,
+    head: Option<u64> = .None,
+    tearing: bool = false,
+    warnings: Vec<str> = [],
 }
 
 priv shareable service Logged {
     fn text() -> str;
     fn block(on: bool);
     fn cut(on: bool);
+    fn tear(after: u64);
+    fn warnings() -> Vec<str>;
 }
 
 priv layer KeptLog: logsink.LogSink, Logged {
@@ -23,10 +28,31 @@ priv layer KeptLog: logsink.LogSink, Logged {
     fn write(bytes: [u8]) -> logsink.Written {
         std.sync.Shared.with_mutex<LogState, logsink.Written>(state, |mut st: LogState| -> logsink.Written {
             if st.broken { return .Lost }
+            if st.tearing {
+                st.tearing = false
+                return .Lost
+            }
+            if st.head is .Some(most) {
+                st.head = .None
+                st.tearing = true
+                let taken = std.num.min<u64>(most, bytes.len())
+                st.bytes.push_bytes(bytes[0u64..taken])
+                return .Took { bytes: taken }
+            }
             if st.blocked { return .Took { bytes: 0u64 } }
             st.bytes.push_bytes(bytes)
             .Took { bytes: bytes.len() }
         })
+    }
+    fn warn(line: str) -> logsink.Written {
+        std.sync.Shared.with_mutex<LogState, ()>(state, |mut st: LogState| { st.warnings.push(line.clone()) })
+        .Took { bytes: line.len() }
+    }
+    fn warnings() -> Vec<str> {
+        std.sync.Shared.with_mutex<LogState, Vec<str>>(state, |mut st: LogState| -> Vec<str> { st.warnings.clone() })
+    }
+    fn tear(after: u64) {
+        std.sync.Shared.with_mutex<LogState, ()>(state, |mut st: LogState| { st.head = .Some(after) })
     }
     fn cut(on: bool) {
         std.sync.Shared.with_mutex<LogState, ()>(state, |mut st: LogState| { st.broken = on })

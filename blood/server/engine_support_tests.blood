@@ -28,7 +28,7 @@ priv layer Real = {
 }
 
 priv fn settings() -> engine.Settings {
-    engine.Settings { token: TOKEN.clone(), domain: "share.test", client_ip: .ForwardedFor }
+    engine.Settings { token: TOKEN.clone(), domain: "share.test", client_ip: .ForwardedFor, trusted_proxies: .PrivateNetworks }
 }
 
 priv fn masked(text: str) -> Vec<u8> {

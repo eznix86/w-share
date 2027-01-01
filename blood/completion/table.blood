@@ -51,6 +51,7 @@ priv fn table() -> Vec<Entry> {
                 valued("domain", "domain", "Public wildcard domain"),
                 valued("port", "port", "Local listen port"),
                 valued("client-ip-header", "name", "Header with the client IP, set by a trusted proxy"),
+                valued("trusted-proxy", "list", "Proxies whose header counts, or none"),
             ],
         },
         Entry {

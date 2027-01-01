@@ -10,6 +10,7 @@ pub struct Settings {
     pub port: Port,
     pub domain: Domain,
     pub client_ip: access.ClientIpSource,
+    pub trusted_proxies: access.TrustedProxies,
     pub token: Token,
     pub log_level: loglevel.Threshold,
 }

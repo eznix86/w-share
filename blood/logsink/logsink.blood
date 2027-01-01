@@ -2,6 +2,8 @@ namespace logsink
 
 priv const STANDARD_OUTPUT: i32 = 1i32
 
+priv const STANDARD_ERROR: i32 = 2i32
+
 priv const PIECE: u64 = 512u64
 
 @derive(Copy, std.Eq, std.Show)
@@ -12,6 +14,7 @@ pub enum Written {
 
 pub service LogSink {
     fn write(bytes: [u8]) -> Written;
+    fn warn(line: str) -> Written;
 }
 
 priv struct Watcher {
@@ -30,15 +33,32 @@ pub layer LogSink.StandardOutput: LogSink needs { std.sys.Stdio, std.sys.Poll } 
             }
         })
     }
+
+    fn warn(line: str) -> Written {
+        try { .Took { bytes: warn_if_ready(line)? } } catch { std.sys.IoError { .. } => .Lost }
+    }
+}
+
+priv fn warn_if_ready(line: str) -> u64 needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    let open = open_watcher(STANDARD_ERROR)?
+    if open.pollable && !takes_bytes(mut open)? { return 0u64 }
+    let text = "$line\n"
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(text).view_of())?
+    text.len()
+}
+
+priv fn takes_bytes(mut open: Watcher) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    if std.sys.Poll.wait(mut open.poller, mut open.ready, .Some(0u64))? == 0u64 { return false }
+    !open.ready[0u64].hangup && !open.ready[0u64].error
 }
 
 priv fn shared_watcher() -> std.sync.Shared<std.sync.Mutex<Watcher>> needs { std.sys.Poll } fails { std.sys.IoError } {
-    std.sync.Shared.new_mutex<Watcher>(open_watcher()?)
+    std.sync.Shared.new_mutex<Watcher>(open_watcher(STANDARD_OUTPUT)?)
 }
 
-priv fn open_watcher() -> Watcher needs { std.sys.Poll } fails { std.sys.IoError } {
+priv fn open_watcher(stream: i32) -> Watcher needs { std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
-    let pollable = watch_standard_output(mut poller)
+    let pollable = watch(mut poller, stream)
     Watcher { poller: move poller, ready: Vec.with_capacity<std.sys.PollEvent>(1u64), pollable }
 }
 
@@ -61,8 +81,8 @@ priv fn write_while_ready(mut open: Watcher, bytes: [u8]) -> u64 needs { std.sys
     written
 }
 
-priv fn watch_standard_output(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
-    let descriptor = std.os.from_raw(STANDARD_OUTPUT)
+priv fn watch(mut poller: std.sys.Poller, stream: i32) -> bool needs { std.sys.Poll } {
+    let descriptor = std.os.from_raw(stream)
     let registered = (try std.sys.Poll.register_fd(mut poller, descriptor.borrow(), std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Writable))).is_ok()
     let _ = std.os.into_raw(move descriptor)
     registered

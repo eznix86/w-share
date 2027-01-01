@@ -1,0 +1,128 @@
+namespace access
+
+priv fn subnet_client(network: u64, host: u64) -> ClientKey {
+    ClientKey.of("2001:db8:0:$network::$host")
+}
+
+priv fn spread(mut limiter: RateLimiter, attempts: u64) -> u64 {
+    let allowed: u64 = 0u64
+    for index in 0u64..attempts {
+        if limiter.allow(subnet_client(index, 1u64), 0u64) { allowed += 1u64 }
+    }
+    allowed
+}
+
+priv fn strict_limiter() -> RateLimiter {
+    RateLimiter.new(std.crypto.SipKey.from_bytes([7u8; 16]), 1u64, 100u64)
+}
+
+priv fn guessing(mut guard: PasswordGuard, networks: u64) {
+    for index in 0u64..networks {
+        guard.failed(subnet_client(index, 1u64), "alpha", 0u64)
+    }
+}
+
+priv fn strict_guard() -> PasswordGuard {
+    PasswordGuard.new(std.crypto.SipKey.from_bytes([7u8; 16]), 1u64, 100u64, 1_000u64)
+}
+
+test "one /48 gets 16 times the limit of one /64" {
+    let limiter = strict_limiter()
+
+    let allowed = spread(mut limiter, 16u64)
+
+    assert allowed == 16u64
+}
+
+test "the next /64 of a full /48 is refused" {
+    let limiter = strict_limiter()
+    let _ = spread(mut limiter, 16u64)
+
+    let next = limiter.allow(subnet_client(16u64, 1u64), 0u64)
+    let elsewhere = limiter.allow(ClientKey.of("2001:db8:1::1"), 0u64)
+
+    assert !next
+    assert elsewhere
+}
+
+test "a refused /64 uses nothing of its /48" {
+    let limiter = strict_limiter()
+    let _ = limiter.allow(subnet_client(0u64, 1u64), 0u64)
+    for _ in 0u64..20u64 {
+        let _ = limiter.allow(subnet_client(0u64, 2u64), 0u64)
+    }
+
+    let others: u64 = 0u64
+    for index in 1u64..16u64 {
+        if limiter.allow(subnet_client(index, 1u64), 0u64) { others += 1u64 }
+    }
+
+    assert others == 15u64
+}
+
+test "right logins never fill a /48, and a reset gives back only its own attempt" {
+    let limiter = strict_limiter()
+    for index in 0u64..100u64 {
+        let client = subnet_client(index, 1u64)
+        assert limiter.allow(client, 0u64)
+        limiter.reset(client)
+    }
+
+    let allowed = spread(mut limiter, 17u64)
+
+    assert allowed == 16u64
+}
+
+test "IPv4 clients share no second limit" {
+    let limiter = strict_limiter()
+    let allowed: u64 = 0u64
+
+    for index in 0u64..40u64 {
+        if limiter.allow(ClientKey.of("203.0.113.$index"), 0u64) { allowed += 1u64 }
+    }
+
+    assert allowed == 40u64
+}
+
+test "15 wrong networks leave the rest of a /48 free and the 16th blocks it" {
+    let guard = strict_guard()
+    guessing(mut guard, 15u64)
+    let early = guard.retry_after_seconds(subnet_client(99u64, 1u64), "alpha", 0u64)
+
+    guard.failed(subnet_client(15u64, 1u64), "alpha", 0u64)
+
+    assert early == .None
+    assert guard.retry_after_seconds(subnet_client(99u64, 1u64), "alpha", 0u64) == .Some(1u64)
+    assert guard.retry_after_seconds(subnet_client(99u64, 1u64), "beta", 0u64) == .None
+}
+
+test "a right password frees the /64 and not the /48" {
+    let guard = strict_guard()
+    guessing(mut guard, 16u64)
+
+    guard.succeeded(subnet_client(0u64, 1u64), "alpha")
+
+    assert guard.retry_after_seconds(subnet_client(0u64, 1u64), "alpha", 0u64) == .Some(1u64)
+}
+
+test "a NAT64 address counts as its IPv4 address" {
+    let limiter = strict_limiter()
+    let _ = limiter.allow(ClientKey.of("64:ff9b::203.0.113.7"), 0u64)
+
+    let plain = limiter.allow(ClientKey.of("203.0.113.7"), 0u64)
+    let neighbour = limiter.allow(ClientKey.of("64:ff9b::203.0.113.8"), 0u64)
+
+    assert !plain
+    assert neighbour
+}
+
+test "an address beside the NAT64 prefix is not read as IPv4" {
+    let limiter = strict_limiter()
+    let _ = limiter.allow(ClientKey.of("64:ff9b:1::203.0.113.7"), 0u64)
+
+    let plain = limiter.allow(ClientKey.of("203.0.113.7"), 0u64)
+    let same_network = limiter.allow(ClientKey.of("64:ff9b:1::203.0.113.8"), 0u64)
+
+    assert plain
+    assert !same_network
+}

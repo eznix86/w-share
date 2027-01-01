@@ -1,23 +1,42 @@
 namespace access
 
+priv const NETWORK_FACTOR: u64 = 16u64
+
+priv const NAT64_PREFIX: [u8; 12] = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]
+
 pub struct ClientKey {
-    priv text: str,
+    priv address: str,
+    priv network: Option<str>,
 }
 
 pub fn ClientKey.of(client: str) -> ClientKey {
-    ClientKey { text: counted_as(client) }
+    let .Some(address) = parse_address(client) else { return ClientKey { address: client.clone(), network: .None } }
+    match address {
+        .V4(v4) => ClientKey { address: v4.text(), network: .None }
+        .V6(v6) => key_of_v6(v6)
+    }
 }
 
-priv fn counted_as(client: str) -> str {
-    let .Some(address) = parse_address(client) else { return client.clone() }
-    match address {
-        .V4(v4) => v4.text()
-        .V6(v6) => {
-            let octets = v6.octets()
-            for index in 8u64..16u64 {
-                octets[index] = 0u8
-            }
-            std.sys.Ipv6Addr.from_octets(octets).text()
-        }
+priv fn key_of_v6(address: std.sys.Ipv6Addr) -> ClientKey {
+    let octets = address.octets()
+    if carries_ipv4(octets) {
+        let v4 = std.sys.Ipv4Addr.from_octets([octets[12u64], octets[13u64], octets[14u64], octets[15u64]])
+        return ClientKey { address: v4.text(), network: .None }
     }
+    ClientKey { address: leading(octets, 8u64), network: .Some(leading(octets, 6u64)) }
+}
+
+priv fn carries_ipv4(octets: [u8; 16]) -> bool {
+    for index in 0u64..12u64 {
+        if octets[index] != NAT64_PREFIX[index] { return false }
+    }
+    true
+}
+
+priv fn leading(octets: [u8; 16], kept: u64) -> str {
+    let cut: [u8; 16] = [0u8; 16]
+    for index in 0u64..kept {
+        cut[index] = octets[index]
+    }
+    std.sys.Ipv6Addr.from_octets(cut).text()
 }

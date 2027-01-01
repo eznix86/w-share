@@ -3,7 +3,7 @@ Package {
     caps: [.Net]
     ffi: Ffi {}
     deps: [
-        Dep { name: "access", caps: [] }
+        Dep { name: "networks", caps: [] }
         Dep { name: "listening", caps: [.Net] }
     ]
 }

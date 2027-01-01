@@ -35,5 +35,5 @@ test "every option that a command help lists is completed for that command" {
     }
 
     assert missing.is_empty()
-    assert checked == 6u64
+    assert checked == 7u64
 }

@@ -9,7 +9,7 @@ _w_share_completion() {
   commands="version serve http share config update uninstall completion help"
 
   case "$prev" in
-    --auth|--client-ip-header|--domain|--host-header|--name|--port|--server)
+    --auth|--client-ip-header|--domain|--host-header|--name|--port|--server|--trusted-proxy)
       return 0
       ;;
   esac
@@ -19,7 +19,7 @@ _w_share_completion() {
       options="--json --text --help"
       ;;
     serve)
-      options="--domain --port --client-ip-header --help"
+      options="--domain --port --client-ip-header --trusted-proxy --help"
       ;;
     http|share)
       options="--auth --host-header --name --qr --server --help"

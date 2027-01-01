@@ -109,6 +109,7 @@ export type ChildProgram = {
   child: Bun.Subprocess<"pipe", "pipe", "pipe">;
   output: () => string;
   stdout: () => string;
+  terminate: () => Promise<void>;
   stop: () => Promise<void>;
 };
 
@@ -145,6 +146,11 @@ export function startProgram(command: string[], env: Record<string, string>): Ch
     child,
     output: () => tail,
     stdout: () => written,
+    async terminate() {
+      child.kill("SIGTERM");
+      await withDeadline(child.exited, `process ${child.pid} to end after SIGTERM`);
+      children.delete(child);
+    },
     async stop() {
       child.kill("SIGKILL");
       await withDeadline(child.exited, `process ${child.pid} to exit`);
@@ -160,17 +166,24 @@ export type ServerUnderTest = {
   wsUrl: string;
   hostOf: (name: string) => string;
   stdout: () => string;
+  terminate: () => Promise<void>;
   stop: () => Promise<void>;
 };
 
-export async function spawnServer(): Promise<ServerUnderTest> {
+export type ServerOptions = { args?: string[]; port?: number };
+
+export async function spawnServer(options: ServerOptions = {}): Promise<ServerUnderTest> {
   const command = (process.env.W_SHARE_E2E_SERVER ?? "bun run index.ts serve").split(" ").filter(Boolean);
   let failure = "";
 
-  for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
-    const port = await freePort();
+  const attempts = options.port === undefined ? START_ATTEMPTS : 1;
+
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const port = options.port ?? (await freePort());
     const domain = `e2e-${randomBytes(4).toString("hex")}.test`;
-    const program = startProgram([...command, "--domain", domain, "--port", String(port)], { W_SHARE_TOKEN: TOKEN });
+    const program = startProgram([...command, "--domain", domain, "--port", String(port), ...(options.args ?? [])], {
+      W_SHARE_TOKEN: TOKEN,
+    });
 
     try {
       await waitFor(
@@ -190,6 +203,7 @@ export async function spawnServer(): Promise<ServerUnderTest> {
         wsUrl: `ws://127.0.0.1:${port}`,
         hostOf: (name) => `${name}.${domain}`,
         stdout: program.stdout,
+        terminate: () => program.terminate(),
         stop: () => program.stop(),
       };
     }

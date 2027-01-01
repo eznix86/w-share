@@ -11,9 +11,9 @@ pub fn serve(move settings: Settings, limits: Limits) needs { std.sys.Net, std.s
 
 priv fn run_until_signalled(move settings: Settings, limits: Limits) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, Peers, logsink.LogSink } fails { ServeError, std.sys.IoError } {
     let listening = listen_on(settings.port)?
-    let Settings { domain, client_ip, token, log_level, .. } = move settings
+    let Settings { domain, client_ip, trusted_proxies, token, log_level, .. } = move settings
     let served: str = domain.clone()
-    provide { Sessions.Engine(engine.Settings { token: move token, domain: move domain, client_ip: move client_ip }) } {
+    provide { Sessions.Engine(engine.Settings { token: move token, domain: move domain, client_ip: move client_ip, trusted_proxies: move trusted_proxies }) } {
         let server = open_server(move listening, limits, served, log_level)?
         defer close_server(move server)
         while turn(mut server)? {}

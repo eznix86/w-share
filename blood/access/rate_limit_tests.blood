@@ -115,24 +115,6 @@ test "a reset client is allowed at once" {
     assert again
 }
 
-test "pruning removes a window on the instant it ends" {
-    let limiter = limiter_of(1u64, 100u64)
-    let _ = limiter.allow(ClientKey.of("a"), 0u64)
-
-    limiter.prune(100u64)
-
-    assert limiter.tracked() == 0u64
-}
-
-test "pruning keeps a window that is still open" {
-    let limiter = limiter_of(1u64, 100u64)
-    let _ = limiter.allow(ClientKey.of("a"), 0u64)
-
-    limiter.prune(99u64)
-
-    assert limiter.tracked() == 1u64
-}
-
 test "the ten thousandth client is tracked" {
     let limiter = limiter_of(1u64, 100u64)
     fill(mut limiter, 9_999u64, 0u64)
@@ -142,22 +124,27 @@ test "the ten thousandth client is tracked" {
     assert last
 }
 
-test "a new client is refused when the limiter is full" {
+test "a full limiter gives up its oldest client for a new one" {
     let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 10_000u64, 0u64)
+    let _ = limiter.allow(ClientKey.of("oldest"), 0u64)
+    fill(mut limiter, 9_999u64, 1u64)
 
-    let extra = limiter.allow(ClientKey.of("extra"), 0u64)
+    let extra = limiter.allow(ClientKey.of("extra"), 2u64)
+    let forgotten = limiter.allow(ClientKey.of("oldest"), 3u64)
 
-    assert !extra
+    assert extra && forgotten
+    assert limiter.tracked() == 10_000u64
 }
 
-test "a refused client is not tracked" {
+test "a full limiter keeps the clients that are not the oldest" {
     let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 10_000u64, 0u64)
+    let _ = limiter.allow(ClientKey.of("oldest"), 0u64)
+    let _ = limiter.allow(ClientKey.of("second"), 1u64)
+    fill(mut limiter, 9_998u64, 2u64)
 
-    let _ = limiter.allow(ClientKey.of("extra"), 0u64)
+    let _ = limiter.allow(ClientKey.of("extra"), 3u64)
 
-    assert limiter.tracked() == 10_000u64
+    assert !limiter.allow(ClientKey.of("second"), 4u64)
 }
 
 test "a tracked client is still served when the limiter is full" {
@@ -169,89 +156,16 @@ test "a tracked client is still served when the limiter is full" {
     assert known
 }
 
-test "a full limiter makes room from windows that ended" {
-    let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 10_000u64, 0u64)
-
-    let extra = limiter.allow(ClientKey.of("extra"), 100u64)
-
-    assert extra
-}
-
-test "making room drops every window that ended" {
-    let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 10_000u64, 0u64)
-
-    let _ = limiter.allow(ClientKey.of("extra"), 100u64)
-
-    assert limiter.tracked() == 1u64
-}
-
-test "a window opened after the clock went back is still found when full" {
-    let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 9_999u64, 1_000u64)
-    let _ = limiter.allow(ClientKey.of("earlier"), 0u64)
-
-    let extra = limiter.allow(ClientKey.of("extra"), 100u64)
-
-    assert extra
-}
-
-test "a full limiter makes room again for windows that end later" {
+test "a window opened again counts as new when the limiter is full" {
     let limiter = limiter_of(1u64, 100u64)
     let _ = limiter.allow(ClientKey.of("first"), 0u64)
-    fill(mut limiter, 9_999u64, 50u64)
-    let _ = limiter.allow(ClientKey.of("second"), 100u64)
+    let _ = limiter.allow(ClientKey.of("second"), 50u64)
+    let _ = limiter.allow(ClientKey.of("first"), 100u64)
+    fill(mut limiter, 9_998u64, 110u64)
 
-    let third = limiter.allow(ClientKey.of("third"), 150u64)
+    let _ = limiter.allow(ClientKey.of("extra"), 120u64)
 
-    assert third
-}
-
-test "a full limiter still makes room after the earliest client was reset" {
-    let limiter = limiter_of(1u64, 100u64)
-    let _ = limiter.allow(ClientKey.of("first"), 0u64)
-    fill(mut limiter, 9_999u64, 50u64)
-    limiter.reset(ClientKey.of("first"))
-    let _ = limiter.allow(ClientKey.of("second"), 60u64)
-    let _ = limiter.allow(ClientKey.of("early"), 100u64)
-
-    let late = limiter.allow(ClientKey.of("late"), 150u64)
-
-    assert late
-}
-
-test "a full limiter still makes room after a prune" {
-    let limiter = limiter_of(1u64, 100u64)
-    let _ = limiter.allow(ClientKey.of("first"), 0u64)
-    fill(mut limiter, 9_999u64, 50u64)
-    limiter.prune(100u64)
-    let _ = limiter.allow(ClientKey.of("second"), 100u64)
-
-    let third = limiter.allow(ClientKey.of("third"), 150u64)
-
-    assert third
-}
-
-test "a full limiter does not look for ended windows before the remembered end" {
-    let limiter = limiter_of(1u64, 100u64)
-    fill(mut limiter, 10_000u64, 0u64)
-    limiter.earliest_end_ns = 200u64
-
-    let extra = limiter.allow(ClientKey.of("extra"), 199u64)
-
-    assert !extra
-}
-
-test "pruning remembers the earliest end of the windows that stay" {
-    let limiter = limiter_of(1u64, 100u64)
-    let _ = limiter.allow(ClientKey.of("a"), 0u64)
-    let _ = limiter.allow(ClientKey.of("b"), 70u64)
-    let _ = limiter.allow(ClientKey.of("c"), 40u64)
-
-    limiter.prune(100u64)
-
-    assert limiter.earliest_end_ns == 140u64
+    assert !limiter.allow(ClientKey.of("first"), 121u64)
 }
 
 test "addresses in one ipv6 network share a limit" {

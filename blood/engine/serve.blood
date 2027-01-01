@@ -28,7 +28,7 @@ priv fn serve(mut engine: Engine, mut turn: Turn, serial: u64, peer: Option<std.
 priv fn visit_of(engine: Engine, peer: Option<std.sys.IpAddr>, move request: http1.server.Request) -> Visit {
     let raw = [protocol.Header { name: header.name.clone(), value: header.value.clone() } for header in request.headers]
     let headers = routing.combined_headers(raw)
-    let client_ip = access.client_ip(peer, headers, engine.settings.client_ip)
+    let client_ip = access.client_ip(peer, headers, engine.settings.client_ip, engine.settings.trusted_proxies)
     let path = path_of(request.target)
     let framing = answers.framing_of(request)
     Visit { request, headers, client_ip, path, framing }

@@ -7,9 +7,11 @@ priv fn close_server(move server: Server) needs { Sessions, std.sys.Net, std.sys
     }
     let Server { listener, poller, signals, table, log, .. } = move server
     close_listener(move listener)
-    close_poller(mut poller, mut log)
     close_signals(move signals, mut log)
+    drain_log(mut poller, mut log)
+    close_poller(mut poller, mut log)
     flush_log(mut log)
+    warn_of_unwritten(log)
     table.discard()
 }
 
