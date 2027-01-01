@@ -32,7 +32,7 @@ const SOURCE = `
         socket.once("drain", () => socket.resume());
       }
     });
-    if (behaviour === "greet") socket.end(payload);
+    if (behaviour === "greet") setImmediate(() => socket.end(payload));
     if (behaviour === "hold") socket.write(payload);
     if (behaviour === "endLater") setTimeout(() => socket.end(payload), 1000);
     if (behaviour === "deaf") socket.pause();
