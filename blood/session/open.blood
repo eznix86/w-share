@@ -2,11 +2,19 @@ namespace session
 
 priv const NANOS_PER_MILLI: u64 = 1_000_000u64
 
+priv const GATEWAY_TIMEOUT_STATUS: u16 = 504u16
+
 priv struct Call {
     method: str,
     path: str,
     body_bytes: u64,
     started_ns: u64,
+}
+
+priv struct Waiting {
+    id: protocol.RequestId,
+    outcome: local_call.Outcome,
+    ended: Moment,
 }
 
 @derive(std.Eq, Copy)
@@ -19,10 +27,11 @@ struct Open {
     calls: Map<str, Call>,
     streams: Set<str>,
     complaint: Complaint,
+    waiting: Vec<Waiting>,
 }
 
 fn Open.new() -> Open {
-    Open { calls: Map.new(), streams: Set.new(), complaint: .Unshown }
+    Open { calls: Map.new(), streams: Set.new(), complaint: .Unshown, waiting: [] }
 }
 
 fn Open.ended(open: Open) -> Vec<Step> {
@@ -46,13 +55,64 @@ fn Open.from_server(mut open: Open, settings: Settings, move message: protocol.S
     }
 }
 
-fn Open.call_ended(mut open: Open, target: addresses.Target, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+fn Open.call_ended(mut open: Open, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) {
+    let .Some(call) = open.calls.remove(id) else { return }
+    if !open.is_waiting(id) {
+        call.body_bytes = 0u64
+        open.waiting.push(Waiting { id: id.clone(), outcome: move outcome, ended: moment })
+    }
+    open.calls.insert(key_of(id), move call)
+}
+
+fn Open.is_waiting(open: Open, id: protocol.RequestId) -> bool {
+    let wanted = key_of(id)
+    for waiting in open.waiting {
+        if key_of(waiting.id) == wanted { return true }
+    }
+    false
+}
+
+fn Open.next_answer(mut open: Open, target: addresses.Target) -> Vec<Step> {
+    let .Some(waiting) = oldest(mut open.waiting) else { return [] }
+    let Waiting { id, outcome, ended } = move waiting
     let .Some(call) = open.calls.remove(id) else { return [] }
     let response = match move outcome {
         .Received { response } => local_answer.local_answer(local_answer.Asked { id: id.clone(), method: call.method.clone() }, target, move response)
         .Failed { failure } => local_answer.failure_answer(id, failure, target)
     }
-    [answered(call, move response, moment)]
+    [answered(call, move response, ended)]
+}
+
+fn Open.drop_late_answers(mut open: Open, palette: style.Palette, now_ns: u64) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    let all = std.mem.replace(mut open.waiting, [])
+    for waiting in move all {
+        let .Some(call) = open.calls.remove(waiting.id) else { continue }
+        if now_ns.saturating_sub(call.started_ns) < protocol.REQUEST_TIMEOUT_NS {
+            open.calls.insert(key_of(waiting.id), move call)
+            open.waiting.push(move waiting)
+            continue
+        }
+        steps.push(given_up(call, waiting.ended, palette))
+    }
+    steps
+}
+
+priv fn oldest(mut waiting: Vec<Waiting>) -> Option<Waiting> {
+    try { .Some(waiting.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn given_up(call: Call, ended: Moment, palette: style.Palette) -> Step {
+    let finished = request_line.Finished {
+        at: ended.at,
+        method: call.method.clone(),
+        path: call.path.clone(),
+        status: protocol.HttpStatus(GATEWAY_TIMEOUT_STATUS),
+        duration_ms: ended.now_ns.saturating_sub(call.started_ns) / NANOS_PER_MILLI,
+        body_bytes: 0u64,
+    }
+    let line = request_line.write(finished, palette)
+    .Show { text: "$line\n" }
 }
 
 fn Open.is_taken(open: Open, id: protocol.RequestId) -> bool {

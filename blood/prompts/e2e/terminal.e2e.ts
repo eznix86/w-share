@@ -161,7 +161,9 @@ describe("the setup of the client in a terminal", () => {
     expect(session.shown()).toContain("Saved config to");
   }, 30_000);
 
-  for (const [key, name, shown] of [["\u0003", "Ctrl-C", /exit 130/], ["\u0004", "Ctrl-D", /Cancelled/]] as const) {
+  const ctrlCOnDevTty = process.platform === "darwin" ? /exit 130/ : /Cancelled\r\nexit 0/;
+
+  for (const [key, name, shown] of [["\u0003", "Ctrl-C", ctrlCOnDevTty], ["\u0004", "Ctrl-D", /Cancelled/]] as const) {
     test(`is left with ${name} when reading from /dev/tty`, async () => {
       const session = open(probe, "setup", "</dev/tty");
       await session.until(/server URL \(/);

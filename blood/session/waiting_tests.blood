@@ -1,0 +1,99 @@
+namespace session
+
+priv const SECOND_MS: u64 = 1_000u64
+
+priv fn one_waiting(limits: Limits, ended_ms: u64) -> Session {
+    let session = started(limits)
+    let _ = session.from_link(request("a", "/one"), moment(0u64))
+    session.call_ended(id("a"), received("hello"), moment(ended_ms))
+    session
+}
+
+test "an answer that waited 30 seconds is not sent and its line says 504" {
+    let session = one_waiting(Limits { calls: 1u64 }, 12u64)
+
+    let dropped = session.drop_late_answers(moment(30u64 * SECOND_MS).now_ns)
+    let later = session.from_link(request("b", "/two"), moment(30u64 * SECOND_MS))
+
+    assert kinds(dropped) == ["show"]
+    assert shown(dropped).starts_with("01:02:03 GET    /one ")
+    assert shown(dropped).ends_with("504   12ms error\n")
+    assert !session.has_waiting_answers()
+    assert session.next_answer().len() == 0u64
+    assert kinds(later) == ["start call b /two"]
+    assert kinds(ended_call(mut session, id("b"), received("x"), moment(30u64 * SECOND_MS))) == ["send response b 200"]
+}
+
+test "an answer that waited 29 seconds is sent with the time the local site took" {
+    provide { masks.Masks.Counting } {
+        let session = one_waiting(Limits {}, 12u64)
+        let link = linked(server_link.Limits {})
+
+        let dropped = session.drop_late_answers(moment(29u64 * SECOND_MS).now_ns)
+        let answer = session.next_answer()
+        let answered = kinds(answer)
+        let lines = delivered(mut session, mut link, move answer)
+
+        assert dropped.len() == 0u64
+        assert answered == ["send response a 200"]
+        assert shown(lines).ends_with("200   12ms 5b\n")
+    }
+}
+
+test "only the late ones of the waiting answers are dropped" {
+    let session = started(Limits {})
+    let _ = session.from_link(request("old", "/old"), moment(0u64))
+    let _ = session.from_link(request("young", "/young"), moment(SECOND_MS))
+    session.call_ended(id("young"), received(""), moment(SECOND_MS))
+    session.call_ended(id("old"), received(""), moment(SECOND_MS))
+
+    let dropped = session.drop_late_answers(moment(30u64 * SECOND_MS).now_ns)
+
+    assert dropped.len() == 1u64
+    assert shown(dropped).contains(" /old ")
+    assert kinds(session.next_answer()) == ["send response young 200"]
+}
+
+test "a call that still runs after 30 seconds is not dropped" {
+    let session = started(Limits {})
+    let _ = session.from_link(request("a", "/one"), moment(0u64))
+
+    let dropped = session.drop_late_answers(moment(31u64 * SECOND_MS).now_ns)
+
+    assert dropped.len() == 0u64
+    assert kinds(ended_call(mut session, id("a"), received(""), moment(31u64 * SECOND_MS))) == ["send response a 200"]
+}
+
+test "a waiting answer gives its body bytes back and keeps its place" {
+    let session = started(Limits { calls: 2u64, body_bytes: 10u64 })
+    let _ = session.from_link(upload("a", 10u64), moment(0u64))
+    session.call_ended(id("a"), received(""), moment(1u64))
+
+    let second = session.from_link(upload("b", 10u64), moment(2u64))
+    let third = session.from_link(request("c", "/c"), moment(2u64))
+    let again = session.from_link(request("a", "/a"), moment(2u64))
+
+    assert kinds(second) == ["start call b /up"]
+    assert kinds(third) == ["send response c 503"]
+    assert again.len() == 0u64
+}
+
+test "a call that ended twice has one waiting answer" {
+    let session = one_waiting(Limits {}, 1u64)
+    session.call_ended(id("a"), received("again"), moment(2u64))
+
+    let first = session.next_answer()
+
+    assert kinds(first) == ["send response a 200"]
+    assert !session.has_waiting_answers()
+}
+
+test "the end of the link forgets the waiting answers" {
+    let session = one_waiting(Limits {}, 1u64)
+
+    let steps = session.link_ended()
+
+    assert kinds(steps) == ["end call a"]
+    assert !session.has_waiting_answers()
+    assert session.next_answer().len() == 0u64
+}

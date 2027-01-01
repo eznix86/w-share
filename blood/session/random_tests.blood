@@ -39,7 +39,7 @@ test "every started call is answered or ended exactly once and both kinds stay w
                 1u64 => session.from_link(proxy_open(name), moment(0u64))
                 2u64 => session.from_link(proxy_text(name), moment(0u64))
                 3u64 => session.from_link(proxy_close(name), moment(0u64))
-                4u64 => session.call_ended(id(name), received("x"), moment(1u64))
+                4u64 => ended_call(mut session, id(name), received("x"), moment(1u64))
                 5u64 => {
                     let last = session.stream_ended(id(name), [.ProxyData { id: id(name), kind: .Text, data: Vec.filled(random.below(900u64), 97u8) }])
                     let _ = record.streams.remove(name)

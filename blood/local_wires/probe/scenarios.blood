@@ -104,7 +104,8 @@ priv fn deaf(mut probe: Probe)
     open_streams(mut probe, DEAF_STREAMS)?
     let text: str = ""
     for _ in 0u64..65_536u64 { text.push_byte('x') }
-    for _ in 0u64..30u64 {
+    for turn in 0u64..400u64 {
+        if probe.shed > 0u64 && turn >= 30u64 { break }
         to_every_stream(mut probe, DEAF_STREAMS, text)
         probe.read_said()
         probe.most_waiting = std.num.max(probe.most_waiting, probe.wires.waiting_bytes())

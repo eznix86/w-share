@@ -198,7 +198,7 @@ What the Blood client's request, answer and address packages do differently from
 | Server message before the registration | Handled | Skipped |
 | Requests and WebSockets at once | No limit | 250 requests, then 503. 1,000 WebSockets, then close 1013 |
 | Request bodies of the open requests | No limit | At most 256 MiB together, above it 503 |
-| Output that the server does not take | Kept without limit | At most 128 MiB wait for the tunnel. An answer without room is replaced by a small 503, a WebSocket is closed with 1013. The last 1 MiB is kept for pings, pongs, closes and these 503. The tunnel stays. The request line shows what the visitor got, and there is no line when nothing could be queued |
+| Output that the server does not take | Kept without limit | At most 128 MiB wait for the tunnel. The answers of local requests wait in the client while 32 MiB or more wait. An answer whose request is 30 seconds old is dropped with a 504 line, because the server gave up on it. An answer that still has no room is replaced by a small 503, a WebSocket is closed with 1013. The last 1 MiB is kept for pings, pongs, closes and these 503. The tunnel stays. The request line shows what the visitor got, and there is no line when nothing could be queued |
 | Message from the server | No limit of its own | At most 24 MiB, so that a visitor message of 16 MiB from an old Bun server fits as base64. Messages to the server stay at 16 MiB |
 | Tunnel message while there is no registered link | Handled | Starts nothing |
 | `close` of the link | Not applicable | Every end after it is a stop, never a reason to connect again |

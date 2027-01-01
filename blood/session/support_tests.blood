@@ -99,6 +99,11 @@ priv fn received(body: str) -> local_call.Outcome {
     .Received { response: http1.client.Received { status: 200u16, version: .Http11, headers: [], body: std.bytes.of_str(body), content_length: .None } }
 }
 
+priv fn ended_call(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+    session.call_ended(id, move outcome, moment)
+    session.next_answer()
+}
+
 priv fn kinds(steps: Vec<Step>) -> Vec<str> {
     [kind(step) for step in steps]
 }

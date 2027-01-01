@@ -12,7 +12,7 @@ type Session = {
 function onAControllingTerminal(command: string[]): string[] {
   if (Bun.which("python3")) return ["python3", "-I", "-c", "import pty, sys; pty.spawn(sys.argv[1:])", ...command];
   const quoted = command.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
-  return ["script", "-qfc", quoted, "/dev/null"];
+  return ["script", "-qfc", `exec ${quoted}`, "/dev/null"];
 }
 
 const MACOS_PENDING_INPUT = 0x20000000;

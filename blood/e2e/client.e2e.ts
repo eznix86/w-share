@@ -191,9 +191,11 @@ describe.each([
 
   test("250 requests at once are all held by the local site and answered", async () => {
     const held: Array<() => void> = [];
+    let arrived = 0;
     const upstream = site((request) => {
       return new Promise<Response>((resolve) => {
         held.push(() => resolve(new Response(new URL(request.url).pathname)));
+        arrived += 1;
 
         if (held.length === 250) {
           held.splice(0).forEach((release) => release());
@@ -204,7 +206,8 @@ describe.each([
 
     const answers = await Promise.all(
       Array.from({ length: 250 }, async (_, index) => {
-        await Bun.sleep(Math.floor(index / 50) * 20);
+        const earlier = Math.floor(index / 50) * 50;
+        await waitFor(() => arrived >= earlier, `the first ${earlier} requests at the local site`);
 
         return textOf(await visit(name, `/n${index}`));
       }),
@@ -613,11 +616,18 @@ describe("one slow part does not stop the others", () => {
   test("a server that stops reading is waited for and every answer arrives", async () => {
     const body = patternedBytes(8 * MIB);
     let asked = 0;
-    const upstream = site(() => {
+    let handedOver = 0;
+    const counting = createHttpSite((_, response) => {
       asked += 1;
-      return new Response(body);
+      response.end(body, () => (handedOver += 1));
     });
-    const { client, tunnel } = await online([`:${upstream.port}`]);
+
+    await new Promise<void>((resolve) => counting.listen(0, "127.0.0.1", resolve));
+    closed.push(() => {
+      counting.closeAllConnections();
+      counting.close();
+    });
+    const { client, tunnel } = await online([`:${(counting.address() as { port: number }).port}`]);
 
     tunnel.socket.pause();
 
@@ -629,13 +639,68 @@ describe("one slow part does not stop the others", () => {
     await waitFor(() => asked === 24, "the local site to get every request");
     await Bun.sleep(1_000);
     const running = client.child.exitCode === null;
+    const takenWhileStopped = handedOver;
     tunnel.socket.resume();
     const answers = await Promise.all(Array.from({ length: 24 }, (_, index) => answerOf(tunnel, `big${index}`)));
 
     expect(running).toBeTrue();
+    expect(takenWhileStopped).toBeLessThan(12);
     expect(answers.map((answer) => answer.status)).toEqual(Array(24).fill(200));
     expect(answers.every((answer) => digest(Buffer.from(answer.bodyBase64 as string, "base64")) === digest(body))).toBeTrue();
   });
+
+  test("answers that end at the same moment all arrive when the server takes them slowly", async () => {
+    const body = patternedBytes(8 * MIB);
+    const lastBytes: Array<() => void> = [];
+    let sent = 0;
+    const together = createHttpSite((_, response) => {
+      response.writeHead(200, { "content-length": body.length });
+      response.write(body.subarray(0, -1), () => (sent += 1));
+      lastBytes.push(() => response.end(body.subarray(-1)));
+    });
+
+    await new Promise<void>((resolve) => together.listen(0, "127.0.0.1", resolve));
+    closed.push(() => {
+      together.closeAllConnections();
+      together.close();
+    });
+    const { tunnel } = await online([`:${(together.address() as { port: number }).port}`]);
+
+    tunnel.socket.pause();
+    tunnel.send(...Array.from({ length: 24 }, (_, index) => request(`big${index}`, "/big")));
+    await waitFor(() => sent === 24, "the client to take all but the last bytes");
+    await Bun.sleep(500);
+    lastBytes.forEach((release) => release());
+    await Bun.sleep(1_000);
+    tunnel.socket.resume();
+    const answers = await Promise.all(Array.from({ length: 24 }, (_, index) => answerOf(tunnel, `big${index}`)));
+
+    expect(answers.map((answer) => answer.status)).toEqual(Array(24).fill(200));
+    expect(answers.every((answer) => digest(Buffer.from(answer.bodyBase64 as string, "base64")) === digest(body))).toBeTrue();
+  });
+
+  test("Ctrl-C with answers that wait for the server ends the client in the normal way", async () => {
+    const body = patternedBytes(8 * MIB);
+    let handedOver = 0;
+    const counting = createHttpSite((_, response) => response.end(body, () => (handedOver += 1)));
+
+    await new Promise<void>((resolve) => counting.listen(0, "127.0.0.1", resolve));
+    closed.push(() => {
+      counting.closeAllConnections();
+      counting.close();
+    });
+    const { client, tunnel } = await online([`:${(counting.address() as { port: number }).port}`]);
+
+    tunnel.socket.pause();
+    tunnel.send(...Array.from({ length: 6 }, (_, index) => request(`big${index}`, "/big")));
+    await waitFor(() => handedOver === 6, "the client to take the answers");
+    await Bun.sleep(500);
+    const result = await ended(client, "SIGINT");
+
+    expect(result.code).toBe(130);
+    expect(result.ms).toBeLessThan(7_000);
+    await waitFor(() => client.stdout().includes("Disconnected"), "the last line");
+  }, 30_000);
 
   test("Ctrl-C ends a client whose server stopped reading", async () => {
     const upstream = site(() => new Response(patternedBytes(8 * MIB)));

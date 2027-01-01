@@ -67,7 +67,7 @@ test "the end of the link ends every call and stream once" {
 
     let steps = session.link_ended()
     let again = session.link_ended()
-    let late = session.call_ended(id("a"), received("x"), moment(1u64))
+    let late = ended_call(mut session, id("a"), received("x"), moment(1u64))
 
     assert kinds(steps) == ["end call a", "end stream s"]
     assert again.len() + late.len() == 0u64

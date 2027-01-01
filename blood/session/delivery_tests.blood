@@ -18,7 +18,7 @@ test "an answer without room reaches the visitor as 503 and the line says so" {
         let link = linked(full_but_reserve())
         let _ = session.from_link(request("a", "/one"), moment(0u64))
 
-        let ended = session.call_ended(id("a"), received("a body that does not fit beside the reserve, a body that does not fit beside the reserve, a body that does not fit beside the reserve"), moment(12u64))
+        let ended = ended_call(mut session, id("a"), received("a body that does not fit beside the reserve, a body that does not fit beside the reserve, a body that does not fit beside the reserve"), moment(12u64))
         let steps = delivered(mut session, mut link, move ended)
         let wire = text_sent(written(mut link))
 
@@ -66,7 +66,7 @@ test "a link that is not open gets nothing and no line" {
         let session = started(Limits {})
         let link = linked(server_link.Limits {})
         let _ = session.from_link(request("a", "/one"), moment(0u64))
-        let ended = session.call_ended(id("a"), received("x"), moment(1u64))
+        let ended = ended_call(mut session, id("a"), received("x"), moment(1u64))
         link.connection_lost()
 
         let steps = delivered(mut session, mut link, move ended)

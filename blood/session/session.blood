@@ -32,11 +32,36 @@ pub fn Session.from_link(mut session: Session, move event: server_link.LinkEvent
     }
 }
 
-pub fn Session.call_ended(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) -> Vec<Step> {
+pub fn Session.call_ended(mut session: Session, id: protocol.RequestId, move outcome: local_call.Outcome, moment: Moment) {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => ()
+        .Online { open } => {
+            open.call_ended(id, move outcome, moment)
+            session.tunnel = .Online { open }
+        }
+    }
+}
+
+pub fn Session.has_waiting_answers(session: Session) -> bool {
+    session.tunnel is .Online { open } && !open.waiting.is_empty()
+}
+
+pub fn Session.next_answer(mut session: Session) -> Vec<Step> {
     match move std.mem.replace(mut session.tunnel, .Offline) {
         .Offline => []
         .Online { open } => {
-            let steps = open.call_ended(session.settings.site.target, id, move outcome, moment)
+            let steps = open.next_answer(session.settings.site.target)
+            session.tunnel = .Online { open }
+            steps
+        }
+    }
+}
+
+pub fn Session.drop_late_answers(mut session: Session, now_ns: u64) -> Vec<Step> {
+    match move std.mem.replace(mut session.tunnel, .Offline) {
+        .Offline => []
+        .Online { open } => {
+            let steps = open.drop_late_answers(session.settings.palette, now_ns)
             session.tunnel = .Online { open }
             steps
         }

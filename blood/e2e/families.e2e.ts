@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Browser } from "./browser.ts";
-import { judgesBunServer, spawnServer, TEST_TIMEOUT_MS, TOKEN, uniqueName, type ServerUnderTest } from "./harness.ts";
+import { judgesBunServer, spawnServer, TEST_TIMEOUT_MS, TOKEN, uniqueName, waitFor, type ServerUnderTest } from "./harness.ts";
 import { RawConnection, requestText } from "./raw-http.ts";
 import { requestUpgrade } from "./raw-websocket.ts";
 import { FakeTunnel } from "./tunnel.ts";
@@ -104,7 +104,7 @@ describe("both families on one port", () => {
     }
 
     for (const { address } of FAMILIES) {
-      expect(server.stdout()).toContain(`"client_ip":"${address}"`);
+      await waitFor(() => server.stdout().includes(`"client_ip":"${address}"`), `the log line of ${address}`);
     }
     expect(server.stdout()).not.toContain("::ffff:");
   });
@@ -133,7 +133,7 @@ describe.skipIf(judgesBunServer)("limits over ::1 and over 127.0.0.1", () => {
 
     expect([...network, ...addresses]).toEqual(Array(2 * UPGRADES_PER_MINUTE).fill(101));
     expect([sameNetwork, nextNetwork, nextAddress]).toEqual([429, 101, 101]);
-    expect(server.stdout()).toContain(`"client_ip":"${ipv6.client(200)}"`);
+    await waitFor(() => server.stdout().includes(`"client_ip":"${ipv6.client(200)}"`), "the log line of the /64 address");
   });
 
   for (const family of FAMILIES) {

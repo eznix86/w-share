@@ -63,6 +63,13 @@ priv fn push(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.Unchec
     Job { spec: move spec, line: move next, attempt: move attempt, token, sent: sent + accepted, received, same, refused: refused || failed_write }
 }
 
+priv fn push_until_refused(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let before = job.sent
+    let pushed = push(move job)
+    if pushed.sent == before || pushed.line.unsent() > 0u64 { return move pushed }
+    push_until_refused(move pushed)
+}
+
 priv fn finish_when_due(move job: Job) -> Job needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let phase = job.line.phase()
     let after_sending = job.spec.finish_when_sent && phase is .Open && job.sent >= job.spec.send
@@ -131,7 +138,7 @@ priv fn step(
         .None => move line
     }
     let moved = Job { spec: move spec, line: move advanced, attempt: move attempt, token, sent, received, same, refused }
-    let written = finish_when_due(push(move moved))
+    let written = finish_when_due(push_until_refused(move moved))
     if written.line.phase() is .Finished {
         finish(move written, "finished")
         return .Finished

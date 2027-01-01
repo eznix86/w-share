@@ -14,8 +14,8 @@ test "an ended call is answered to the server and shown once" {
     let link = linked(server_link.Limits {})
     let _ = session.from_link(request("a", "/one"), moment(0u64))
 
-    let ended = session.call_ended(id("a"), received("hello"), moment(12u64))
-    let again = session.call_ended(id("a"), received("hello"), moment(13u64))
+    let ended = ended_call(mut session, id("a"), received("hello"), moment(12u64))
+    let again = ended_call(mut session, id("a"), received("hello"), moment(13u64))
     let answered = kinds(ended)
     let steps = delivered(mut session, mut link, move ended)
 
@@ -31,7 +31,7 @@ test "a failed call is answered with 502" {
     let session = started(Limits {})
     let _ = session.from_link(request("a", "/one"), moment(0u64))
 
-    let steps = session.call_ended(id("a"), .Failed { failure: .CannotConnect }, moment(1u64))
+    let steps = ended_call(mut session, id("a"), .Failed { failure: .CannotConnect }, moment(1u64))
 
     assert kinds(steps) == ["send response a 502"]
 }
@@ -44,7 +44,7 @@ test "an id used twice changes nothing for the first call" {
 
         let second = session.from_link(request("a", "/two"), moment(1u64))
         let stream = session.from_link(proxy_open("a"), moment(1u64))
-        let ended = session.call_ended(id("a"), received("x"), moment(2u64))
+        let ended = ended_call(mut session, id("a"), received("x"), moment(2u64))
         let steps = delivered(mut session, mut link, move ended)
 
         assert second.len() == 0u64
@@ -91,7 +91,7 @@ test "the busy answer says why" {
 test "an ended call frees its place" {
     let session = started(Limits { calls: 1u64 })
     let _ = session.from_link(request("a", "/a"), moment(0u64))
-    let _ = session.call_ended(id("a"), received(""), moment(1u64))
+    let _ = ended_call(mut session, id("a"), received(""), moment(1u64))
 
     let steps = session.from_link(request("b", "/b"), moment(2u64))
 
@@ -108,7 +108,7 @@ test "request bodies of open calls are limited together and an ended call gives 
     let first = session.from_link(upload("a", 6u64), moment(0u64))
     let second = session.from_link(upload("b", 5u64), moment(0u64))
     let third = session.from_link(upload("c", 4u64), moment(0u64))
-    let _ = session.call_ended(id("a"), received(""), moment(1u64))
+    let _ = ended_call(mut session, id("a"), received(""), moment(1u64))
     let fourth = session.from_link(upload("d", 6u64), moment(0u64))
 
     assert kinds(first) == ["start call a /up"]

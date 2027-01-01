@@ -63,6 +63,16 @@ suite() {
   inside /work "set -o pipefail; $1 bun run blood/e2e/run.ts $2 2>&1 | grep -E '\(fail\)|\(skip\)|error:|Expected|Received|^ *[0-9]+ (pass|skip|fail)|^Ran ' "
 }
 
+network() {
+  inside /work/blood 'status=0
+    for suite in */network.e2e.ts localtls/archives.e2e.ts; do
+      echo "$suite"
+      bun test "./$suite" >/tmp/network.log 2>&1 || status=1
+      grep -E "\(fail\)|\(skip\)|error:|Expected|Received|^ *[0-9]+ (pass|skip|fail)" /tmp/network.log
+    done
+    exit $status'
+}
+
 checks() {
   inside /work 'W_SHARE_E2E_SERVER="/tmp/w serve" bun run blood/e2e/linux/checks/run.ts'
 }
@@ -123,9 +133,10 @@ stage build build
 
 stage e2e-blood suite 'W_SHARE_E2E_SERVER="/tmp/w serve"' ''
 stage e2e-blood-slow suite 'W_SHARE_E2E_SERVER="/tmp/w serve"' --slow
+stage network network
 comparison e2e-bun-slow suite '' --slow
 stage runtime checks
 stage pid1 stop_as_pid_1
 
 [ ${#failed[@]} -eq 0 ] || abort "${failed[*]}"
-echo "LINUX OK: check, lint, test, build, e2e, runtime checks and process 1 stop passed in ${SECONDS}s. Bun comparison: $bun_summary"
+echo "LINUX OK: check, lint, test, build, e2e, network, runtime checks and process 1 stop passed in ${SECONDS}s. Bun comparison: $bun_summary"
