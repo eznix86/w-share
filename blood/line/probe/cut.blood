@@ -1,0 +1,15 @@
+namespace line_probe
+
+priv const SECOND_RECORD_LEAST: u64 = 13_000u64
+priv const SECOND_RECORD_MOST: u64 = 14_000u64
+
+layer CutSecondRecord: std.sys.Net needs { std.sys.Net } {
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let waiting = tx.len().saturating_sub(from)
+        if waiting >= SECOND_RECORD_LEAST && waiting <= SECOND_RECORD_MOST {
+            fail std.sys.io_of(std.os.ECONNRESET, "cut")
+        }
+        std.sys.Net.send_from(fd, tx, from)?
+    }
+    ..
+}

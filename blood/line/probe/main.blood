@@ -24,6 +24,10 @@ priv fn jobs_from(
             spec.deaf_until_refused = true
             spec.rule = spec.rule[1u64..spec.rule.len()].clone()
         }
+        if spec.rule.starts_with("=") {
+            spec.cut_second_record = true
+            spec.rule = spec.rule[1u64..spec.rule.len()].clone()
+        }
         let copies = if spec.rule.starts_with("*") { 50u64 } else { 1u64 }
         if copies > 1u64 { spec.rule = spec.rule[1u64..spec.rule.len()].clone() }
         for _ in 0u64..copies {
@@ -46,7 +50,12 @@ pub fn main() -> u8 fails { std.sys.IoError, tls.Error } {
     let .Some(local) = localtls.parse_local_name(args[1u64]) else { return 2u8 }
     let roots = std.sync.Shared.new<tls.TrustStore>(tls.TrustStore.from_pem(std.sys.Fs.read(args[0u64])?.view_of())?)
         provide { tls.awslc.Live, localtls.Live(local) } {
-            run(jobs_from(args, roots), roots)
+            let jobs = jobs_from(args, roots)
+            if args.len() > 2u64 && args[2u64].starts_with("=") {
+                provide { CutSecondRecord } { run(move jobs, roots) }
+            } else {
+                run(move jobs, roots)
+            }
         }
         std.sync.Shared.release<tls.TrustStore>(move roots)
         0u8

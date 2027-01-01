@@ -89,7 +89,7 @@ pub fn LocalStream.from_visitor(mut stream: LocalStream, move message: local_fra
 pub fn LocalStream.received(mut stream: LocalStream, bytes: [u8], now_ns: u64) needs { masks.Masks } {
     match move std.mem.replace(mut stream.stage, .Over) {
         .Opening { handshake, waiting, waiting_bytes } => {
-            handshake.received(bytes, now_ns)
+            handshake.received(bytes)
             match handshake.take_outcome() {
                 .None => stream.stage = .Opening { handshake, waiting, waiting_bytes }
                 .Some(outcome) => match move outcome {

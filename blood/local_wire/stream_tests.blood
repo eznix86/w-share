@@ -1,0 +1,140 @@
+namespace local_wire
+
+priv fn text(value: str) -> local_frames.FromVisitor {
+    .Data { kind: .Text, data: std.bytes.of_str(value) }
+}
+
+priv fn said(value: str) -> protocol.ClientMessage {
+    .ProxyData { id: protocol.RequestId("7"), kind: .Text, data: std.bytes.of_str(value) }
+}
+
+priv fn closed_without_code() -> protocol.ClientMessage {
+    .ProxyClose { id: protocol.RequestId("7"), code: .None, reason: .None }
+}
+
+priv fn send_bytes(peer: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
+    std.sys.Net.send(peer, bytes) ?? ()
+}
+
+priv fn read_by_site(peer: std.os.Fd) -> Vec<websocket.Event> needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try std.sys.Net.recv_upto(peer, mut got, 65_536u64) {
+            .Ok(n) => if n == 0u64 { break }
+            .Err(_) => break
+        }
+    }
+    let site = websocket.Connection.new(websocket.Limits { max_frame_bytes: 65_536u64, max_message_bytes: 65_536u64 })
+    site.receive(got.view_of())
+}
+
+test "a stream opens, carries messages both ways and stays open" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], stream(0u64), Limits {})
+        let polled = Polled.new()
+        wire.from_visitor(text("early"), SECOND)
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let opening = arrived(peer)
+        send(peer, SWITCH)
+        send_bytes(peer, websocket.encode_server_text("hello").view_of())
+
+        turns(mut wire, mut polled, 2u64)
+
+        let expected: Vec<websocket.Event> = [.Text("early")]
+        assert opening.starts_with("GET / HTTP/1.1\r\n")
+        assert read_by_site(peer) == expected
+        assert wire.take_messages() == [said("hello")]
+        assert !wire.is_over() && reads(mut wire, mut polled)
+        wire.close()
+        assert closed_by_wire(peer)
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a paused stream is not read and loses nothing" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], stream(0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        send(peer, SWITCH)
+        turn(mut wire, mut polled, SECOND)
+        wire.set_reading(.Paused)
+        send_bytes(peer, websocket.encode_server_text("later").view_of())
+
+        turns(mut wire, mut polled, 2u64)
+        let while_paused = wire.take_messages().len()
+        let wants = reads(mut wire, mut polled)
+        wire.set_reading(.Flowing)
+        turn(mut wire, mut polled, SECOND)
+
+        assert while_paused == 0u64 && !wants
+        assert wire.take_messages() == [said("later")]
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a close of the visitor reaches the site and the wire ends after the answer" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], stream(0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let _ = arrived(peer)
+        send(peer, SWITCH)
+        turn(mut wire, mut polled, SECOND)
+        wire.from_visitor(.Close { code: .Some(4000i64), reason: .None }, SECOND)
+        turn(mut wire, mut polled, SECOND)
+        let expected: Vec<websocket.Event> = [.Close(.Status { code: 4000u16, reason: "" })]
+        assert read_by_site(peer) == expected
+        send_bytes(peer, [0x88u8, 0x00u8])
+
+        turn(mut wire, mut polled, SECOND)
+
+        assert wire.take_messages() == [.ProxyClose { id: protocol.RequestId("7"), code: .Some(4000i64), reason: .Some("") }]
+        assert wire.is_over() && closed_by_wire(peer)
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a site that refuses the switch closes the stream" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], stream(0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let _ = arrived(peer)
+        send(peer, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+        turn(mut wire, mut polled, SECOND)
+
+        assert wire.take_messages() == [closed_without_code()]
+        assert wire.is_over() && closed_by_wire(peer)
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a stream with no site is closed" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let wire = started([local(8000u16)], stream(0u64), Limits {})
+        let polled = Polled.new()
+
+        turns(mut wire, mut polled, 3u64)
+
+        assert wire.take_messages() == [closed_without_code()]
+        assert wire.is_over()
+        wire.close()
+    }
+}

@@ -1,0 +1,73 @@
+namespace local_wire
+
+fn LocalWire.try_on(
+    mut wire: LocalWire,
+    move line: line.Line,
+    move dial: local_dial.Dial,
+    before: Securing,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    let securing = secured(before, line.phase(), now_ns, wire.limits.tls_ns)
+    match line.phase() {
+        .Connecting | .Handshake => {
+            wire.work.time_passed(now_ns)
+            let progress = wire.work.collect(mut wire.results)
+            if progress == .Running && limit_of(securing) is .Some(limit) && now_ns >= limit {
+                wire.try_next(move line, move dial, .TimedOut, shaken_ns(securing, now_ns), now_ns)
+            } else {
+                wire.become(.Trying { line: move line, dial: move dial, securing })
+                wire.settle(progress, now_ns)
+            }
+        }
+        .Closed { failure } => wire.try_next(move line, move dial, failure, shaken_ns(securing, now_ns), now_ns)
+        .Open | .Finishing | .Finished => {
+            let touched = false
+            let (after, lost) = wire.exchange(move line, mut touched, now_ns)
+            match move lost {
+                .Some(failure) => wire.try_next(move after, move dial, failure, shaken_ns(securing, now_ns), now_ns)
+                .None => {
+                    if touched {
+                        dial.release()
+                        wire.become(.Committed { line: move after })
+                    } else {
+                        wire.become(.Trying { line: move after, dial: move dial, securing })
+                    }
+                    let progress = wire.work.collect(mut wire.results)
+                    wire.settle(progress, now_ns)
+                }
+            }
+        }
+    }
+}
+
+fn LocalWire.try_next(
+    mut wire: LocalWire,
+    move line: line.Line,
+    move dial: local_dial.Dial,
+    failure: line_failure.Failure,
+    shaking_ns: u64,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    wire.shut(move line)
+    wire.work.time_passed(now_ns)
+    let progress = wire.work.collect(mut wire.results)
+    if progress != .Running {
+        dial.release()
+        wire.settle(progress, now_ns)
+        return
+    }
+    wire.take_up(dial.after(failure, shaking_ns, now_ns))
+}
+
+fn LocalWire.take_up(mut wire: LocalWire, move dialed: local_dial.Dialed) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    match move dialed {
+        .Started { line, dial, until_ns } => {
+            wire.socket.opened(line.raw_fd())
+            wire.become(.Trying { line: move line, dial: move dial, securing: .Connecting { until_ns } })
+        }
+        .GaveUp { failure } => {
+            wire.work.connection_failed(failure)
+            let _ = wire.work.collect(mut wire.results)
+        }
+    }
+}

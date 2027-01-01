@@ -304,3 +304,29 @@ test "a local line whose target is not local is closed by the refusing layer bef
         }
     }
 }
+
+priv layer CutAfterThree(whole: u64): std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        if a.len < whole { fail std.sys.io_of(std.os.ECONNRESET, "cut") }
+        std.sys.Net.send_vectored2(fd, a[0u64..3u64], b)?
+    }
+    ..
+}
+
+test "an error after some bytes were taken gives their number first and the failure with the next call" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing } {
+        let (line, peer) = open_pair()?
+        defer std.sys.Net.close_quiet(move peer)
+        provide { CutAfterThree(11u64) } {
+            let (sent, first) = line.write(b"hello world")
+            let (again, second) = sent.write(b"lo world")
+            let got = std.bytes.Bytes.new()
+            let arrived = std.sys.Net.recv_upto(peer, mut got, 64u64) ?? 0u64
+
+            assert accepted_count(first) == "accepted 3"
+            assert accepted_count(second) == "failed Failure.Reset"
+            assert arrived == 3u64 && got.view_of().eq(b"hel")
+            let _ = again.close()
+        }
+    }
+}

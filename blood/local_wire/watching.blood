@@ -1,0 +1,41 @@
+namespace local_wire
+
+pub fn LocalWire.watch(mut wire: LocalWire) -> socket_watch.Step {
+    let wanted: socket_watch.Wanted = match wire.wait() {
+        .Now => .AsBefore
+        .Ready { interest } => .Only { interest }
+        .Nothing => .Nothing
+    }
+    wire.socket.next(wanted)
+}
+
+pub fn LocalWire.due_ns(wire: LocalWire) -> Option<u64> {
+    if !wire.results.is_empty() { return .Some(0u64) }
+    if wire.link is .Closed { return .None }
+    if wire.wait() is .Now { return .Some(0u64) }
+    match wire.link {
+        .Trying { securing, .. } => {
+            let work = wire.work.due_ns()
+            match limit_of(securing) {
+                .Some(limit) => .Some(std.num.min(work ?? limit, limit))
+                .None => work
+            }
+        }
+        .Committed { .. } => wire.work.due_ns()
+        .Ending { until_ns, .. } => .Some(until_ns)
+        .Closed => .None
+    }
+}
+
+fn LocalWire.wait(wire: LocalWire) -> line.Wait {
+    match wire.link {
+        .Trying { line, .. } => if line.phase() is .Closed { .. } { .Now } else { line.interest(wire.want()) }
+        .Committed { line } => if line.phase() is .Closed { .. } && wire.reading is .Flowing { .Now } else { line.interest(wire.want()) }
+        .Ending { line, .. } => line.interest(line.Want { read: false, write: false })
+        .Closed => .Nothing
+    }
+}
+
+priv fn LocalWire.want(wire: LocalWire) -> line.Want {
+    line.Want { read: wire.reading is .Flowing, write: wire.work.unsent_len() > 0u64 }
+}

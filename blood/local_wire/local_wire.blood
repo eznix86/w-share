@@ -1,0 +1,133 @@
+namespace local_wire
+
+@derive(Copy)
+pub struct Limits {
+    pub turn_bytes: u64 = 262_144u64,
+    pub tls_ns: u64 = 10_000_000_000u64,
+    pub finish_ns: u64 = 5_000_000_000u64,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Reading {
+    Flowing
+    Paused
+}
+
+@derive(Copy)
+priv enum Securing {
+    Connecting { until_ns: u64 }
+    Shaking { since_ns: u64, until_ns: u64 }
+    Up { shaken_ns: u64 }
+}
+
+priv enum Link {
+    Trying { line: line.Line, dial: local_dial.Dial, securing: Securing }
+    Committed { line: line.Line }
+    Ending { line: line.Line, until_ns: u64 }
+    Closed
+}
+
+pub struct LocalWire {
+    priv link: Link,
+    priv work: local_work.Work,
+    priv results: local_work.Results,
+    priv reading: Reading,
+    priv socket: socket_watch.SocketWatch,
+    priv limits: Limits,
+}
+
+pub fn LocalWire.start(
+    move site: local_dial.Site,
+    move work: local_work.Work,
+    moment: local_dial.Moment,
+    limits: Limits,
+) -> LocalWire needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let results = local_work.Results.new()
+    let progress = work.collect(mut results)
+    let wire = LocalWire { link: .Closed, work: move work, results: move results, reading: .Flowing, socket: socket_watch.SocketWatch.new(), limits }
+    if progress == .Running {
+        wire.take_up(local_dial.start(move site, moment))
+    } else {
+        site.release()
+    }
+    wire
+}
+
+pub fn LocalWire.ready(
+    mut wire: LocalWire,
+    attempt: u64,
+    event: std.sys.PollEvent,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    if wire.socket.is_current(attempt) { wire.turn(.Some(event), now_ns) }
+}
+
+pub fn LocalWire.time_passed(
+    mut wire: LocalWire,
+    now_ns: u64,
+) needs { std.sys.Net, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    wire.turn(.None, now_ns)
+}
+
+pub fn LocalWire.from_visitor(
+    mut wire: LocalWire,
+    move message: local_frames.FromVisitor,
+    now_ns: u64,
+) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    if wire.link is .Ending { .. } | .Closed { return }
+    wire.work.from_visitor(move message, now_ns)
+    let progress = wire.work.collect(mut wire.results)
+    wire.settle(progress, now_ns)
+}
+
+pub fn LocalWire.set_reading(mut wire: LocalWire, reading: Reading) {
+    wire.reading = reading
+}
+
+pub fn LocalWire.take_outcome(mut wire: LocalWire) -> Option<local_call.Outcome> {
+    std.mem.replace(mut wire.results.outcome, .None)
+}
+
+pub fn LocalWire.take_messages(mut wire: LocalWire) -> Vec<protocol.ClientMessage> {
+    std.mem.replace(mut wire.results.messages, [])
+}
+
+pub fn LocalWire.held(wire: LocalWire) -> u64 {
+    let sealed: u64 = match wire.link {
+        .Trying { line, .. } => line.unsent()
+        .Committed { line } => line.unsent()
+        .Ending { line, .. } => line.unsent()
+        .Closed => 0u64
+    }
+    wire.work.held() + sealed
+}
+
+pub fn LocalWire.is_over(wire: LocalWire) -> bool {
+    wire.link is .Closed && wire.results.is_empty()
+}
+
+pub fn LocalWire.close(move wire: LocalWire) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let LocalWire { link, .. } = move wire
+    release(move link)
+}
+
+fn LocalWire.shut(mut wire: LocalWire, move line: line.Line) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    let _ = line.close()
+    wire.socket.closed()
+}
+
+fn LocalWire.become(mut wire: LocalWire, move next: Link) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    release(std.mem.replace(mut wire.link, move next))
+}
+
+priv fn release(move link: Link) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    match move link {
+        .Trying { line, dial, .. } => {
+            let _ = line.close()
+            dial.release()
+        }
+        .Committed { line } => { let _ = line.close() }
+        .Ending { line, .. } => { let _ = line.close() }
+        .Closed => {}
+    }
+}

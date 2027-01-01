@@ -1,0 +1,42 @@
+namespace local_wire_probe
+
+priv const WEBSOCKET_KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+
+fn number(text: str) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+fn pattern(length: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i in 0u64..length { bytes.push(97u8 + (i % 23u64).to_u8()) }
+    bytes
+}
+
+fn length_of(spec: str) -> u64 {
+    let parts: Vec<str> = []
+    for part in spec.split(":") { parts.push(part.clone()) }
+    if parts.len() == 2u64 { number(parts[1u64].clone()) } else { 0u64 }
+}
+
+fn work_for(spec: str, now_ns: u64) -> local_work.Work {
+    let length = length_of(spec)
+    if spec.starts_with("echo") || spec.starts_with("flood") || spec.starts_with("burst") {
+        let request = asked("GET", .Websocket { key: WEBSOCKET_KEY, protocols: [] })
+        return .Stream { stream: local_stream.LocalStream.new(protocol.RequestId("1"), move request, now_ns, local_stream.Limits {}) }
+    }
+    let method = if length > 0u64 { "POST" } else { "GET" }
+    let request = asked(method, .Ordinary { body: pattern(length) })
+    .Call { call: local_call.LocalCall.new(request, now_ns, local_call.Limits {}) }
+}
+
+priv fn asked(method: str, move form: http1.client.Form) -> http1.client.ClientRequest {
+    http1.client.ClientRequest {
+        method: method.clone(),
+        target: "/",
+        headers: [http1.Header { name: "Host", value: "probe.test" }],
+        form: move form,
+    }
+}

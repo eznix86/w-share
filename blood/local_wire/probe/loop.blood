@@ -1,0 +1,157 @@
+namespace local_wire_probe
+
+priv const BUDGET_NS: u64 = 45_000_000_000u64
+priv const PAUSE_NS: u64 = 500_000_000u64
+priv const FLOOD_BYTES: u64 = 1_000_000u64
+priv const SMALL_TURN_BYTES: u64 = 1_000u64
+
+@derive(Copy)
+struct Asked {
+    length: u64,
+    flood: u64,
+    burst: u64,
+}
+
+priv fn asked_of(spec: str) -> Asked {
+    if spec.starts_with("flood:") { return Asked { length: 2u64, flood: length_of(spec), burst: 0u64 } }
+    if spec.starts_with("burst:") { return Asked { length: 0u64, flood: 0u64, burst: length_of(spec) } }
+    Asked { length: if spec.starts_with("echo:") { length_of(spec) } else { 0u64 }, flood: 0u64, burst: 0u64 }
+}
+
+@derive(Copy)
+priv struct Seen {
+    messages: u64 = 0u64,
+    resume_ns: Option<u64> = .None,
+}
+
+priv struct Watched {
+    poller: std.sys.Poller,
+    attempt: u64,
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") ?? ()
+}
+
+priv fn apply(mut watched: Watched, step: socket_watch.Step) needs { std.sys.Poll } fails { std.sys.IoError } {
+    match step {
+        .Register { attempt, fd, interest } => {
+            watched.attempt = attempt
+            std.sys.Poll.register(mut watched.poller, fd, std.sys.Token { raw: attempt }, interest)?
+        }
+        .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut watched.poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Deregister { fd } => std.sys.Poll.deregister(mut watched.poller, fd)?
+        .Keep => {}
+    }
+}
+
+priv fn merged(events: Vec<std.sys.PollEvent>, attempt: u64) -> Option<std.sys.PollEvent> {
+    let seen: Option<std.sys.PollEvent> = .None
+    for event in events {
+        if event.token.raw != attempt { continue }
+        seen = .Some(match seen {
+            .Some(before) => std.sys.PollEvent {
+                token: before.token,
+                readable: before.readable || event.readable,
+                writable: before.writable || event.writable,
+                hangup: before.hangup || event.hangup,
+                error: before.error || event.error,
+            }
+            .None => event
+        })
+    }
+    seen
+}
+
+priv fn report(mut wire: local_wire.LocalWire, asked: Asked, mut seen: Seen, now_ns: u64)
+    needs { std.sys.Net, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    if wire.take_outcome() is .Some(outcome) {
+        match outcome {
+            .Received { response } => say("received ${response.status} ${response.body.len()}")
+            .Failed { failure } => say("failed $failure")
+        }
+    }
+    for message in wire.take_messages() {
+        match message {
+            .ProxyData { data, .. } => if asked.burst > 0u64 {
+                burst_message(mut wire, asked, mut seen, now_ns)
+            } else {
+                let same = data.view_of().eq(pattern(data.len()).view_of())
+                say("message ${data.len()} same=${same && data.len() == asked.length}")
+                for _ in 0u64..asked.flood { wire.from_visitor(.Data { kind: .Binary, data: pattern(FLOOD_BYTES) }, now_ns) }
+                wire.from_visitor(.Close { code: .Some(1000i64), reason: .None }, now_ns)
+            }
+            .ProxyClose { code, .. } => say("closed ${code ?? 0i64}")
+            _ => say("unexpected message")
+        }
+    }
+}
+
+priv fn burst_message(mut wire: local_wire.LocalWire, asked: Asked, mut seen: Seen, now_ns: u64)
+    needs { std.sys.Net, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    seen.messages += 1u64
+    if seen.messages == 1u64 {
+        wire.set_reading(.Paused)
+        seen.resume_ns = .Some(now_ns.saturating_add(PAUSE_NS))
+    } else if seen.resume_ns is .Some(_) {
+        say("read while paused")
+    }
+    if seen.messages == asked.burst {
+        say("messages ${seen.messages}")
+        wire.from_visitor(.Close { code: .Some(1000i64), reason: .None }, now_ns)
+    }
+}
+
+fn drive(
+    move site: local_dial.Site,
+    spec: str,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let started = std.sys.Clock.now()
+    let moment = local_dial.Moment { now_ns: started, wall: std.sys.Clock.wall() }
+    let asked = asked_of(spec)
+    let limits = local_wire.Limits {}
+    if asked.burst > 0u64 { limits.turn_bytes = SMALL_TURN_BYTES }
+    let wire = local_wire.LocalWire.start(move site, work_for(spec, started), moment, limits)
+    if spec.starts_with("echo:") { wire.from_visitor(.Data { kind: .Text, data: pattern(asked.length) }, started) }
+    let outcome = try turns(mut wire, asked, started)
+    wire.close()
+    match outcome {
+        .Ok(sockets) => say("sockets $sockets")
+        .Err(error) => fail error.clone()
+    }
+}
+
+priv fn turns(mut wire: local_wire.LocalWire, asked: Asked, started: u64)
+    -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    let watched = Watched { poller: std.sys.Poll.open()?, attempt: 0u64 }
+    defer std.sys.Poll.close(mut watched.poller) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let seen = Seen {}
+    while !wire.is_over() {
+        report(mut wire, asked, mut seen, std.sys.Clock.now())
+        if seen.resume_ns is .Some(at) && std.sys.Clock.now() >= at {
+            seen.resume_ns = .None
+            wire.set_reading(.Flowing)
+        }
+        apply(mut watched, wire.watch())?
+        if wire.is_over() { break }
+        let now = std.sys.Clock.now()
+        if now - started > BUDGET_NS {
+            say("stuck")
+            break
+        }
+        let due = std.num.min(wire.due_ns() ?? now + BUDGET_NS, seen.resume_ns ?? now + BUDGET_NS)
+        events.clear()
+        std.sys.Poll.wait(mut watched.poller, mut events, .Some(due.saturating_sub(now)))?
+        let after = std.sys.Clock.now()
+        if merged(events, watched.attempt) is .Some(event) { wire.ready(watched.attempt, event, after) }
+        if wire.due_ns() is .Some(at) && at <= after { wire.time_passed(after) }
+    }
+    watched.attempt
+}

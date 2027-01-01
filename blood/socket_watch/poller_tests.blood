@@ -1,0 +1,69 @@
+namespace socket_watch
+
+priv const ATTEMPTS_FOR_THE_SAME_NUMBER: u64 = 50u64
+
+priv fn carry_out(mut poller: std.sys.Poller, step: Step) needs { std.sys.Poll } fails { std.sys.IoError } {
+    match step {
+        .Register { attempt, fd, interest } => std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Modify { attempt, fd, interest } => std.sys.Poll.modify(mut poller, fd, std.sys.Token { raw: attempt }, interest)?
+        .Deregister { fd } => std.sys.Poll.deregister(mut poller, fd)?
+        .Keep => {}
+    }
+}
+
+priv fn connected(server: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?), .None)?
+}
+
+priv fn writable_tokens(mut poller: std.sys.Poller) -> Vec<u64> needs { std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(1_000_000_000u64))?
+    [event.token.raw for event in events if event.writable]
+}
+
+priv fn second_wire_with_the_number_of_the_first(
+    mut poller: std.sys.Poller,
+    server: std.os.Fd,
+) -> Option<Vec<u64>> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let writes: Wanted = .Only { interest: std.sys.Interest.of(.Writable) }
+    let first = SocketWatch.new()
+    let socket = connected(server)?
+    let number = socket.borrow().raw_fd()
+    first.opened(number)
+    try { carry_out(mut poller, first.next(writes))? } catch {
+        error => {
+            std.sys.Net.close_quiet(move socket)
+            fail error
+        }
+    }
+    std.sys.Net.close_quiet(move socket)
+    first.closed()
+
+    let reused = connected(server)?
+    defer std.sys.Net.close_quiet(move reused)
+    if reused.borrow().raw_fd() != number { return .None }
+    let second = SocketWatch.new()
+    second.opened(9i32)
+    second.closed()
+    second.opened(number)
+    carry_out(mut poller, second.next(writes))?
+    carry_out(mut poller, first.next(.Nothing))?
+    .Some(writable_tokens(mut poller)?)
+}
+
+test "a wire that takes the number of a closed socket keeps its registration" {
+    provide { std.sys.Host } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 128i32 })?
+        defer std.sys.Net.close_quiet(move server)
+        let seen: Option<Vec<u64>> = .None
+        for _ in 0u64..ATTEMPTS_FOR_THE_SAME_NUMBER {
+            seen = second_wire_with_the_number_of_the_first(mut poller, server)?
+            if seen is .Some(_) { break }
+        }
+
+        let expected: Vec<u64> = [2u64]
+        assert seen == .Some(expected)
+    }
+}

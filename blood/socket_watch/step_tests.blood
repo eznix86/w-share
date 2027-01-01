@@ -1,0 +1,76 @@
+namespace socket_watch
+
+priv fn reads() -> Wanted { .Only { interest: std.sys.Interest.of(.Readable) } }
+
+priv fn writes() -> Wanted { .Only { interest: std.sys.Interest.of(.Writable) } }
+
+priv fn registered(attempt: u64, fd: i32) -> Step {
+    .Register { attempt, fd, interest: std.sys.Interest.of(.Readable) }
+}
+
+priv fn after(history: [Wanted], wanted: Wanted) -> Step {
+    let watch = SocketWatch.new()
+    watch.opened(7i32)
+    for earlier in history { let _ = watch.next(earlier) }
+    watch.next(wanted)
+}
+
+test "each wish after each history leads to one step" {
+    let cases: Vec<(Vec<Wanted>, Wanted, Step)> = [
+        ([], .AsBefore, .Keep),
+        ([], .Nothing, .Keep),
+        ([], reads(), registered(1u64, 7i32)),
+        ([reads()], .AsBefore, .Keep),
+        ([reads()], reads(), .Keep),
+        ([reads()], writes(), .Modify { attempt: 1u64, fd: 7i32, interest: std.sys.Interest.of(.Writable) }),
+        ([reads()], .Nothing, .Deregister { fd: 7i32 }),
+        ([reads(), .Nothing], .Nothing, .Keep),
+        ([reads(), .Nothing], reads(), registered(1u64, 7i32)),
+        ([reads(), .AsBefore], reads(), .Keep),
+    ]
+    for (history, wanted, expected) in cases {
+        let step = after(history.view_of(), wanted)
+
+        assert step == expected
+    }
+}
+
+test "a new socket with the number of the old one is registered with a new attempt" {
+    let watch = SocketWatch.new()
+    watch.opened(7i32)
+    let _ = watch.next(reads())
+
+    watch.closed()
+    watch.opened(7i32)
+    let step = watch.next(reads())
+
+    assert step == registered(2u64, 7i32)
+}
+
+test "a closed socket is never deregistered, whatever is wanted" {
+    let wishes: Vec<Wanted> = [.AsBefore, .Nothing, reads()]
+    for wanted in wishes {
+        let watch = SocketWatch.new()
+        watch.opened(7i32)
+        let _ = watch.next(reads())
+        watch.closed()
+
+        let step = watch.next(wanted)
+
+        assert step == .Keep
+    }
+}
+
+test "only the socket that is open now is current" {
+    let watch = SocketWatch.new()
+    let before_any = watch.is_current(0u64)
+    watch.opened(7i32)
+    watch.closed()
+    let after_close = watch.is_current(1u64)
+    watch.opened(7i32)
+
+    let old = watch.is_current(1u64)
+    let new = watch.is_current(2u64)
+
+    assert !before_any && !after_close && !old && new
+}

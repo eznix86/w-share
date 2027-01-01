@@ -50,7 +50,7 @@ pub fn LocalCall.write_failed(mut call: LocalCall) {
     call.outgoing.shut()
 }
 
-pub fn LocalCall.received(mut call: LocalCall, bytes: [u8], now_ns: u64) {
+pub fn LocalCall.received(mut call: LocalCall, bytes: [u8]) {
     match move std.mem.replace(mut call.stage, .Taken) {
         .Running { reader, due_ns } => {
             reader.push(bytes)
@@ -62,7 +62,6 @@ pub fn LocalCall.received(mut call: LocalCall, bytes: [u8], now_ns: u64) {
         .Ended { outcome } => call.stage = .Ended { outcome }
         .Taken => {}
     }
-    call.time_passed(now_ns)
 }
 
 pub fn LocalCall.input_ended(mut call: LocalCall, end: InputEnd) {

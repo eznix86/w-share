@@ -1,0 +1,412 @@
+namespace local_wire
+
+test "a call is sent, answered and closed, however the answer is split" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        for cut in 0u64..=ANSWER.len() {
+            let wire = started([local(8000u16)], call("ping", 0u64), Limits {})
+            let polled = Polled.new()
+            let (wire, peer) = joined(server, move wire)?
+            turn(mut wire, mut polled, SECOND)
+            let request = arrived(peer)
+
+            send(peer, ANSWER[0u64..cut].clone())
+            turn(mut wire, mut polled, SECOND)
+            send(peer, ANSWER[cut..ANSWER.len()].clone())
+            turn(mut wire, mut polled, SECOND)
+
+            assert request == "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 4\r\n\r\nping"
+            assert shown(mut wire) == "200 hello"
+            assert wire.is_over() && closed_by_wire(peer)
+            wire.close()
+            std.sys.Net.close_quiet(move peer)
+        }
+    }
+}
+
+test "short writes and reads still carry the request and the answer whole, once" (seed: u64) {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        std.sim.Env.seed(seed)
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("0123456789", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { short_io: true, eagain_one_in: 3u64 })
+
+        let request: str = ""
+        let answered = false
+        for _ in 0u64..400u64 {
+            turn(mut wire, mut polled, SECOND)
+            request = "$request${arrived(peer)}"
+            if !answered && request.ends_with("0123456789") {
+                std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+                send(peer, ANSWER)
+                std.sim.NetCtrl.set_faults(std.sim.NetFaults { short_io: true, eagain_one_in: 3u64 })
+                answered = true
+            }
+        }
+
+        assert request == "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 10\r\n\r\n0123456789"
+        assert shown(mut wire) == "200 hello"
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a refused address is followed by the next one, and its socket is registered anew" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 1_000_000u64 })
+        let server = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let first = wire.watch()
+        let second = wire.watch()
+        std.sim.Env.advance_ns(10_000_000u64)
+
+        wire.ready(1u64, event_for(std.sys.Interest.of(.Writable)), SECOND)
+        let third = wire.watch()
+
+        assert registers(first) == .Some(1u64) && second == .Keep && registers(third) == .Some(2u64)
+        wire.close()
+    }
+}
+
+test "an event of the socket before is dropped by its attempt number" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, gone) = joined(first, move wire)?
+        std.sys.Net.close_quiet(move gone)
+        turn(mut wire, mut polled, SECOND)
+        let (wire, peer) = joined(second, move wire)?
+        polled.apply(wire.watch())
+
+        wire.ready(1u64, event_for(std.sys.Interest.of(.Writable)), SECOND)
+        let after_the_old_one = arrived(peer)
+        wire.ready(2u64, event_for(std.sys.Interest.of(.Writable)), SECOND)
+
+        assert polled.attempt == 2u64
+        assert after_the_old_one == ""
+        assert arrived(peer).ends_with("ping")
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a site that ends before the first byte gets the call on the next address" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, gone) = joined(first, move wire)?
+        std.sys.Net.close_quiet(move gone)
+
+        turn(mut wire, mut polled, SECOND)
+        let (wire, peer) = joined(second, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let request = arrived(peer)
+        send(peer, ANSWER)
+        turn(mut wire, mut polled, SECOND)
+
+        assert request.ends_with("ping")
+        assert shown(mut wire) == "200 hello"
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "a site that ends after it got the request is not asked again" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(first, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let request = arrived(peer)
+        std.sys.Net.close_quiet(move peer)
+
+        turns(mut wire, mut polled, 3u64)
+
+        assert request.ends_with("ping")
+        assert shown(mut wire) == "Failure.BrokenAnswer"
+        assert !pending(second)
+        assert wire.is_over()
+        wire.close()
+    }
+}
+
+test "a site that answers a part and ends is not asked again" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(first, move wire)?
+        send(peer, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe")
+        turn(mut wire, mut polled, SECOND)
+        std.sys.Net.close_quiet(move peer)
+
+        turns(mut wire, mut polled, 3u64)
+
+        assert shown(mut wire) == "Failure.BrokenAnswer"
+        assert !pending(second)
+        wire.close()
+    }
+}
+
+test "IPv6 is refused and IPv4 answers" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([std.sys.SocketAddr.localhost_v6(8000u16), local(8000u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        turn(mut wire, mut polled, SECOND)
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+
+        assert arrived(peer).ends_with("ping")
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "no address that takes a connection ends as cannot connect" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+
+        turns(mut wire, mut polled, 3u64)
+
+        assert shown(mut wire) == "Failure.CannotConnect"
+        assert wire.is_over() && wire.watch() == .Keep && wire.due_ns() is .None
+        wire.close()
+    }
+}
+
+test "no address at all ends as cannot connect" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let wire = started([], call("ping", 0u64), Limits {})
+
+        let due = wire.due_ns()
+
+        assert due == .Some(0u64)
+        assert shown(mut wire) == "Failure.CannotConnect"
+        assert wire.is_over()
+        wire.close()
+    }
+}
+
+test "a request that cannot be written opens no connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let request = http1.client.ClientRequest { method: "GET", target: "/", headers: [], form: .Ordinary { body: [] } }
+        let work: local_work.Work = .Call { call: local_call.LocalCall.new(request, 0u64, local_call.Limits {}) }
+
+        let wire = started([local(8000u16)], move work, Limits {})
+
+        assert shown(mut wire) == "Failure.UnsendableRequest"
+        assert wire.is_over() && !pending(server)
+        wire.close()
+    }
+}
+
+test "a connection that takes too long gives way to the next address, and then gives up" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 60_000_000_000u64 })
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let wire = started([local(8000u16), local(8001u16)], call("ping", 0u64), Limits {})
+        let opening = wire.watch()
+        let first_due = wire.due_ns()
+
+        wire.time_passed(3u64 * SECOND - 1u64)
+        let early = wire.watch()
+        wire.time_passed(3u64 * SECOND)
+        let late = wire.watch()
+        let second_due = wire.due_ns()
+        wire.time_passed(10u64 * SECOND)
+
+        assert registers(opening) == .Some(1u64) && early == .Keep && registers(late) == .Some(2u64)
+        assert first_due == .Some(3u64 * SECOND) && second_due == .Some(10u64 * SECOND)
+        assert shown(mut wire) == "Failure.CannotConnect"
+        assert wire.is_over()
+        wire.close()
+    }
+}
+
+test "a site that never answers ends the call after its time and closes the connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let due = wire.due_ns()
+        let _ = arrived(peer)
+
+        wire.time_passed(30u64 * SECOND)
+
+        assert due == .Some(30u64 * SECOND)
+        assert shown(mut wire) == "Failure.TimedOut"
+        assert closed_by_wire(peer)
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "one turn reads no more than its limit and the next turns read the rest" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("ping", 0u64), Limits { turn_bytes: 16u64 })
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turns(mut wire, mut polled, 4u64)
+        send(peer, ANSWER)
+
+        turn(mut wire, mut polled, SECOND)
+        let after_one = shown(mut wire)
+        let still = reads(mut wire, mut polled)
+        turn(mut wire, mut polled, SECOND)
+        let after_two = shown(mut wire)
+        turn(mut wire, mut polled, SECOND)
+
+        assert ANSWER.len() == 43u64
+        assert after_one == "none" && after_two == "none" && still
+        assert shown(mut wire) == "200 hello"
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "an early answer during an upload arrives although the site reads no more" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("a long upload", 0u64), Limits { turn_bytes: 40u64 })
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        send(peer, "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n")
+        std.sys.Net.close_quiet(move peer)
+
+        turns(mut wire, mut polled, 4u64)
+
+        assert shown(mut wire) == "413 "
+        assert wire.is_over()
+        wire.close()
+    }
+}
+
+test "close in any state closes the socket" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        for sent in [false, true] {
+            let wire = started([local(8000u16)], call("ping", 0u64), Limits {})
+            let polled = Polled.new()
+            let (wire, peer) = joined(server, move wire)?
+            if sent { turn(mut wire, mut polled, SECOND) }
+            let _ = arrived(peer)
+
+            wire.close()
+
+            assert closed_by_wire(peer)
+            std.sys.Net.close_quiet(move peer)
+        }
+    }
+}
+
+priv layer CutAfterTen(whole: u64): std.sys.Net needs { std.sys.Net } {
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        if a.len < whole { fail std.sys.io_of(std.os.ECONNRESET, "cut") }
+        std.sys.Net.send_vectored2(fd, a[0u64..10u64], b)?
+    }
+    ..
+}
+
+test "a request that was sent in part is not sent again, and the early answer arrives" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let first = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = listener(local(8001u16))?
+        defer std.sys.Net.close_quiet(move second)
+        let whole = "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 4\r\n\r\nping".len()
+        let cases: Vec<Vec<std.sys.SocketAddr>> = [[local(8000u16)], [local(8000u16), local(8001u16)]]
+        for found in cases {
+            provide { CutAfterTen(whole) } {
+                let wire = started(found.clone(), call("ping", 0u64), Limits {})
+                let polled = Polled.new()
+                let (wire, peer) = joined(first, move wire)?
+                turn(mut wire, mut polled, SECOND)
+                let sent = arrived(peer)
+                send(peer, "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n")
+
+                turns(mut wire, mut polled, 3u64)
+
+                assert sent == "POST / HTT"
+                assert shown(mut wire) == "413 "
+                assert !pending(second)
+                wire.close()
+                std.sys.Net.close_quiet(move peer)
+            }
+        }
+    }
+}
+
+test "an answer that waited through a stall of the loop arrives whole" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        turn(mut wire, mut polled, SECOND)
+        let body = "a".repeat(204_800u64)
+        send(peer, "HTTP/1.1 200 OK\r\nContent-Length: 204800\r\n\r\n$body")
+
+        turn(mut wire, mut polled, 31u64 * SECOND)
+
+        assert shown(mut wire) == "200 $body"
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+test "the bytes that wait for the site are counted until it takes them" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Live, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener(local(8000u16))?
+        defer std.sys.Net.close_quiet(move server)
+        let wire = started([local(8000u16)], call("ping", 0u64), Limits {})
+        let polled = Polled.new()
+        let (wire, peer) = joined(server, move wire)?
+        let before = wire.held()
+
+        turn(mut wire, mut polled, SECOND)
+
+        assert before == "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 4\r\n\r\nping".len()
+        assert wire.held() == 0u64
+        assert readable_only(mut wire, mut polled)
+        wire.close()
+        std.sys.Net.close_quiet(move peer)
+    }
+}

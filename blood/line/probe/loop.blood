@@ -43,7 +43,8 @@ priv fn failed(
             }
         }
         .End { failure: last } => {
-            say("$token $used received=$received same=$same end=$last")
+            let accepted = if spec.cut_second_record { " accepted=$sent" } else { "" }
+            say("$token $used received=$received same=$same$accepted end=$last")
             .Finished
         }
     }

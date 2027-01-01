@@ -20,7 +20,7 @@ priv fn small(max_head: u64, max_body: u64) -> LocalCall {
 }
 
 priv fn fed(mut call: LocalCall, wire: str) -> Option<Outcome> {
-    call.received(wire, SECOND)
+    call.received(wire)
     call.take_outcome()
 }
 
@@ -53,7 +53,7 @@ priv fn in_pieces(wire: str, size: u64) -> Option<Outcome> {
     let at: u64 = 0u64
     while at < bytes.len() {
         let end = std.num.min<u64>(at + size, bytes.len())
-        call.received(bytes.view_range(at, end), SECOND)
+        call.received(bytes.view_range(at, end))
         at = end
     }
     call.input_ended(.Clean)
@@ -63,8 +63,8 @@ priv fn in_pieces(wire: str, size: u64) -> Option<Outcome> {
 priv fn split_at(wire: str, cut: u64) -> Option<Outcome> {
     let bytes = std.bytes.of_str(wire)
     let call = started("GET")
-    call.received(bytes.view_range(0u64, cut), SECOND)
-    call.received(bytes.view_range(cut, bytes.len()), SECOND)
+    call.received(bytes.view_range(0u64, cut))
+    call.received(bytes.view_range(cut, bytes.len()))
     call.input_ended(.Clean)
     call.take_outcome()
 }
@@ -130,11 +130,12 @@ test "a call without an answer times out thirty seconds after its start" {
 
 test "an answer that drips in does not get more than thirty seconds" {
     let call = started("GET")
-    call.received("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", SECOND)
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
     let ended_after: u64 = 0u64
 
     for second in 2u64..=60u64 {
-        call.received("x", second * SECOND)
+        call.received("x")
+        call.time_passed(second * SECOND)
         if ended_after == 0u64 && call.due_ns() == .Some(0u64) { ended_after = second }
     }
 
@@ -145,15 +146,18 @@ test "an answer that drips in does not get more than thirty seconds" {
 test "the loop is told to come back at the end of the thirty seconds, also after bytes" {
     let call = LocalCall.new(request_for("GET", []), SECOND, Limits {})
 
-    call.received("HTTP/1.1 ", 20u64 * SECOND)
+    call.received("HTTP/1.1 ")
+    call.time_passed(20u64 * SECOND)
 
     assert call.due_ns() == .Some(31u64 * SECOND)
 }
 
-test "an answer whose last bytes are read at the deadline counts" {
+test "bytes read after the deadline and before the time is judged still count" {
     let call = started("GET")
 
-    call.received("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 40u64 * SECOND)
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+    call.received("hi")
+    call.time_passed(40u64 * SECOND)
 
     assert body_of(call.take_outcome()) == "hi"
 }
@@ -162,7 +166,7 @@ test "a call ends once and then takes nothing and gives nothing" {
     let call = started("GET")
     let first = fed(mut call, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na")
 
-    call.received("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb", SECOND)
+    call.received("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb")
     call.input_ended(.Cut)
     call.connection_failed(.Unreachable)
     call.time_passed(60u64 * SECOND)
@@ -202,8 +206,8 @@ test "each connection fault ends the call with its failure" {
 test "a body that runs until the end is whole after a clean end only" {
     let clean = started("GET")
     let cut = started("GET")
-    clean.received("HTTP/1.1 200 OK\r\n\r\nall", SECOND)
-    cut.received("HTTP/1.1 200 OK\r\n\r\nall", SECOND)
+    clean.received("HTTP/1.1 200 OK\r\n\r\nall")
+    cut.received("HTTP/1.1 200 OK\r\n\r\nall")
 
     clean.input_ended(.Clean)
     cut.input_ended(.Cut)
@@ -285,7 +289,7 @@ test "random bytes, ends and times give at most one outcome" (seed: u64, mut tap
             if kind == 1u64 { call.input_ended(.Cut) }
             if kind == 2u64 { call.time_passed(tape.pick(40u64) * SECOND) }
             if kind == 3u64 { call.sent(std.num.min<u64>(tape.pick(8u64), call.unsent().len)) }
-            if kind > 3u64 { call.received(pieces[tape.pick(pieces.len)], SECOND) }
+            if kind > 3u64 { call.received(pieces[tape.pick(pieces.len)]) }
             if call.take_outcome() is .Some(_) { outcomes += 1u64 }
         }
         call.time_passed(100u64 * SECOND)

@@ -232,15 +232,15 @@ priv fn write_plain(
         let seen = failure.clone()
         return (.Plain { fd: move fd, broken: move broken }, .Failed { failure: seen })
     }
-    let result = send_plain(fd, bytes)
-    let kept: Option<line_failure.Failure> = match result {
-        .Failed { failure } => .Some(failure.clone())
-        .Accepted { .. } => .None
+    let (accepted, failure) = send_plain(fd, bytes)
+    let result: Write = match failure {
+        .Some(failure) => if accepted == 0u64 { .Failed { failure: failure.clone() } } else { .Accepted { n: accepted } }
+        .None => .Accepted { n: accepted }
     }
-    (.Plain { fd: move fd, broken: move kept }, result)
+    (.Plain { fd: move fd, broken: move failure }, result)
 }
 
-priv fn send_plain(fd: std.os.Fd, bytes: [u8]) -> Write needs { std.sys.Net } {
+priv fn send_plain(fd: std.os.Fd, bytes: [u8]) -> (u64, Option<line_failure.Failure>) needs { std.sys.Net } {
     let accepted = 0u64
     while accepted < bytes.len() {
         match try std.sys.Net.send_vectored2(fd, bytes[accepted..bytes.len()], "") {
@@ -250,11 +250,11 @@ priv fn send_plain(fd: std.os.Fd, bytes: [u8]) -> Write needs { std.sys.Net } {
             }
             .Err(error) => {
                 if error.kind is .WouldBlock { break }
-                return .Failed { failure: from_socket(error) }
+                return (accepted, .Some(from_socket(error)))
             }
         }
     }
-    .Accepted { n: accepted }
+    (accepted, .None)
 }
 
 pub fn Line.finish(move line: Line) -> Line needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {

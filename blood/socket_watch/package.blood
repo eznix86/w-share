@@ -1,0 +1,5 @@
+Package {
+    name: "socket_watch"
+    caps: []
+    test_caps: [.Net]
+}

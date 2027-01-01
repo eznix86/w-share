@@ -37,7 +37,7 @@ test "the request of the upgrade is queued for the local site" {
 test "a switch opens and hands on the bytes behind it" {
     let handshake = opening([])
 
-    handshake.received("$SWITCH\r\nframes", SECOND)
+    handshake.received("$SWITCH\r\nframes")
 
     assert rest_of(handshake.take_outcome()) == .Some("frames")
     assert handshake.take_outcome() is .None
@@ -48,9 +48,9 @@ test "a switch in any two pieces opens" {
     for cut in 0u64..answer.len() {
         let handshake = opening([])
 
-        handshake.received(answer[0u64..cut], SECOND)
+        handshake.received(answer[0u64..cut])
         let early = handshake.take_outcome()
-        handshake.received(answer[cut..answer.len()], SECOND)
+        handshake.received(answer[cut..answer.len()])
 
         assert early is .None
         assert rest_of(handshake.take_outcome()) == .Some("")
@@ -69,7 +69,7 @@ test "an answer that does not switch as asked is refused" {
     for answer in answers {
         let handshake = opening([])
 
-        handshake.received(answer, SECOND)
+        handshake.received(answer)
 
         assert is_refusal(handshake.take_outcome())
     }
@@ -79,8 +79,8 @@ test "the local site has to take the offered subprotocol" {
     let taken = opening(["chat"])
     let ignored = opening(["chat"])
 
-    taken.received("${SWITCH}Sec-WebSocket-Protocol: chat\r\n\r\n", SECOND)
-    ignored.received("$SWITCH\r\n", SECOND)
+    taken.received("${SWITCH}Sec-WebSocket-Protocol: chat\r\n\r\n")
+    ignored.received("$SWITCH\r\n")
 
     assert rest_of(taken.take_outcome()) == .Some("")
     assert is_refusal(ignored.take_outcome())
@@ -89,11 +89,13 @@ test "the local site has to take the offered subprotocol" {
 test "an opening is refused ten seconds after its start, also when bytes drip in" {
     let handshake = opening([])
     for second in 1u64..10u64 {
-        handshake.received("H", second * SECOND)
+        handshake.received("H")
+        handshake.time_passed(second * SECOND)
     }
     let early = handshake.take_outcome()
 
-    handshake.received("T", 10u64 * SECOND)
+    handshake.received("T")
+    handshake.time_passed(10u64 * SECOND)
 
     assert early is .None
     assert is_refusal(handshake.take_outcome())
@@ -132,7 +134,7 @@ test "an answer that is not a switch is refused at its head, before its body" {
     for head in heads {
         let handshake = opening([])
 
-        handshake.received(head, SECOND)
+        handshake.received(head)
 
         assert is_refusal(handshake.take_outcome())
     }
@@ -141,7 +143,18 @@ test "an answer that is not a switch is refused at its head, before its body" {
 test "an interim answer before the switch is passed over" {
     let handshake = opening([])
 
-    handshake.received("HTTP/1.1 100 Continue\r\n\r\n$SWITCH\r\nframes", SECOND)
+    handshake.received("HTTP/1.1 100 Continue\r\n\r\n$SWITCH\r\nframes")
 
     assert rest_of(handshake.take_outcome()) == .Some("frames")
+}
+
+test "a switch answer read in two pieces after a long stall still opens" {
+    let handshake = opening([])
+    let answer = "$SWITCH\r\nframes"
+
+    handshake.received(answer[0u64..30u64])
+    handshake.received(answer[30u64..answer.len()])
+    handshake.time_passed(31u64 * SECOND)
+
+    assert handshake.take_outcome() is .Some(.Opened { .. })
 }

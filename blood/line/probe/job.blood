@@ -11,6 +11,7 @@ pub struct Spec {
     finish_in_handshake: bool,
     finish_when_blocked: bool,
     deaf_until_refused: bool,
+    cut_second_record: bool,
 }
 
 pub struct Job {
@@ -51,6 +52,7 @@ priv fn spec_from(text: str) -> Spec {
         finish_in_handshake: false,
         finish_when_blocked: false,
         deaf_until_refused: false,
+        cut_second_record: false,
     }
 }
 

@@ -47,7 +47,7 @@ pub fn Handshake.new(move request: http1.client.ClientRequest, now_ns: u64, tota
     Handshake { stage: .Running { request, reader, refusal, due_ns: now_ns.saturating_add(total_ns) } }
 }
 
-pub fn Handshake.received(mut handshake: Handshake, bytes: [u8], now_ns: u64) {
+pub fn Handshake.received(mut handshake: Handshake, bytes: [u8]) {
     match move std.mem.replace(mut handshake.stage, .Taken) {
         .Running { request, reader, refusal, due_ns } => {
             reader.push(bytes)
@@ -64,7 +64,6 @@ pub fn Handshake.received(mut handshake: Handshake, bytes: [u8], now_ns: u64) {
         .Ended { outcome } => handshake.stage = .Ended { outcome }
         .Taken => {}
     }
-    handshake.time_passed(now_ns)
 }
 
 pub fn Handshake.time_passed(mut handshake: Handshake, now_ns: u64) {

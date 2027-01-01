@@ -184,6 +184,10 @@ What the Blood client's request, answer and address packages do differently from
 | Local calls when the tunnel is lost | Finish, their answers are thrown away | Ended |
 | Local `https` name that leads to a public address, with a certificate the checked rule refuses | Reached without the check | Refused with the certificate or version failure of the first try. The local rule needs a loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7), link-local (169.254/16, fe80::/10) or 100.64/10 address, also IPv4-mapped |
 | Local `https` site that answers early, such as 413, and resets during an upload | Not verified | The visitor gets a 502, the early answer is lost. Over plain `http` it arrives |
+| Local address that takes a connection and ends it before a byte went either way | Not verified | The next address of the name is tried |
+| Local connection that takes no more bytes after the answer | The runtime decides | Closed after at most 5 seconds |
+| Connecting to a local address | The runtime decides | 10 seconds for all addresses of a name, at most 3 for one while others are left. TLS is not counted and has 10 seconds of its own for each connection |
+| Local site that resets after it got a part of the request | Not verified | Not tried again on another address |
 
 ## Linux
 

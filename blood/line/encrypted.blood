@@ -61,7 +61,8 @@ priv fn send(
             .Ended => break (encrypted(move next, local, chunk), .Accepted { n: accepted })
             .Failed { error } => {
                 let failure = from_tls(move error)
-                break (broken(move next, failure.clone(), at_risk), .Failed { failure })
+                let result: Write = if accepted == 0u64 { .Failed { failure: failure.clone() } } else { .Accepted { n: accepted } }
+                break (broken(move next, move failure, at_risk), move result)
             }
         }
     }

@@ -268,6 +268,17 @@ test("an answer that came before the peer reset a plain line is read after the w
 });
 
 test.each([
+  ["checked", "good"],
+  ["local", "self"],
+] as Array<[string, CertName]>)("a %s line whose second record fails says that the first one was taken", async (rule, cert) => {
+  const server = await peer(cert, "hold");
+
+  const out = await lines({ rule: `=${rule}`, port: server.port, send: 30_000 });
+
+  expect(out).toEqual([`1 ${rule} received=0 same=true accepted=16384 end=Failure.Reset`]);
+});
+
+test.each([
   ["closes", "close", "end=Failure.Reset"],
   ["stays silent", "silent", "end=timeout"],
 ] as const)("a server that %s during the handshake ends the line", async (_title, behaviour, end) => {
