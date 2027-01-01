@@ -64,6 +64,14 @@ jobs:
           grep -q "failed=0" "$RUNNER_TEMP/test.log"
           grep -q "refused=0" "$RUNNER_TEMP/test.log"
 
+      - name: Use a current OpenSSL on macOS
+        if: matrix.gate == 'e2e' && runner.os == 'macOS'
+        run: |
+          openssl version
+          current=$(brew --prefix openssl@3)/bin
+          "$current/openssl" version
+          echo "$current" >> "$GITHUB_PATH"
+
       - name: Set up Bun
         if: matrix.gate == 'e2e'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
