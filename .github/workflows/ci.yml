@@ -6,15 +6,21 @@ on:
     branches:
       - main
 
+permissions: {}
+
 jobs:
   test:
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
 
@@ -32,3 +38,105 @@ jobs:
 
       - name: Smoke test binary
         run: dist/w --help
+
+  binaries:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-binaries.yml
+
+  blood:
+    name: ${{ matrix.gate }} ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    needs: binaries
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [gates, e2e]
+        asset: [w-linux-x64, w-darwin-arm64]
+        include:
+          - asset: w-linux-x64
+            compiler: linux-x86_64
+            runner: ubuntu-24.04
+          - asset: w-darwin-arm64
+            compiler: macos-arm64
+            runner: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' blood/workspace.blood)
+          archive="blood-$version-$COMPILER.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+          grep "  $archive\$" .github/workflows/blood.sha256 | (cd "$RUNNER_TEMP" && sha256sum -c -)
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Check
+        if: matrix.gate == 'gates'
+        working-directory: blood
+        run: blood check
+
+      - name: Lint
+        if: matrix.gate == 'gates'
+        working-directory: blood
+        run: blood lint
+
+      - name: Test
+        if: matrix.gate == 'gates'
+        working-directory: blood
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: |
+          blood test 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -q "failed=0" "$RUNNER_TEMP/test.log"
+          grep -q "refused=0" "$RUNNER_TEMP/test.log"
+
+      - name: Set up Bun
+        if: matrix.gate == 'e2e'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        if: matrix.gate == 'e2e'
+        run: bun install --frozen-lockfile
+
+      - name: Download the release build
+        if: matrix.gate == 'e2e'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-${{ matrix.asset }}
+          path: dist
+
+      - name: Server and command suites against the release build
+        if: matrix.gate == 'e2e'
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          chmod +x "dist/$ASSET"
+          W_SHARE_E2E_SERVER="$PWD/dist/$ASSET serve" bun run blood/e2e/run.ts --slow
+
+      - name: Network suites
+        if: matrix.gate == 'e2e'
+        working-directory: blood
+        run: |
+          mkdir "$RUNNER_TEMP/shim"
+          printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$RUNNER_TEMP/shim/mise"
+          chmod +x "$RUNNER_TEMP/shim/mise"
+          export PATH="$RUNNER_TEMP/shim:$PATH"
+          blood check
+          for suite in */network.e2e.ts localtls/archives.e2e.ts; do
+            bun test "./$suite"
+          done
