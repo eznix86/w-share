@@ -41,7 +41,7 @@ jobs:
     steps:
       - name: Install the build tools
         if: runner.os == 'Linux'
-        run: dnf install -y clang git-core glibc-devel binutils tar gzip
+        run: dnf install -y clang git-core curl glibc-devel binutils tar gzip
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

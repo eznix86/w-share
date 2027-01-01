@@ -19,6 +19,7 @@ jobs:
       contents: read
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +32,7 @@ jobs:
         run: |
           version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' blood/cli/version.blood)
           [ -n "$version" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the version $version in blood/cli/version.blood"
             exit 1
@@ -91,6 +93,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: The pushed image starts and reports the version
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+          EXPECTED: ${{ needs.version.outputs.version }}
+        run: |
+          reported=$(docker run --rm --platform "$PLATFORM" "$IMAGE" version --text)
+          echo "source: $EXPECTED, image: $reported"
+          [ "$reported" = "$EXPECTED" ]
+
       - name: Export digest
         run: |
           mkdir -p "${{ runner.temp }}/digests"
@@ -111,11 +123,19 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-binaries.yml
 
+  checks:
+    needs: binaries
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
   merge:
     runs-on: ubuntu-26.04
     needs:
       - version
       - build
+      - binaries
+      - checks
     permissions:
       contents: read
       packages: write
@@ -169,6 +189,7 @@ jobs:
       - version
       - merge
       - binaries
+      - checks
     permissions:
       contents: write
     steps:

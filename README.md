@@ -25,6 +25,7 @@ A self-hosted alternative to ngrok to tunnel local HTTP to the web.
 
 ## Table of contents
 
+- [From version 1 to version 2](#from-version-1-to-version-2)
 - [Client](#client)
   - [Install](#install)
   - [Expose a local target](#expose-a-local-target)
@@ -36,6 +37,31 @@ A self-hosted alternative to ngrok to tunnel local HTTP to the web.
   - [Docker Compose](#docker-compose)
   - [Kubernetes](#kubernetes)
 - [License](#license)
+
+## From version 1 to version 2
+
+Read this before you upgrade a server or a client.
+
+Server:
+
+- Version 1 read `CF-Connecting-IP`, `True-Client-IP` and `X-Real-IP` without an option. Version 2 reads only `X-Forwarded-For`, from the right. To read another header, name it with `--client-ip-header`.
+- Both versions trust loopback and private network proxies by default. Version 2 can change that list with `--trusted-proxy`. See [Proxies and client addresses](#proxies-and-client-addresses).
+- `--domain` is refused if it holds `/`, `:`, spaces or control characters, or if it equals the token.
+- The log shows request paths without the query string.
+
+Client:
+
+- An `https` server must offer TLS 1.3. A public `https` target must offer it too.
+- A wrong token stops the client. Version 1 tried again.
+- With `--auth`, your local site no longer gets the `Authorization` header.
+- Your local site now gets the visitor's headers on a WebSocket, `Cookie` and `Origin` included. With the default `--host-header rewrite`, an `Origin` of the public address is changed to the local one. With `preserve`, allow the public address.
+- `w-share update` without a tag never installs an older version.
+
+Systems:
+
+- macOS 14.4 or newer. Version 1 ran on macOS 13.
+- Linux with glibc 2.25 or newer. Version 1 ran on glibc 2.17.
+- There is no Windows file.
 
 ## Client
 
@@ -187,12 +213,22 @@ openssl rand -hex 24
 
 ### Proxies and client addresses
 
+`--client-ip-header` and `--trusted-proxy` exist only in version 2.
+
 The server limits login tries by the address of the visitor. It reads that address from a proxy header only when the proxy is trusted. By default, it trusts loopback and private network addresses, and it reads `X-Forwarded-For`.
 
-Behind Cloudflare, you must name the Cloudflare header:
+Behind Cloudflare, you must name the Cloudflare header.
+
+If `cloudflared` or a local proxy is in front of the server, its address is private and already trusted:
 
 ```bash
 W_SHARE_TOKEN=dev-token w-share serve --domain share.domain.tld --client-ip-header CF-Connecting-IP
+```
+
+If Cloudflare connects to the server directly, its addresses are public. You must trust them too. Set `CLOUDFLARE_RANGES` to all the IPv4 and IPv6 ranges on [Cloudflare's IP ranges page](https://www.cloudflare.com/ips/), separated by commas, without spaces:
+
+```bash
+W_SHARE_TOKEN=dev-token w-share serve --domain share.domain.tld --client-ip-header CF-Connecting-IP --trusted-proxy "$CLOUDFLARE_RANGES"
 ```
 
 Use `--trusted-proxy` to say which proxies to trust. It takes addresses and networks, separated by commas. Your list replaces the default.
