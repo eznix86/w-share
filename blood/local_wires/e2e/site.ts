@@ -18,6 +18,7 @@ if (behaviour === "deaf") {
 } else {
   const held: (() => void)[] = [];
   let released = false;
+  let witness: { send(text: string): unknown } | undefined;
   process.stdin.on("data", () => {
     released = true;
     for (const release of held.splice(0)) {
@@ -34,6 +35,7 @@ if (behaviour === "deaf") {
         return new Promise<Response>((resolve) => {
           const release = () => resolve(new Response("released"));
           released ? release() : held.push(release);
+          witness?.send("taken");
         });
       }
       return server.upgrade(request, { data: { flood: path === "/flood" } }) ? undefined : new Response("no", { status: 404 });
@@ -41,6 +43,9 @@ if (behaviour === "deaf") {
     websocket: {
       open(socket) {
         socket.send("hello");
+        if (!socket.data.flood) {
+          witness ??= socket;
+        }
         if (socket.data.flood) {
           const noise = "n".repeat(65_536);
           socket.data.timer = setInterval(() => {

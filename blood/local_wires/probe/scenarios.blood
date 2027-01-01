@@ -8,7 +8,6 @@ priv const PAUSED_NS: u64 = 500_000_000u64
 priv const AT_ONCE: u64 = 50u64
 priv const SECOND: u64 = 1_000_000_000u64
 priv const SHORT_NS: u64 = 10_000_000u64
-priv const PACE_NS: u64 = 100_000_000u64
 
 priv fn id_of(number: u64) -> protocol.RequestId {
     protocol.RequestId("$number")
@@ -40,9 +39,10 @@ priv fn open_streams(mut probe: Probe, count: u64)
 }
 
 priv fn open_calls(mut probe: Probe)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
     fails { std.sys.IoError }
 {
+    say("opening calls")
     let next: u64 = 0u64
     while next < CALLS {
         let started = next
@@ -50,8 +50,7 @@ priv fn open_calls(mut probe: Probe)
             probe.said.append_move(probe.wires.start_call(mut probe.poller, id_of(STREAMS + next), request("/held"), moment()))
             next += 1u64
         }
-        let paced = std.sys.Clock.now() + PACE_NS
-        while std.sys.Clock.now() < paced { probe.round(SHORT_NS)? }
+        while probe.taken < next && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
     }
 }
 

@@ -26,6 +26,7 @@ struct Probe {
     shed: u64 = 0u64,
     most_waiting: u64 = 0u64,
     asked: u64 = 0u64,
+    taken: u64 = 0u64,
 }
 
 fn say(text: str) needs { std.sys.Stdio } {
@@ -86,6 +87,8 @@ fn Probe.heard(mut probe: Probe, message: protocol.ClientMessage) {
     let text = std.text.from_utf8_lossy(data.view_of())
     if text == "hello" {
         probe.hellos += 1u64
+    } else if text == "taken" {
+        probe.taken += 1u64
     } else if text == "ping" {
         probe.echoes += 1u64
     } else {
