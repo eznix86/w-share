@@ -79,7 +79,6 @@ priv fn one_round(mut wires: LocalWires, mut poller: std.sys.Poller, now_ns: u64
     let events: Vec<std.sys.PollEvent> = []
     let _ = try std.sys.Poll.wait(mut poller, mut events, .Some(0u64))
     said.append_move(wires.ready(mut poller, events.view_of(), now_ns))
-    said.append_move(wires.time_passed(mut poller, now_ns))
 }
 
 priv fn rounds(mut wires: LocalWires, mut poller: std.sys.Poller, now_ns: u64, mut said: Vec<Said>)
@@ -92,7 +91,7 @@ priv fn shown(said: Vec<Said>) -> Vec<str> {
     let lines: Vec<str> = []
     for item in said {
         lines.push(match item {
-            .CallEnded { id, outcome } => {
+            .CallEnded { id, outcome, .. } => {
                 let name: str = id.clone()
                 let end = match outcome {
                     .Received { response } => "${response.status} ${std.text.from_utf8_lossy(response.body.view_of())}"
@@ -100,15 +99,19 @@ priv fn shown(said: Vec<Said>) -> Vec<str> {
                 }
                 "call $name: $end"
             }
-            .StreamSaid { id, messages } => {
+            .StreamSaid { id, messages, .. } => {
                 let name: str = id.clone()
                 "stream $name says ${spoken(messages)}"
             }
-            .StreamEnded { id, last_messages } => {
+            .StreamEnded { id, last_messages, .. } => {
                 let name: str = id.clone()
                 "stream $name ends ${spoken(last_messages)}"
             }
-            .NeedAddresses { host } => "need $host"
+            .NeedAddresses { host, .. } => "need $host"
+            .IdInUse { id, .. } => {
+                let name: str = id.clone()
+                "id in use $name"
+            }
         })
     }
     lines

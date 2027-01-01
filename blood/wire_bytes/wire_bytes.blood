@@ -1,39 +1,27 @@
 namespace wire_bytes
 
-@derive(Copy, std.Eq, std.Show)
-pub enum Kind {
-    Call
-    Stream
-}
-
-@derive(Copy)
-priv struct Held {
-    kind: Kind,
-    bytes: u64,
-}
-
 pub struct Totals {
-    priv held: Map<u64, Held>,
-    priv streams: std.BTreeSet<(u64, u64)>,
+    priv held: Map<u64, u64>,
+    priv ordered: std.BTreeSet<(u64, u64)>,
     priv total: u64,
 }
 
 pub fn Totals.new() -> Totals {
-    Totals { held: Map.new<u64, Held>(), streams: std.BTreeSet.new(), total: 0u64 }
+    Totals { held: Map.new<u64, u64>(), ordered: std.BTreeSet.new(), total: 0u64 }
 }
 
-pub fn Totals.set(mut totals: Totals, key: u64, kind: Kind, bytes: u64) {
+pub fn Totals.set(mut totals: Totals, key: u64, bytes: u64) {
     totals.forget(key)
     if bytes == 0u64 { return }
     totals.total += bytes
-    totals.held.insert(key, Held { kind, bytes })
-    if kind == .Stream { let _ = totals.streams.insert((bytes, key)) }
+    totals.held.insert(key, bytes)
+    let _ = totals.ordered.insert((bytes, key))
 }
 
 pub fn Totals.forget(mut totals: Totals, key: u64) {
-    if totals.held.remove(key) is .Some(held) {
-        totals.total -= held.bytes
-        if held.kind == .Stream { let _ = totals.streams.remove((held.bytes, key)) }
+    if totals.held.remove(key) is .Some(bytes) {
+        totals.total -= bytes
+        let _ = totals.ordered.remove((bytes, key))
     }
 }
 
@@ -43,6 +31,6 @@ pub fn Totals.total(totals: Totals) -> u64 {
 
 pub fn Totals.over(totals: Totals, limit: u64) -> Option<u64> {
     if totals.total <= limit { return .None }
-    let .Some(most) = totals.streams.last_cloned() else { return .None }
+    let .Some(most) = totals.ordered.last_cloned() else { return .None }
     .Some(most.1)
 }

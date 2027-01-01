@@ -206,6 +206,10 @@ What the Blood client's request, answer and address packages do differently from
 | Local connection that takes no more bytes after the answer | The runtime decides | Closed after at most 5 seconds |
 | Connecting to a local address | The runtime decides | 10 seconds for all addresses of a name, at most 3 for one while others are left. TLS is not counted and has 10 seconds of its own for each connection |
 | Local site that resets after it got a part of the request | Not verified | Not tried again on another address |
+| Memory held for requests and WebSockets | No total | 128 MiB of bytes that wait for the local site on all WebSockets, and 512 MiB of partly received answers and messages. Above it the one that holds most is ended: a WebSocket with close code 1013, a request with the 502 of an answer that is too large |
+| WebSockets to the local site when the tunnel is lost | Left open | Closed with code 1001 |
+| Addresses of the site host | Asked by the runtime | Kept for 10 seconds. A question without an answer in 10 seconds counts as no answer |
+| Number of requests and WebSockets at once | No limit of its own | At most 4,096, fewer when the limit of open files is lower (32 files stay free). 64 places are kept for requests. Above it a request gets 503 `Too many requests at once` and a WebSocket is closed with 1013 |
 
 ## Linux
 

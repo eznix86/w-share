@@ -61,6 +61,7 @@ fn LocalWire.read_waiting(
             .Data { .. } => {
                 touched = true
                 left = left.saturating_sub(into.len())
+                wire.moved += into.len()
                 wire.work.received(into.view_of(), now_ns)
                 continue(move next)
             }
@@ -90,6 +91,7 @@ fn LocalWire.write_waiting(
     match move result {
         .Accepted { n } => if n > 0u64 {
             touched = true
+            wire.moved += n
             wire.work.sent(n)
         }
         .Failed { failure } => {

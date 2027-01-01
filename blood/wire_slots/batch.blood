@@ -24,7 +24,7 @@ pub fn Slots.batch(slots: Slots, events: [std.sys.PollEvent]) -> Vec<Ready> {
     ready
 }
 
-priv fn merged(a: std.sys.PollEvent, b: std.sys.PollEvent) -> std.sys.PollEvent {
+pub fn merged(a: std.sys.PollEvent, b: std.sys.PollEvent) -> std.sys.PollEvent {
     std.sys.PollEvent {
         token: a.token,
         readable: a.readable || b.readable,

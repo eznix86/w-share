@@ -1,0 +1,7 @@
+Package {
+    name: "wire_turns"
+    caps: []
+    deps: [
+        Dep { name: "wire_slots", caps: [] }
+    ]
+}

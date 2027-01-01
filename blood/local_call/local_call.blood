@@ -20,7 +20,7 @@ pub enum Outcome {
 }
 
 priv enum Stage {
-    Running { reader: http1.client.ResponseReader, due_ns: u64 },
+    Running { reader: http1.client.ResponseReader, due_ns: u64, received: u64, most: u64 },
     Ended { outcome: Outcome },
     Taken,
 }
@@ -35,7 +35,7 @@ pub fn LocalCall.new(request: http1.client.ClientRequest, now_ns: u64, limits: L
         http1.client.RequestError.BadMethod | http1.client.RequestError.BadTarget | http1.client.RequestError.BadHeaderName { .. } | http1.client.RequestError.BadHeaderValue { .. } | http1.client.RequestError.ReservedHeader { .. } | http1.client.RequestError.MissingHost | http1.client.RequestError.SecondHost { .. } | http1.client.RequestError.BadKey | http1.client.RequestError.BadProtocol { .. } => return LocalCall { stage: .Ended { outcome: .Failed { failure: .UnsendableRequest } }, outgoing: send_queue.SendQueue.new() }
     }
     let reader = http1.client.ResponseReader.new(request.method, http1.Limits { max_head: limits.max_head, max_body: limits.max_body })
-    LocalCall { stage: .Running { reader, due_ns: now_ns.saturating_add(limits.total_ns) }, outgoing: send_queue.SendQueue.of(move wire) }
+    LocalCall { stage: .Running { reader, due_ns: now_ns.saturating_add(limits.total_ns), received: 0u64, most: limits.max_head.saturating_add(limits.max_body) }, outgoing: send_queue.SendQueue.of(move wire) }
 }
 
 pub fn LocalCall.unsent(call: LocalCall) -> [u8] {
@@ -50,13 +50,20 @@ pub fn LocalCall.write_failed(mut call: LocalCall) {
     call.outgoing.shut()
 }
 
+pub fn LocalCall.received_held(call: LocalCall) -> u64 {
+    match call.stage {
+        .Running { received, most, .. } => std.num.min(received, most)
+        .Ended { .. } | .Taken => 0u64
+    }
+}
+
 pub fn LocalCall.received(mut call: LocalCall, bytes: [u8]) {
     match move std.mem.replace(mut call.stage, .Taken) {
-        .Running { reader, due_ns } => {
+        .Running { reader, due_ns, received, most } => {
             reader.push(bytes)
             match reader.next() {
                 .Some(event) => call.end(outcome_of(move event))
-                .None => call.stage = .Running { reader, due_ns }
+                .None => call.stage = .Running { reader, due_ns, received: received.saturating_add(bytes.len), most }
             }
         }
         .Ended { outcome } => call.stage = .Ended { outcome }
@@ -105,8 +112,8 @@ pub fn LocalCall.due_ns(call: LocalCall) -> Option<u64> {
 pub fn LocalCall.take_outcome(mut call: LocalCall) -> Option<Outcome> {
     match move std.mem.replace(mut call.stage, .Taken) {
         .Ended { outcome } => .Some(move outcome)
-        .Running { reader, due_ns } => {
-            call.stage = .Running { reader, due_ns }
+        .Running { reader, due_ns, received, most } => {
+            call.stage = .Running { reader, due_ns, received, most }
             .None
         }
         .Taken => .None

@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "addresses", caps: [] }
         Dep { name: "alarms", caps: [] }
+        Dep { name: "http1", caps: [] }
         Dep { name: "http1.client", caps: [] }
         Dep { name: "local_answer", caps: [] }
         Dep { name: "local_call", caps: [] }
@@ -24,10 +25,10 @@ Package {
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "wire_bytes", caps: [] }
         Dep { name: "wire_slots", caps: [] }
+        Dep { name: "wire_turns", caps: [] }
     ]
     test_deps: [
         Dep { name: "host_header", caps: [] }
-        Dep { name: "http1", caps: [] }
         Dep { name: "websocket", caps: [] }
     ]
 }

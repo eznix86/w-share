@@ -1,0 +1,67 @@
+namespace local_frames
+
+priv const DATA_OPCODES: u8 = 8u8
+
+@derive(Copy)
+priv struct Frame {
+    data: bool,
+    last: bool,
+    left: u64,
+}
+
+struct Partial {
+    priv head: Vec<u8>,
+    priv frame: Option<Frame>,
+    priv message: u64,
+}
+
+fn Partial.new() -> Partial {
+    Partial { head: [], frame: .None, message: 0u64 }
+}
+
+fn Partial.held(partial: Partial) -> u64 {
+    partial.message
+}
+
+fn Partial.feed(mut partial: Partial, bytes: [u8]) {
+    let at: u64 = 0u64
+    while at < bytes.len {
+        match partial.frame {
+            .None => {
+                partial.head.push(bytes[at])
+                at += 1u64
+                if frame_of(partial.head.view_of()) is .Some(frame) {
+                    partial.head.clear()
+                    partial.enter(frame)
+                }
+            }
+            .Some(frame) => {
+                let count = std.num.min(frame.left, bytes.len - at)
+                at += count
+                if frame.data { partial.message = partial.message.saturating_add(count) }
+                partial.enter(Frame { data: frame.data, last: frame.last, left: frame.left - count })
+            }
+        }
+    }
+}
+
+priv fn Partial.enter(mut partial: Partial, frame: Frame) {
+    if frame.left > 0u64 {
+        partial.frame = .Some(frame)
+        return
+    }
+    partial.frame = .None
+    if frame.data && frame.last { partial.message = 0u64 }
+}
+
+priv fn frame_of(head: [u8]) -> Option<Frame> {
+    if head.len < 2u64 { return .None }
+    let short = (head[1u64] & 0x7fu8).to_u64()
+    let extended: u64 = if short == 126u64 { 2u64 } else if short == 127u64 { 8u64 } else { 0u64 }
+    let mask: u64 = if (head[1u64] & 0x80u8) != 0u8 { 4u64 } else { 0u64 }
+    if head.len < 2u64 + extended + mask { return .None }
+    let length: u64 = 0u64
+    for i in 2u64..2u64 + extended { length = (length << 8u64) | head[i].to_u64() }
+    if extended == 0u64 { length = short }
+    .Some(Frame { data: (head[0u64] & 0x0fu8) < DATA_OPCODES, last: (head[0u64] & 0x80u8) != 0u8, left: length })
+}

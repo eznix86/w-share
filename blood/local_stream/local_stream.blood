@@ -2,6 +2,8 @@ namespace local_stream
 
 priv const FRAME_HEADER_BYTES: u64 = 14u64
 
+priv const OPENING_BYTES: u64 = 131_072u64
+
 priv const QUEUED_BYTES: u64 = 16_777_216u64 + FRAME_HEADER_BYTES
 
 @derive(Copy)
@@ -14,7 +16,7 @@ pub struct Limits {
 }
 
 priv enum Stage {
-    Opening { handshake: local_opening.Handshake, waiting: Vec<local_frames.FromVisitor>, waiting_bytes: u64 },
+    Opening { handshake: local_opening.Handshake, waiting: Vec<local_frames.FromVisitor>, waiting_bytes: u64, answered_bytes: u64 },
     Open { frames: local_frames.Frames },
     Over,
 }
@@ -29,7 +31,7 @@ pub struct LocalStream {
 pub fn LocalStream.new(id: protocol.RequestId, move request: http1.client.ClientRequest, now_ns: u64, limits: Limits) -> LocalStream {
     let out = local_frames.Outbound.new()
     let handshake = local_opening.Handshake.new(move request, now_ns, limits.open_ns, mut out.wire)
-    let stream = LocalStream { id: id.clone(), limits, stage: .Opening { handshake, waiting: [], waiting_bytes: 0u64 }, out }
+    let stream = LocalStream { id: id.clone(), limits, stage: .Opening { handshake, waiting: [], waiting_bytes: 0u64, answered_bytes: 0u64 }, out }
     stream.give_up_if_refused()
     stream
 }
@@ -41,7 +43,7 @@ pub fn LocalStream.unsent(stream: LocalStream) -> [u8] {
 pub fn LocalStream.sent(mut stream: LocalStream, count: u64) requires count <= stream.unsent().len {
     stream.out.wire.advance(count)
     match move std.mem.replace(mut stream.stage, .Over) {
-        .Opening { handshake, waiting, waiting_bytes } => stream.stage = .Opening { handshake, waiting, waiting_bytes }
+        .Opening { handshake, waiting, waiting_bytes, answered_bytes } => stream.stage = .Opening { handshake, waiting, waiting_bytes, answered_bytes }
         .Open { frames } => {
             frames.written(mut stream.out)
             stream.stage = .Open { frames }
@@ -53,7 +55,7 @@ pub fn LocalStream.sent(mut stream: LocalStream, count: u64) requires count <= s
 pub fn LocalStream.write_failed(mut stream: LocalStream) {
     stream.out.wire.shut()
     match move std.mem.replace(mut stream.stage, .Over) {
-        .Opening { handshake, waiting, waiting_bytes } => stream.stage = .Opening { handshake, waiting, waiting_bytes }
+        .Opening { handshake, waiting, waiting_bytes, answered_bytes } => stream.stage = .Opening { handshake, waiting, waiting_bytes, answered_bytes }
         .Open { frames } => {
             frames.written(mut stream.out)
             stream.stage = .Open { frames }
@@ -67,15 +69,23 @@ pub fn LocalStream.held(stream: LocalStream) -> u64 {
     stream.out.wire.queued() + waiting
 }
 
+pub fn LocalStream.received_held(stream: LocalStream) -> u64 {
+    match stream.stage {
+        .Opening { answered_bytes, .. } => std.num.min(answered_bytes, OPENING_BYTES)
+        .Open { frames } => frames.received_held()
+        .Over => 0u64
+    }
+}
+
 pub fn LocalStream.from_visitor(mut stream: LocalStream, move message: local_frames.FromVisitor, now_ns: u64) needs { masks.Masks } {
     match move std.mem.replace(mut stream.stage, .Over) {
-        .Opening { handshake, waiting, waiting_bytes } => {
+        .Opening { handshake, waiting, waiting_bytes, answered_bytes } => {
             let total = waiting_bytes + size_of(message) + FRAME_HEADER_BYTES
             if total > stream.limits.waiting_bytes {
                 stream.give_up(.Some(local_close.LocalClose { code: websocket.CLOSE_TOO_BIG, reason: "" }))
             } else {
                 waiting.push(move message)
-                stream.stage = .Opening { handshake, waiting, waiting_bytes: total }
+                stream.stage = .Opening { handshake, waiting, waiting_bytes: total, answered_bytes }
             }
         }
         .Open { frames } => {
@@ -88,10 +98,10 @@ pub fn LocalStream.from_visitor(mut stream: LocalStream, move message: local_fra
 
 pub fn LocalStream.received(mut stream: LocalStream, bytes: [u8], now_ns: u64) needs { masks.Masks } {
     match move std.mem.replace(mut stream.stage, .Over) {
-        .Opening { handshake, waiting, waiting_bytes } => {
+        .Opening { handshake, waiting, waiting_bytes, answered_bytes } => {
             handshake.received(bytes)
             match handshake.take_outcome() {
-                .None => stream.stage = .Opening { handshake, waiting, waiting_bytes }
+                .None => stream.stage = .Opening { handshake, waiting, waiting_bytes, answered_bytes: answered_bytes.saturating_add(bytes.len) }
                 .Some(outcome) => match move outcome {
                     .Opened { rest } => stream.open(move waiting, rest.view_of(), now_ns)
                     .Refused => stream.give_up(.None)
@@ -119,9 +129,9 @@ pub fn LocalStream.connection_lost(mut stream: LocalStream) {
 
 pub fn LocalStream.time_passed(mut stream: LocalStream, now_ns: u64) {
     match move std.mem.replace(mut stream.stage, .Over) {
-        .Opening { handshake, waiting, waiting_bytes } => {
+        .Opening { handshake, waiting, waiting_bytes, answered_bytes } => {
             handshake.time_passed(now_ns)
-            stream.stage = .Opening { handshake, waiting, waiting_bytes }
+            stream.stage = .Opening { handshake, waiting, waiting_bytes, answered_bytes }
         }
         .Open { frames } => {
             frames.time_passed(now_ns, mut stream.out)

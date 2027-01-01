@@ -1,0 +1,46 @@
+namespace wire_turns
+
+@derive(Copy)
+pub struct Turn {
+    pub key: u64,
+    pub ready: Option<wire_slots.Ready>,
+}
+
+pub struct Turns {
+    priv order: std.VecDeque<u64>,
+    priv events: Map<u64, Option<wire_slots.Ready>>,
+}
+
+pub fn Turns.new() -> Turns {
+    Turns { order: std.VecDeque.new(), events: Map.new() }
+}
+
+pub fn Turns.add(mut turns: Turns, key: u64, ready: Option<wire_slots.Ready>) {
+    match turns.events.lookup(key) {
+        .Some(before) => turns.events.insert(key, joined(before, ready))
+        .None => {
+            turns.order.push_back(key)
+            turns.events.insert(key, ready)
+        }
+    }
+}
+
+pub fn Turns.next(mut turns: Turns) -> Option<Turn> {
+    let .Some(key) = turns.order.pop_front() else { return .None }
+    let ready: Option<wire_slots.Ready> = match turns.events.remove(key) {
+        .Some(found) => found
+        .None => .None
+    }
+    .Some(Turn { key, ready })
+}
+
+pub fn Turns.is_empty(turns: Turns) -> bool {
+    turns.order.len() == 0u64
+}
+
+priv fn joined(before: Option<wire_slots.Ready>, after: Option<wire_slots.Ready>) -> Option<wire_slots.Ready> {
+    let .Some(older) = before else { return after }
+    let .Some(newer) = after else { return before }
+    if newer.attempt != older.attempt { return after }
+    .Some(wire_slots.Ready { key: newer.key, attempt: newer.attempt, event: wire_slots.merged(older.event, newer.event) })
+}

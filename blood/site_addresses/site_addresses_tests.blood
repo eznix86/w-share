@@ -100,3 +100,27 @@ test "an address that is typed needs no question" {
         assert joined is .Known { found: .Addresses { .. } }
     }
 }
+
+test "a question without an answer for ten seconds gives back who waits, and is asked again" {
+    let book = Book.new("site.test")
+    let _ = book.join(1u64, SECOND)
+    let due = book.due_ns()
+
+    let early = book.expire(SECOND + ASKED_NS - 1u64)
+    let at = book.expire(SECOND + ASKED_NS)
+
+    assert due == .Some(SECOND + ASKED_NS)
+    assert early.len() == 0u64 && at == [1u64]
+    assert said(book.join(2u64, SECOND + ASKED_NS)) == "ask"
+}
+
+test "a forgotten question is asked again, and its answer changes nothing" {
+    let book = Book.new("site.test")
+    let _ = book.join(1u64, 0u64)
+
+    book.forget_question()
+    let (released, _) = book.answer(found(), SECOND)
+
+    assert released.len() == 0u64 && book.due_ns() == .None
+    assert said(book.join(2u64, SECOND)) == "ask"
+}

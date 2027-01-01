@@ -1,0 +1,45 @@
+namespace local_frames
+
+priv fn raw_frame(first: u8, length: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = [first]
+    if length < 126u64 {
+        bytes.push(length.to_u8())
+    } else {
+        bytes.push(126u8)
+        bytes.push((length >> 8u64).to_u8())
+        bytes.push((length & 0xffu64).to_u8())
+    }
+    for _ in 0u64..length { bytes.push(97u8) }
+    bytes
+}
+
+test "what arrived of an unfinished message is held, through its fragments and a ping between them" {
+    let partial = Partial.new()
+    let first = raw_frame(0x01u8, 300u64)
+
+    partial.feed(first.view_of()[0u64..104u64])
+    let in_first = partial.held()
+    partial.feed(first.view_of()[104u64..first.len()])
+    partial.feed(raw_frame(0x89u8, 5u64).view_of())
+    partial.feed(raw_frame(0x00u8, 20u64).view_of())
+    let between = partial.held()
+    partial.feed(raw_frame(0x80u8, 1u64).view_of())
+
+    assert in_first == 100u64
+    assert between == 320u64
+    assert partial.held() == 0u64
+}
+
+test "every cut of the bytes holds the same" {
+    let bytes = raw_frame(0x82u8, 200u64)
+    bytes.append_move(raw_frame(0x02u8, 130u64))
+
+    for cut in 0u64..=bytes.len() {
+        let partial = Partial.new()
+
+        partial.feed(bytes.view_of()[0u64..cut])
+        partial.feed(bytes.view_of()[cut..bytes.len()])
+
+        assert partial.held() == 130u64
+    }
+}

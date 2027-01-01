@@ -34,6 +34,7 @@ pub struct LocalWire {
     priv reading: Reading,
     priv socket: socket_watch.SocketWatch,
     priv limits: Limits,
+    priv moved: u64,
 }
 
 pub fn LocalWire.start(
@@ -44,7 +45,7 @@ pub fn LocalWire.start(
 ) -> LocalWire needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let results = local_work.Results.new()
     let progress = work.collect(mut results)
-    let wire = LocalWire { link: .Closed, work: move work, results: move results, reading: .Flowing, socket: socket_watch.SocketWatch.new(), limits }
+    let wire = LocalWire { link: .Closed, work: move work, results: move results, reading: .Flowing, socket: socket_watch.SocketWatch.new(), limits, moved: 0u64 }
     if progress == .Running {
         wire.take_up(local_dial.start(move site, moment))
     } else {
@@ -100,6 +101,27 @@ pub fn LocalWire.held(wire: LocalWire) -> u64 {
         .Closed => 0u64
     }
     wire.work.held() + sealed
+}
+
+pub fn LocalWire.flush(mut wire: LocalWire) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    match move std.mem.replace(mut wire.link, .Closed) {
+        .Committed { line } => {
+            let touched = true
+            let (after, _) = wire.write_waiting(move line, mut touched)
+            wire.become(.Committed { line: move after })
+        }
+        .Trying { line, dial, securing } => wire.become(.Trying { line: move line, dial: move dial, securing })
+        .Ending { line, until_ns } => wire.become(.Ending { line: move line, until_ns })
+        .Closed => {}
+    }
+}
+
+pub fn LocalWire.received_held(wire: LocalWire) -> u64 {
+    wire.work.received_held()
+}
+
+pub fn LocalWire.take_moved(mut wire: LocalWire) -> u64 {
+    std.mem.replace(mut wire.moved, 0u64)
 }
 
 pub fn LocalWire.is_over(wire: LocalWire) -> bool {

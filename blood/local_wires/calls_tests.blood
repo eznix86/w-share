@@ -141,21 +141,45 @@ test "a site that nobody listens on ends the call once" {
     }
 }
 
-test "with no free slot a start ends at once" {
+test "streams leave places for calls, and a start without a place is refused" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
         let poller = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut poller) ?? ()
         let limits = Limits {}
-        limits.wires = 1u64
+        limits.wires = 3u64
+        limits.call_places = 1u64
         let wires = wires_to("site.test:8000", move limits)?
+        defer wires.close()
+        let _ = wires.start_stream(mut poller, id("1"), "/", [], moment(0u64))
+        let _ = wires.start_stream(mut poller, id("2"), "/", [], moment(0u64))
+
+        let third = wires.start_stream(mut poller, id("3"), "/", [], moment(0u64))
+        let call = wires.start_call(mut poller, id("4"), request("one"), moment(0u64))
+        let over = wires.start_call(mut poller, id("5"), request("two"), moment(0u64))
+
+        let refused: Vec<str> = ["stream 3 ends [close 1013]"]
+        let busy: Vec<str> = ["call 5: 503 Too many requests at once"]
+        assert shown(third) == refused
+        assert call.len() == 0u64
+        assert shown(over) == busy
+        assert wires.open_count() == 3u64
+    }
+}
+
+test "a start with an id that is still live is refused, and the first one goes on" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("site.test:8000", Limits {})?
         defer wires.close()
         let _ = wires.start_call(mut poller, id("1"), request("one"), moment(0u64))
 
-        let said = wires.start_call(mut poller, id("2"), request("two"), moment(0u64))
-        said.append_move(wires.start_stream(mut poller, id("3"), "/", [], moment(0u64)))
+        let call = wires.start_call(mut poller, id("1"), request("two"), moment(0u64))
+        let stream = wires.start_stream(mut poller, id("1"), "/", [], moment(0u64))
 
-        let expected: Vec<str> = ["call 2: Failure.CannotConnect", "stream 3 ends [close 0]"]
-        assert shown(said) == expected
+        let expected: Vec<str> = ["id in use 1"]
+        assert shown(call) == expected && shown(stream) == expected
+        assert wires.open_count() == 1u64
     }
 }
 

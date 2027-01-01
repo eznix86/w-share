@@ -36,12 +36,20 @@ pub struct Frames {
     priv id: protocol.RequestId,
     priv limits: Limits,
     priv reader: websocket.Connection,
+    priv partial: Partial,
     priv phase: Phase,
 }
 
 pub fn Frames.open(id: protocol.RequestId, limits: Limits) -> Frames {
     let reader = websocket.Connection.new_client(websocket.Limits { max_frame_bytes: limits.max_message_bytes, max_message_bytes: limits.max_message_bytes })
-    Frames { id: id.clone(), limits, reader, phase: .Open }
+    Frames { id: id.clone(), limits, reader, partial: Partial.new(), phase: .Open }
+}
+
+pub fn Frames.received_held(frames: Frames) -> u64 {
+    match frames.phase {
+        .Open | .AwaitingClose { .. } => frames.partial.held()
+        .Flushing { .. } | .Over => 0u64
+    }
 }
 
 pub fn Frames.is_over(frames: Frames) -> bool {
@@ -85,6 +93,7 @@ pub fn Frames.from_visitor(mut frames: Frames, move message: FromVisitor, now_ns
 
 pub fn Frames.received(mut frames: Frames, bytes: [u8], now_ns: u64, mut out: Outbound) needs { masks.Masks } {
     if frames.phase is .Open | .AwaitingClose { .. } {
+        frames.partial.feed(bytes)
         let events = frames.reader.receive(bytes)
         for event in move events {
             frames.take_event(move event, now_ns, mut out)

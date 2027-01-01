@@ -69,6 +69,7 @@ priv fn checked_off(said: Vec<Said>, mut calls: Set<str>, mut streams: Set<str>)
                 assert streams.remove(name)
             }
             .NeedAddresses { .. } => {}
+            .IdInUse { .. } => assert false
         }
     }
 }
@@ -81,6 +82,8 @@ test "in any order of starts, ends, events and time each start has one end and n
         defer std.sys.Poll.close(mut poller) ?? ()
         let limits = Limits {}
         limits.wires = 6u64
+        limits.finishing = 2u64
+        limits.call_places = 2u64
         limits.waiting_bytes = 1_500u64
         let wires = wires_to("site.test:8000", move limits)?
         defer wires.close()
@@ -91,7 +94,7 @@ test "in any order of starts, ends, events and time each start has one end and n
         for _ in 0u64..60u64 {
             let name = "${record.started}"
             let pick = t.pick(16u64)
-            match t.pick(14u64) {
+            match t.pick(15u64) {
                 0u64 => {
                     record.started += 1u64
                     let _ = record.calls.insert(name.clone())
@@ -129,12 +132,18 @@ test "in any order of starts, ends, events and time each start has one end and n
                 }
                 8u64 => record.now_ns += if pick == 0u64 { 11u64 * SECOND } else { SECOND / 10u64 }
                 9u64 => said.append_move(if pick < 8u64 { wires.pause(mut poller, record.now_ns) } else { wires.go_on(mut poller, record.now_ns) })
+                14u64 => {
+                    wires.end_all(mut poller, record.now_ns)
+                    record.calls = Set.new()
+                    record.streams = Set.new()
+                }
                 _ => one_round(mut wires, mut poller, record.now_ns, mut said)
             }
             checked_off(said, mut record.calls, mut record.streams)
             said.clear()
             assert wires.open_count() >= record.calls.len() + record.streams.len()
-            assert wires.bytes.over(1_500u64) == .None
+            assert wires.open_count() <= record.calls.len() + record.streams.len() + 2u64
+            assert wires.open_count() <= 6u64
         }
 
         said.append_move(wires.addresses_answered(mut poller, .NoAnswer, moment(record.now_ns)))

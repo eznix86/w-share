@@ -1,35 +1,23 @@
 namespace wire_bytes
 
-test "a total at the limit names nobody, and one byte more names the largest stream" {
+test "a total at the limit names nobody, and one byte more names the one that holds most" {
     let totals = Totals.new()
-    totals.set(1u64, .Stream, 40u64)
-    totals.set(2u64, .Stream, 60u64)
+    totals.set(1u64, 40u64)
+    totals.set(2u64, 60u64)
 
     let at = totals.over(100u64)
-    totals.set(3u64, .Stream, 1u64)
+    totals.set(3u64, 1u64)
     let above = totals.over(100u64)
 
     assert at == .None && above == .Some(2u64)
 }
 
-test "a call counts in the total and is never named" {
-    let totals = Totals.new()
-    totals.set(1u64, .Call, 500u64)
-    totals.set(2u64, .Stream, 1u64)
-
-    let with_a_stream = totals.over(100u64)
-    totals.forget(2u64)
-    let calls_alone = totals.over(100u64)
-
-    assert with_a_stream == .Some(2u64) && calls_alone == .None
-}
-
 test "a new amount replaces the old one, and a forgotten owner no longer counts" {
     let totals = Totals.new()
-    totals.set(1u64, .Stream, 10u64)
-    totals.set(2u64, .Stream, 7u64)
+    totals.set(1u64, 10u64)
+    totals.set(2u64, 7u64)
 
-    totals.set(1u64, .Stream, 3u64)
+    totals.set(1u64, 3u64)
     totals.forget(2u64)
 
     assert totals.total() == 3u64
@@ -46,7 +34,7 @@ test "random changes keep the total of a simple list" (seed: u64, mut t: std.Tap
             totals.forget(key)
             let _ = model.remove(key)
         } else {
-            totals.set(key, if key % 2u64 == 0u64 { .Call } else { .Stream }, bytes)
+            totals.set(key, bytes)
             model.insert(key, bytes)
         }
 
@@ -55,13 +43,13 @@ test "random changes keep the total of a simple list" (seed: u64, mut t: std.Tap
         for other in 0u64..10u64 {
             let held = model.lookup(other) ?? 0u64
             sum += held
-            if other % 2u64 == 1u64 { largest = std.num.max(largest, held) }
+            largest = std.num.max(largest, held)
         }
         assert totals.total() == sum
         if totals.over(100u64) is .Some(victim) {
-            assert sum > 100u64 && victim % 2u64 == 1u64 && model.lookup(victim) == .Some(largest)
+            assert sum > 100u64 && model.lookup(victim) == .Some(largest)
         } else {
-            assert sum <= 100u64 || largest == 0u64
+            assert sum <= 100u64
         }
     }
 }

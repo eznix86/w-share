@@ -46,6 +46,13 @@ pub fn Work.held(work: Work) -> u64 {
     }
 }
 
+pub fn Work.received_held(work: Work) -> u64 {
+    match work {
+        .Call { call } => call.received_held()
+        .Stream { stream } => stream.received_held()
+    }
+}
+
 pub fn Work.sent(mut work: Work, count: u64) requires count <= work.unsent_len() {
     match move work {
         .Call { call } => {

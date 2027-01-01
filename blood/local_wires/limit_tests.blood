@@ -1,0 +1,305 @@
+namespace local_wires
+
+priv const MEBIBYTE: u64 = 1_048_576u64
+
+priv fn open_and_close(
+    mut wires: LocalWires,
+    mut poller: std.sys.Poller,
+    server: std.os.Fd,
+    number: u64,
+    mut said: Vec<Said>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks } fails { std.sys.IoError } {
+    let name = "s$number"
+    said.append_move(wires.start_stream(mut poller, id(name), "/", [], moment(SECOND)))
+    let peer = accepted(server)?
+    defer std.sys.Net.close_quiet(move peer)
+    said.append_move(wires.end_stream(mut poller, id(name), SECOND))
+}
+
+priv fn send_all(mut wires: LocalWires, mut poller: std.sys.Poller, peer: std.os.Fd, bytes: [u8], mut said: Vec<Said>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls, masks.Masks }
+{
+    let at: u64 = 0u64
+    while at < bytes.len {
+        let end = std.num.min(bytes.len, at + 65_536u64)
+        match try std.sys.Net.send_vectored2(peer, bytes[at..end], "") {
+            .Ok(n) => at += n
+            .Err(_) => {}
+        }
+        one_round(mut wires, mut poller, SECOND, mut said)
+    }
+}
+
+test "a small stream survives 13 uploads of 10 MiB to a site that reads nothing" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("s"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let body = filled(10u64 * MEBIBYTE)
+
+        for number in 0u64..13u64 {
+            said.append_move(wires.start_call(mut poller, id("$number"), request(body), moment(SECOND)))
+        }
+        said.append_move(wires.to_stream(mut poller, id("s"), visitor("still here"), SECOND))
+
+        assert said.len() == 0u64
+        assert wires.open_count() == 14u64
+        assert wires.waiting_bytes() < MEBIBYTE
+    }
+}
+
+test "5,000 streams opened and closed at once do not stop a call" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said: Vec<Said> = []
+        for number in 0u64..5_000u64 {
+            open_and_close(mut wires, mut poller, server, number, mut said)?
+        }
+        let finishing = wires.open_count()
+
+        said.append_move(wires.start_call(mut poller, id("call"), request("ping"), moment(SECOND)))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send(peer, ANSWER)
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let expected: Vec<str> = ["call call: 200 hello"]
+        assert finishing == 256u64
+        assert shown(said) == expected
+    }
+}
+
+test "a wire that finishes takes no place from a new start" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.wires = 4u64
+        limits.call_places = 0u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said: Vec<Said> = []
+        for number in 0u64..4u64 {
+            open_and_close(mut wires, mut poller, server, number, mut said)?
+        }
+
+        said.append_move(wires.start_call(mut poller, id("call"), request("ping"), moment(SECOND)))
+
+        assert said.len() == 0u64
+        assert wires.open_count() == 4u64
+    }
+}
+
+test "above the limit of finishing wires the oldest is closed at once, after its close went out" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.finishing = 1u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("1"), "/", [], moment(0u64))
+        let first = accepted(server)?
+        defer std.sys.Net.close_quiet(move first)
+        said.append_move(wires.start_stream(mut poller, id("2"), "/", [], moment(0u64)))
+        let second = accepted(server)?
+        defer std.sys.Net.close_quiet(move second)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(first, text_of(arrived(first)))?
+        send_switch(second, text_of(arrived(second)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        said.append_move(wires.end_stream(mut poller, id("1"), SECOND))
+
+        said.append_move(wires.end_stream(mut poller, id("2"), SECOND))
+
+        let farewell: Vec<websocket.Event> = [.Close(.Status { code: 1001u16, reason: "" })]
+        assert read_by_site(arrived(first)) == farewell
+        assert closed(first) && wires.open_count() == 1u64
+    }
+}
+
+test "a wire that finishes is read while the tunnel is paused, and ends early" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("1"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        said.append_move(wires.pause(mut poller, SECOND))
+        said.append_move(wires.end_stream(mut poller, id("1"), SECOND))
+        rounds(mut wires, mut poller, SECOND, mut said)
+        std.sys.Net.send(peer, [0x88u8, 0x00u8])?
+
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        assert wires.open_count() == 0u64
+    }
+}
+
+test "a download of 10 MiB arrives with the limits that are the default" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("127.0.0.1:8000", Limits {})?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request(""), moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let answer = "HTTP/1.1 200 OK\r\nContent-Length: 10485760\r\n\r\n${filled(10u64 * MEBIBYTE)}"
+
+        send_all(mut wires, mut poller, peer, std.bytes.of_str(answer).view_of(), mut said)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        for _ in 0u64..64u64 { one_round(mut wires, mut poller, SECOND, mut said) }
+
+        assert said.len() == 1u64
+        let .CallEnded { outcome, .. } = said[0u64] else {
+            std.test.fail_msg("no end of the call")
+            return
+        }
+        let .Received { response } = outcome else {
+            std.test.fail_msg("the call failed")
+            return
+        }
+        assert response.body.len() == 10u64 * MEBIBYTE && wires.received_bytes() == 0u64
+    }
+}
+
+test "above the total of received bytes the call that holds most gets the answer that is too large" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.call.max_head = 200u64
+        limits.call.max_body = 1_000u64
+        limits.received_bytes = 1_200u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request(""), moment(0u64))
+        let first = accepted(server)?
+        defer std.sys.Net.close_quiet(move first)
+        said.append_move(wires.start_call(mut poller, id("2"), request(""), moment(0u64)))
+        let second = accepted(server)?
+        defer std.sys.Net.close_quiet(move second)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send(first, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n${filled(500u64)}")
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let calm = said.len()
+
+        send(second, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n${filled(700u64)}")
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let expected: Vec<str> = ["call 2: Failure.TooLarge"]
+        assert calm == 0u64
+        assert shown(said) == expected
+        assert wires.received_bytes() <= 1_200u64 && wires.open_count() == 1u64
+    }
+}
+
+test "a message that is partly received counts, and above the total its stream is ended with 1013" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.call.max_head = 200u64
+        limits.call.max_body = 100u64
+        limits.received_bytes = 1_000u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said = wires.start_stream(mut poller, id("7"), "/", [], moment(0u64))
+        let peer = accepted(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send_switch(peer, text_of(arrived(peer)))?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let message = websocket.encode_server_text(filled(2_000u64))
+        std.sys.Net.send(peer, message.view_of()[0u64..604u64])?
+        rounds(mut wires, mut poller, SECOND, mut said)
+        let held = wires.received_bytes()
+
+        std.sys.Net.send(peer, message.view_of()[604u64..1_404u64])?
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        let expected: Vec<str> = ["stream 7 ends [close 1013]"]
+        assert held == 600u64
+        assert shown(said) == expected
+        assert wires.received_bytes() == 0u64
+    }
+}
+
+test "a round that has used its budget goes on in the next one, and the tunnel can pause between them" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let server = listener()?
+        defer std.sys.Net.close_quiet(move server)
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let limits = Limits {}
+        limits.round_bytes = 1u64
+        let wires = wires_to("127.0.0.1:8000", move limits)?
+        defer wires.close()
+        let said = wires.start_call(mut poller, id("1"), request(""), moment(0u64))
+        let first = accepted(server)?
+        defer std.sys.Net.close_quiet(move first)
+        said.append_move(wires.start_call(mut poller, id("2"), request(""), moment(0u64)))
+        let second = accepted(server)?
+        defer std.sys.Net.close_quiet(move second)
+        rounds(mut wires, mut poller, SECOND, mut said)
+        send(first, ANSWER)
+        send(second, ANSWER)
+
+        one_round(mut wires, mut poller, SECOND, mut said)
+        let after_one = said.len()
+        let due = wires.due_ns()
+        said.append_move(wires.pause(mut poller, SECOND))
+        one_round(mut wires, mut poller, SECOND, mut said)
+        let while_paused = said.len()
+        said.append_move(wires.go_on(mut poller, SECOND))
+        rounds(mut wires, mut poller, SECOND, mut said)
+
+        assert after_one == 1u64 && due == .Some(0u64)
+        assert while_paused == 1u64
+        assert said.len() == 2u64 && wires.open_count() == 0u64
+    }
+}
+
+test "the places follow the limit of open files, with files kept free" {
+    let cases: Vec<(u64, u64)> = [(0u64, 0u64), (32u64, 0u64), (256u64, 224u64), (4_128u64, 4_096u64), (1_000_000u64, 4_096u64)]
+    for (open_files, places) in cases {
+        let limits = Limits.fitting(open_files)
+
+        assert limits.wires == places
+    }
+    assert Limits.wanted_open_files() == 4_128u64
+}

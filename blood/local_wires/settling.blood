@@ -1,6 +1,14 @@
 namespace local_wires
 
 priv const SHED_CODE: i64 = 1013i64
+priv const BUSY_STATUS: u16 = 503u16
+priv const BUSY_TEXT: str = "Too many requests at once"
+
+@derive(Copy, std.Eq)
+priv enum Life {
+    Running
+    Over
+}
 
 fn LocalWires.settle(
     mut wires: LocalWires,
@@ -19,19 +27,19 @@ fn LocalWires.settle(
 priv fn LocalWires.settle_waiting(
     mut wires: LocalWires,
     key: u64,
-    kind: wire_bytes.Kind,
+    kind: Kind,
     move owner: Owner,
     move work: local_work.Work,
     now_ns: u64,
 ) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let results = local_work.Results.new()
     if work.collect(mut results) != .Running {
-        let _ = wires.tell(kind, move owner, move results.outcome, move results.messages, .Over, now_ns)
-        wires.forget(key)
+        let told = wires.tell(key, kind, move owner, move results.outcome, move results.messages, .Over, now_ns)
+        wires.forget(key, move told)
         return
     }
     wires.arm(key, work.due_ns())
-    wires.bytes.set(key, kind, work.held())
+    wires.count(key, kind, work.held(), work.received_held())
     wires.put(key, Entry { kind, owner: move owner, body: .Waiting { work: move work } })
 }
 
@@ -39,7 +47,7 @@ priv fn LocalWires.settle_wire(
     mut wires: LocalWires,
     mut poller: std.sys.Poller,
     key: u64,
-    kind: wire_bytes.Kind,
+    kind: Kind,
     move owner: Owner,
     move wire: local_wire.LocalWire,
     now_ns: u64,
@@ -47,19 +55,17 @@ priv fn LocalWires.settle_wire(
     let outcome = wire.take_outcome()
     let messages = wire.take_messages()
     let life: Life = if wire.is_over() { .Over } else { .Running }
-    let told = wires.tell(kind, move owner, move outcome, move messages, life, now_ns)
+    let told = wires.tell(key, kind, move owner, move outcome, move messages, life, now_ns)
     if life == .Over || told is .Retired { until_ns } && now_ns >= until_ns {
         wire.close()
-        wires.forget(key)
+        wires.forget(key, move told)
         return
     }
+    if told is .Retired { .. } { wire.set_reading(.Flowing) }
     if carried_out(mut poller, key, wire.watch()) == .Refused {
-        if told is .Live { id } {
-            wires.said.push(gone(kind, protocol.RequestId(id.clone())))
-            let _ = wires.ids.remove(id)
-        }
+        if told is .Live { id } { wires.lose(kind, protocol.RequestId(id.clone())) }
         wire.close()
-        wires.forget(key)
+        wires.forget(key, move told)
         return
     }
     let due = wire.due_ns()
@@ -68,19 +74,19 @@ priv fn LocalWires.settle_wire(
         .Live { .. } => due
     }
     wires.arm(key, capped)
-    wires.bytes.set(key, kind, wire.held())
+    wires.count(key, kind, wire.held(), wire.received_held())
     wires.put(key, Entry { kind, owner: move told, body: .Wire { wire: move wire } })
 }
 
-@derive(Copy, std.Eq)
-priv enum Life {
-    Running
-    Over
+priv fn LocalWires.count(mut wires: LocalWires, key: u64, kind: Kind, unsent: u64, partial: u64) {
+    if kind == .Stream { wires.waiting.set(key, unsent) }
+    wires.received.set(key, partial)
 }
 
 priv fn LocalWires.tell(
     mut wires: LocalWires,
-    kind: wire_bytes.Kind,
+    key: u64,
+    kind: Kind,
     move owner: Owner,
     move outcome: Option<local_call.Outcome>,
     move messages: Vec<protocol.ClientMessage>,
@@ -95,18 +101,25 @@ priv fn LocalWires.tell(
     match kind {
         .Call => {
             let .Some(ended) = move outcome else { return .Live { id: move id } }
-            wires.said.push(.CallEnded { id: move request, outcome: move ended })
+            wires.said.push(.CallEnded { session: wires.session, id: move request, outcome: move ended })
         }
         .Stream => {
             if life == .Running && !closes(messages) {
-                if messages.len() > 0u64 { wires.said.push(.StreamSaid { id: move request, messages: move messages }) }
+                if messages.len() > 0u64 { wires.said.push(.StreamSaid { session: wires.session, id: move request, messages: move messages }) }
                 return .Live { id: move id }
             }
-            wires.said.push(.StreamEnded { id: move request, last_messages: move messages })
+            wires.said.push(.StreamEnded { session: wires.session, id: move request, last_messages: move messages })
         }
     }
+    wires.retire(key, id, now_ns)
+}
+
+fn LocalWires.retire(mut wires: LocalWires, key: u64, id: str, now_ns: u64) -> Owner {
     let _ = wires.ids.remove(id)
-    .Retired { until_ns: now_ns.saturating_add(RETIRE_NS) }
+    let _ = wires.streams.remove(key)
+    let until_ns = now_ns.saturating_add(RETIRE_NS)
+    let _ = wires.finishing.insert((until_ns, key))
+    .Retired { until_ns }
 }
 
 priv fn closes(messages: Vec<protocol.ClientMessage>) -> bool {
@@ -116,11 +129,32 @@ priv fn closes(messages: Vec<protocol.ClientMessage>) -> bool {
     false
 }
 
-fn gone(kind: wire_bytes.Kind, id: protocol.RequestId) -> Said {
+fn LocalWires.lose(mut wires: LocalWires, kind: Kind, id: protocol.RequestId) {
     match kind {
-        .Call => .CallEnded { id: id.clone(), outcome: .Failed { failure: .CannotConnect } }
-        .Stream => .StreamEnded { id: id.clone(), last_messages: [local_close.close_message(id, .None)] }
+        .Call => wires.said.push(.CallEnded { session: wires.session, id: id.clone(), outcome: .Failed { failure: .CannotConnect } })
+        .Stream => wires.said.push(.StreamEnded { session: wires.session, id: id.clone(), last_messages: [local_close.close_message(id, .None)] })
     }
+}
+
+fn LocalWires.refuse_start(mut wires: LocalWires, kind: Kind, id: protocol.RequestId) {
+    match kind {
+        .Call => wires.said.push(.CallEnded { session: wires.session, id: id.clone(), outcome: busy() })
+        .Stream => {
+            let close: protocol.ClientMessage = .ProxyClose { id: id.clone(), code: .Some(SHED_CODE), reason: .Some(BUSY_TEXT.clone()) }
+            wires.said.push(.StreamEnded { session: wires.session, id: id.clone(), last_messages: [move close] })
+        }
+    }
+}
+
+priv fn busy() -> local_call.Outcome {
+    let response = http1.client.Received {
+        status: BUSY_STATUS,
+        version: .Http11,
+        headers: [http1.Header { name: "content-type", value: "text/plain; charset=utf-8" }],
+        body: std.bytes.of_str(BUSY_TEXT),
+        content_length: .None,
+    }
+    .Received { response: move response }
 }
 
 priv fn LocalWires.arm(mut wires: LocalWires, key: u64, due: Option<u64>) {
@@ -130,9 +164,15 @@ priv fn LocalWires.arm(mut wires: LocalWires, key: u64, due: Option<u64>) {
     }
 }
 
-fn LocalWires.forget(mut wires: LocalWires, key: u64) {
+fn LocalWires.forget(mut wires: LocalWires, key: u64, move owner: Owner) {
+    match move owner {
+        .Live { id } => { let _ = wires.ids.remove(id) }
+        .Retired { until_ns } => { let _ = wires.finishing.remove((until_ns, key)) }
+    }
+    let _ = wires.streams.remove(key)
     wires.alarms.clear(key)
-    wires.bytes.forget(key)
+    wires.waiting.forget(key)
+    wires.received.forget(key)
     wires.book.leave(key)
     wires.slots.release(key)
 }
@@ -140,15 +180,28 @@ fn LocalWires.forget(mut wires: LocalWires, key: u64) {
 fn LocalWires.remove(mut wires: LocalWires, key: u64) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
     let .Some(entry) = wires.take(key) else { return }
     let Entry { owner, body, .. } = move entry
-    if owner is .Live { id } { let _ = wires.ids.remove(id) }
-    if move body is .Wire { wire } { wire.close() }
-    wires.forget(key)
+    if move body is .Wire { wire } {
+        wire.flush()
+        wire.close()
+    }
+    wires.forget(key, move owner)
+}
+
+fn LocalWires.make_room(mut wires: LocalWires, wanted: u64) needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
+    while wires.finishing.len() > wires.limits.finishing || wires.slots.len() + wanted > wires.limits.wires {
+        let .Some(oldest) = wires.finishing.first_cloned() else { break }
+        wires.remove(oldest.1)
+    }
 }
 
 fn LocalWires.report(mut wires: LocalWires) -> Vec<Said> needs { std.sys.Net, tls.Tls, localtls.UncheckedTls } {
-    while wires.bytes.over(wires.limits.waiting_bytes) is .Some(key) {
+    while wires.waiting.over(wires.limits.waiting_bytes) is .Some(key) {
         wires.shed(key)
     }
+    while wires.received.over(wires.limits.received_bytes) is .Some(key) {
+        wires.shed(key)
+    }
+    wires.make_room(0u64)
     std.mem.replace(mut wires.said, [])
 }
 
@@ -157,8 +210,13 @@ priv fn LocalWires.shed(mut wires: LocalWires, key: u64) needs { std.sys.Net, tl
     let .Some(entry) = wires.take(key) else { return }
     if entry.owner is .Live { id } {
         let request = protocol.RequestId(id.clone())
-        let close: protocol.ClientMessage = .ProxyClose { id: request.clone(), code: .Some(SHED_CODE), reason: .None }
-        wires.said.push(.StreamEnded { id: move request, last_messages: [move close] })
+        match entry.kind {
+            .Call => wires.said.push(.CallEnded { session: wires.session, id: move request, outcome: .Failed { failure: .TooLarge } })
+            .Stream => {
+                let close: protocol.ClientMessage = .ProxyClose { id: request.clone(), code: .Some(SHED_CODE), reason: .None }
+                wires.said.push(.StreamEnded { session: wires.session, id: move request, last_messages: [move close] })
+            }
+        }
     }
     wires.put(key, move entry)
     wires.remove(key)

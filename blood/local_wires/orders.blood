@@ -23,7 +23,7 @@ pub fn LocalWires.start_stream(
     moment: local_dial.Moment,
 ) -> Vec<Said> needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls, localtls.UncheckedTls } {
     match try fresh_key() {
-        .Err(_) => wires.said.push(gone(.Stream, id))
+        .Err(_) => wires.lose(.Stream, id)
         .Ok(key) => {
             let request = local_upgrade.upgrade_request(wires.site, local_upgrade.Opening { path: move path, headers: move headers, key: key.clone() })
             let stream = local_stream.LocalStream.new(id, move request, moment.now_ns, wires.limits.stream)
@@ -77,12 +77,14 @@ pub fn LocalWires.end_all(
     mut poller: std.sys.Poller,
     now_ns: u64,
 ) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls, masks.Masks } {
+    wires.session += 1u64
     wires.reading = .Flowing
     for key in wires.slots.keys() {
         wires.let_go(mut poller, key, now_ns)
     }
-    wires.book.leave_all()
-    wires.turned = Set.new()
+    wires.book.forget_question()
+    wires.turns = wire_turns.Turns.new()
+    wires.make_room(0u64)
     wires.said.clear()
 }
 
@@ -94,30 +96,28 @@ priv fn LocalWires.let_go(
 ) needs { std.sys.Net, std.sys.Poll, tls.Tls, localtls.UncheckedTls, masks.Masks } {
     let .Some(entry) = wires.take(key) else { return }
     let Entry { kind, owner, body } = move entry
-    if owner is .Live { id } { let _ = wires.ids.remove(id) }
     match move body {
-        .Waiting { .. } => wires.forget(key)
+        .Waiting { .. } => wires.forget(key, move owner)
         .Wire { wire } => {
             if kind == .Call {
                 wire.close()
-                wires.forget(key)
+                wires.forget(key, move owner)
                 return
             }
-            wire.set_reading(wires.reading)
-            let until_ns: u64 = match owner {
-                .Retired { until_ns } => until_ns
-                .Live { .. } => {
+            let next: Owner = match move owner {
+                .Retired { until_ns } => .Retired { until_ns }
+                .Live { id } => {
                     wire.from_visitor(.Close { code: .Some(GOING_AWAY), reason: .None }, now_ns)
-                    now_ns.saturating_add(RETIRE_NS)
+                    wires.retire(key, id, now_ns)
                 }
             }
-            wires.put(key, Entry { kind, owner: .Retired { until_ns }, body: .Wire { wire: move wire } })
+            wires.put(key, Entry { kind, owner: move next, body: .Wire { wire: move wire } })
             wires.settle(mut poller, key, now_ns)
         }
     }
 }
 
-priv fn LocalWires.key_of(wires: LocalWires, kind: wire_bytes.Kind, id: protocol.RequestId) -> Option<u64> {
+priv fn LocalWires.key_of(wires: LocalWires, kind: Kind, id: protocol.RequestId) -> Option<u64> {
     let text: str = id.clone()
     let .Some(key) = wires.ids.lookup(text) else { return .None }
     if !wires.is_kind(key, kind) { return .None }
@@ -128,7 +128,7 @@ priv fn fresh_key() -> str needs { std.sys.Random } fails { std.os.Errno } {
     std.enc.base64_str(std.sys.Random.bytes(16u64)?.view_of(), .Standard)
 }
 
-priv fn LocalWires.is_kind(wires: LocalWires, key: u64, kind: wire_bytes.Kind) -> bool {
+priv fn LocalWires.is_kind(wires: LocalWires, key: u64, kind: Kind) -> bool {
     match wires.entries[wire_slots.slot_of(key)] {
         .Some(entry) => entry.kind == kind
         .None => false

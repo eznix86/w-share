@@ -3,6 +3,8 @@ namespace local_wires_probe
 priv const STREAMS: u64 = 1_000u64
 priv const CALLS: u64 = 250u64
 priv const DEAF_STREAMS: u64 = 100u64
+priv const BURST: u64 = 20u64
+priv const PAUSED_NS: u64 = 500_000_000u64
 priv const AT_ONCE: u64 = 50u64
 priv const SECOND: u64 = 1_000_000_000u64
 priv const SHORT_NS: u64 = 10_000_000u64
@@ -66,7 +68,6 @@ priv fn idle_cost(mut probe: Probe) needs { std.sys.Net, std.sys.Poll, std.sys.C
     let from = std.sys.Clock.now()
     for _ in 0u64..1_000u64 {
         probe.said.append_move(probe.wires.ready(mut probe.poller, none.view_of(), from))
-        probe.said.append_move(probe.wires.time_passed(mut probe.poller, from))
     }
     say("idle thousand_rounds_us=${(std.sys.Clock.now() - from) / 1_000u64}")
     probe.read_said()
@@ -129,6 +130,36 @@ priv fn gone(mut probe: Probe)
     say("done ended=${probe.ended} calls answered=${probe.calls_answered} failed=${probe.calls_failed} open=${probe.wires.open_count()}")
 }
 
+priv fn https(mut probe: Probe)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
+    fails { std.sys.IoError }
+{
+    probe.said.append_move(probe.wires.start_stream(mut probe.poller, id_of(0u64), "/", [], moment()))
+    probe.read_said()
+    if probe.asked > 0u64 {
+        let loopback: lookup.Outcome = .Found { addresses: [std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]))] }
+        probe.said.append_move(probe.wires.addresses_answered(mut probe.poller, loopback, moment()))
+    }
+    while probe.flood == 0u64 && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    probe.said.append_move(probe.wires.pause(mut probe.poller, std.sys.Clock.now()))
+    probe.read_said()
+    let before = probe.flood
+    let until = std.sys.Clock.now() + PAUSED_NS
+    let rounds: u64 = 0u64
+    while std.sys.Clock.now() < until {
+        probe.round(SHORT_NS)?
+        rounds += 1u64
+    }
+    say("paused first=${before < BURST} added=${probe.flood - before} busy=${rounds > 200u64}")
+    probe.said.append_move(probe.wires.go_on(mut probe.poller, std.sys.Clock.now()))
+    while probe.flood < BURST && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    say("messages ${probe.flood}")
+    probe.said.append_move(probe.wires.to_stream(mut probe.poller, id_of(0u64), .Close { code: .Some(1000i64), reason: .None }, std.sys.Clock.now()))
+    probe.read_said()
+    while probe.wires.open_count() > 0u64 && !probe.is_out_of_time() { probe.round(SHORT_NS)? }
+    say("done ended=${probe.ended} open=${probe.wires.open_count()}")
+}
+
 fn scenario_run(mut probe: Probe, scenario: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, localtls.UncheckedTls, masks.Masks }
     fails { std.sys.IoError }
@@ -137,6 +168,7 @@ fn scenario_run(mut probe: Probe, scenario: str)
         "all" => all(mut probe)?
         "deaf" => deaf(mut probe)?
         "gone" => gone(mut probe)?
+        "https" => https(mut probe)?
         _ => say("unknown scenario")
     }
 }

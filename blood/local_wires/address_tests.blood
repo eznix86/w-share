@@ -75,17 +75,19 @@ test "the wait for the address counts in the time of a call" {
         defer std.sys.Net.close_quiet(move server)
         let poller = std.sys.Poll.open()?
         defer std.sys.Poll.close(mut poller) ?? ()
-        let wires = wires_to("site.test:8000", Limits {})?
+        let limits = Limits {}
+        limits.call.total_ns = 5u64 * SECOND
+        let wires = wires_to("site.test:8000", move limits)?
         defer wires.close()
         let _ = wires.start_call(mut poller, id("1"), request("one"), moment(SECOND))
         let due = wires.due_ns()
 
-        let before = wires.time_passed(mut poller, 31u64 * SECOND - 1u64)
-        let at = wires.time_passed(mut poller, 31u64 * SECOND)
-        let late = wires.addresses_answered(mut poller, address_found(), moment(32u64 * SECOND))
+        let before = wires.ready(mut poller, [], 6u64 * SECOND - 1u64)
+        let at = wires.ready(mut poller, [], 6u64 * SECOND)
+        let late = wires.addresses_answered(mut poller, address_found(), moment(7u64 * SECOND))
 
         let expected: Vec<str> = ["call 1: Failure.TimedOut"]
-        assert due == .Some(31u64 * SECOND)
+        assert due == .Some(6u64 * SECOND)
         assert before.len() == 0u64
         assert shown(at) == expected
         assert late.len() == 0u64 && !pending(server)
@@ -108,5 +110,44 @@ test "an answer that comes after the time of a start opens no connection for it"
         let expected: Vec<str> = ["call 1: Failure.TimedOut", "stream 2 ends [close 0]"]
         assert shown(said) == expected
         assert !pending(server) && wires.open_count() == 0u64
+    }
+}
+
+test "a question without an answer in ten seconds ends who waits, and the next start asks again" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("site.test:8000", Limits {})?
+        defer wires.close()
+        let _ = wires.start_call(mut poller, id("1"), request("one"), moment(0u64))
+        let due = wires.due_ns()
+
+        let said = wires.ready(mut poller, [], 10u64 * SECOND)
+        let next = wires.start_call(mut poller, id("2"), request("two"), moment(10u64 * SECOND))
+
+        let ended: Vec<str> = ["call 1: Failure.CannotConnect"]
+        let asked: Vec<str> = ["need site.test"]
+        assert due == .Some(10u64 * SECOND)
+        assert shown(said) == ended
+        assert shown(next) == asked
+    }
+}
+
+test "the end of a session forgets the open question, and later outputs carry the next session" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, tls.Disabled, std.sys.Random.Fixed, localtls.UncheckedTls.Refusing, masks.Masks.Counting } {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller) ?? ()
+        let wires = wires_to("site.test:8000", Limits {})?
+        defer wires.close()
+        let first = wires.start_call(mut poller, id("1"), request("one"), moment(0u64))
+
+        wires.end_all(mut poller, SECOND)
+        let late = wires.addresses_answered(mut poller, address_found(), moment(SECOND))
+        let next = wires.start_call(mut poller, id("1"), request("two"), moment(SECOND))
+
+        let asked: Vec<Said> = [.NeedAddresses { session: 0u64, host: "site.test" }]
+        let again: Vec<Said> = [.NeedAddresses { session: 1u64, host: "site.test" }]
+        assert first == asked && next == again
+        assert late.len() == 0u64 && wires.session() == 1u64
     }
 }
