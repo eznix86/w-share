@@ -1,0 +1,49 @@
+namespace lifecycle_model.bodies
+
+priv const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+priv const UPGRADE: str = "GET /ws HTTP/1.1\r\nHost: share.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+priv fn client_frame(text: str) -> Vec<u8> {
+    let payload = std.bytes.of_str(text)
+    let out: Vec<u8> = [0x81u8]
+    if payload.len() < 126u64 {
+        out.push(0x80u8 | payload.len().to_u8())
+    } else {
+        out.push(0xfeu8)
+        out.push((payload.len() >> 8u64).to_u8())
+        out.push((payload.len() & 0xffu64).to_u8())
+    }
+    for index in 0u64..4u64 {
+        out.push(MASK[index])
+    }
+    for index in 0u64..payload.len() {
+        out.push(payload[index] ^ MASK[index & 3u64])
+    }
+    out
+}
+
+priv fn visitor_head(slot: u64) -> str {
+    let name = if slot == 0u64 { "alpha" } else { "betas" }
+    "POST / HTTP/1.1\r\nHost: $name.share.test\r\nContent-Length: $PARTS\r\nConnection: close\r\n\r\n"
+}
+
+priv fn server_message(bytes: Vec<u8>) -> Option<protocol.ServerMessage> {
+    if bytes.len() < 4u64 || bytes[0u64] != 0x81u8 { return .None }
+    let short = bytes[1u64].to_u64()
+    let start: u64 = if short == 126u64 { 4u64 } else if short == 127u64 { 10u64 } else { 2u64 }
+    let .Accepted { message } = protocol.decode_server_message(bytes.view_of()[start..bytes.len()]) else { return .None }
+    .Some(message.clone())
+}
+
+priv fn status_of(bytes: Vec<u8>) -> u64 {
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    for status in [200u64, 404u64, 408u64, 502u64, 503u64, 504u64] {
+        if text.starts_with("HTTP/1.1 $status ") { return status }
+    }
+    1u64
+}
+
+priv fn echo_of(bytes: Vec<u8>) -> u64 {
+    if status_of(bytes) != 200u64 { return NO_ECHO }
+    bytes[bytes.len() - 1u64].to_u64() - 48u64
+}

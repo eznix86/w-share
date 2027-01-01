@@ -1,0 +1,35 @@
+namespace lifecycle_model.bodies
+
+priv fn look(mut run: Run, act: Act, outputs: Vec<engine.Output>) -> Seen {
+    let seen = silence()
+    for output in outputs {
+        if output is .Finish { connection } && connection.serial >= VISITOR_SERIAL {
+            seen.visitors[run.asked[connection.serial - VISITOR_SERIAL]].closed = true
+        }
+        if output is .Send { to, bytes } {
+            if to.serial >= VISITOR_SERIAL {
+                let visitor = run.asked[to.serial - VISITOR_SERIAL]
+                seen.visitors[visitor].status = status_of(bytes)
+                seen.visitors[visitor].echo = echo_of(bytes)
+            } else if server_message(bytes) is .Some(message) {
+                hear(mut run, mut seen, act, to.serial / 10u64, move message)
+            } else if bytes.len() > 0u64 && bytes[0u64] == 0x88u8 {
+                seen.tunnels[to.serial / 10u64] = .Closed
+            }
+        }
+    }
+    seen
+}
+
+priv fn hear(mut run: Run, mut seen: Seen, act: Act, slot: u64, move message: protocol.ServerMessage) {
+    match move message {
+        .Registered { .. } => { seen.tunnels[slot] = .Registered }
+        .Request { id, .. } => {
+            let text: str = id.clone()
+            let request = if act is .Part { visitor } { holder_of(run.world, visitor) ?? NO_ECHO } else { NO_ECHO }
+            seen.tunnels[slot] = .Request { request }
+            if request < REQUESTS { run.ids[request] = text }
+        }
+        _ => {}
+    }
+}

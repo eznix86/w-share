@@ -1,0 +1,44 @@
+namespace lifecycle_model.bodies
+
+priv fn two_heads_and_a_byte() -> Budget {
+    let head = visitor_head(0u64).len()
+    Budget { head, limit: 2u64 * head + 1u64 }
+}
+
+priv fn check_engine(scope: Scope) needs { std.test.Asserts } {
+    let budget = two_heads_and_a_byte()
+    let spec = verify.spec<Small, State, Act>(Small { budget, scope })
+    let found = spec.try_explore(.{ name: "bodies" })
+    let code = real_code(budget)
+
+    let conforms = spec.try_conform(found.space, mut code, .{ name: "bodies" })
+
+    if found.verdict is .Proved { stats: .Graph { states, edges, depth, .. } } { let _ = dbg((states, edges, depth)) }
+    if conforms is .Violated { witness: .Edge { steps, .. }, .. } {
+        for act in steps {
+            let _ = dbg(verify.Named.action_name(Small { budget, scope }, act))
+        }
+    }
+    found.verdict.assert_proved()
+    conforms.assert_proved()
+}
+
+@timeout(ms: 120000)
+test "the real engine takes and frees the bytes of visitor bodies as the model does" {
+    check_engine(.OneName)
+}
+
+@timeout(ms: 120000)
+test "the real engine answers and stops as the model does" {
+    check_engine(.Answers)
+}
+
+@timeout(ms: 120000)
+test "every body ends and every forwarded request ends and no rule breaks on the way" {
+    let budget = two_heads_and_a_byte()
+    let spec = verify.spec<Small, State, Act>(Small { budget, scope: .Everything })
+    let space = spec.explore(.{ name: "bodies" })
+    let _ = dbg(space.states_len())
+
+    spec.liveness(space, .{ name: "bodies" })
+}

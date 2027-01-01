@@ -1,0 +1,78 @@
+namespace lifecycle_model.bodies
+
+pub fn after(budget: Budget, world: World, act: Act) -> (World, Seen) {
+    let next = world.clone()
+    let seen = silence()
+    match act {
+        .Register { slot } => {
+            next.tunnels[slot].live = true
+            seen.tunnels[slot] = .Registered
+        }
+        .Drop { slot } => drop_tunnel(mut next, mut seen, slot)
+        .Begin { visitor, slot } => begin(budget, mut next, mut seen, visitor, slot)
+        .Part { visitor } => part(budget, mut next, mut seen, visitor)
+        .HangUp { visitor } => {
+            if holder_of(next, visitor) is .Some(request) { next.records[request].phase = .HungUp }
+        }
+        .Answer { slot, request } => answer(mut next, mut seen, slot, request)
+        .Tick => tick(mut next, mut seen)
+        .Stop => stop(mut next, mut seen)
+    }
+    (next, seen)
+}
+
+priv fn answered(mut world: World, mut seen: Seen, request: u64, reply: Reply) {
+    seen.visitors[world.records[request].visitor] = reply
+    world.records[request].phase = .Answered
+    world.records[request].answers += 1u64
+}
+
+priv fn drop_tunnel(mut world: World, mut seen: Seen, slot: u64) {
+    let gone = peer_of(world, slot)
+    for k in 0u64..world.minted {
+        if world.records[k].phase is .Waiting { owner } && owner == gone { answered(mut world, mut seen, k, refusal(502u64)) }
+    }
+    world.tunnels[slot] = Tunnel { life: gone.life + 1u64, live: false }
+}
+
+priv fn answer(mut world: World, mut seen: Seen, slot: u64, request: u64) {
+    let from = peer_of(world, slot)
+    if world.records[request].phase is .Waiting { owner } && owner == from {
+        answered(mut world, mut seen, request, Reply { status: 200u64, echo: request, closed: true })
+    }
+}
+
+priv fn tick(mut world: World, mut seen: Seen) {
+    for k in 0u64..world.minted {
+        match world.records[k].phase {
+            .Waiting { owner: _ } => answered(mut world, mut seen, k, refusal(504u64))
+            .Receiving { sent, age } => {
+                if age + 1u64 < TICKS_OF_SILENT_BODY {
+                    world.records[k].phase = .Receiving { sent, age: age + 1u64 }
+                } else {
+                    seen.visitors[world.records[k].visitor] = refusal(408u64)
+                    world.records[k].phase = .Ended
+                }
+            }
+            .Unused | .Answered | .HungUp | .Ended => {}
+        }
+    }
+}
+
+priv fn stop(mut world: World, mut seen: Seen) {
+    for k in 0u64..world.minted {
+        match world.records[k].phase {
+            .Waiting { owner: _ } => answered(mut world, mut seen, k, refusal(502u64))
+            .Receiving { sent: _, age: _ } => {
+                seen.visitors[world.records[k].visitor] = refusal(0u64)
+                world.records[k].phase = .Ended
+            }
+            .Unused | .Answered | .HungUp | .Ended => {}
+        }
+    }
+    for slot in 0u64..TUNNELS {
+        if world.tunnels[slot].live { seen.tunnels[slot] = .Closed }
+        world.tunnels[slot].live = false
+    }
+    world.stopped = true
+}

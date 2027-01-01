@@ -1,0 +1,21 @@
+namespace lifecycle_model.bodies
+
+priv fn holds_exactly(mut run: Run, bytes: u64) -> bool {
+    if bytes > run.budget.limit { return false }
+    let room = FRAME_HEAD_BYTES + run.budget.limit - bytes
+    run.probes += 1u64
+    let serial = PROBE_SERIAL + run.probes
+    run.code.connected(engine.ConnectionId { serial }, .Some(.V4(std.sys.Ipv4Addr.from_bits(run.probes.to_u32()))), run.now_ns)
+    let _ = feed_text(mut run, serial, UPGRADE)
+    let filler: Vec<u8> = Vec.filled(400u64, 'x')
+    let frame = client_frame(std.text.from_utf8_lossy(filler.view_of()))
+    if is_finished(feed(mut run, serial, frame.view_of()[0u64..room]), serial) { return false }
+    is_finished(feed(mut run, serial, frame.view_of()[room..room + 1u64]), serial)
+}
+
+priv fn is_finished(outputs: Vec<engine.Output>, serial: u64) -> bool {
+    for output in outputs {
+        if output is .Finish { connection } && connection.serial == serial { return true }
+    }
+    false
+}

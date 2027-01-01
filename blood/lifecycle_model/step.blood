@@ -1,0 +1,61 @@
+namespace lifecycle_model
+
+pub fn after(limits: Limits, world: World, act: Act) -> (World, Seen) {
+    let next = world.clone()
+    let seen = silence()
+    match act {
+        .Register { slot, name } => register(mut next, mut seen, slot, name)
+        .Drop { slot } => drop_tunnel(mut next, mut seen, slot)
+        .Ask { visitor, slot } => ask(limits, mut next, mut seen, visitor, slot)
+        .Open { visitor, slot } => open(limits, mut next, mut seen, visitor, slot)
+        .HangUp { visitor } => hang_up(mut next, mut seen, visitor)
+        .VisitorSends { visitor } => visitor_sends(next, mut seen, visitor)
+        .Answer { from, request } => answer(mut next, mut seen, from, request)
+        .ClientSends { from, request } => {
+            if owns_socket(next, from, request) { seen.visitors[next.records[request].visitor] = .Data }
+        }
+        .ClientCloses { from, request } => {
+            if owns_socket(next, from, request) {
+                seen.visitors[next.records[request].visitor] = .Closed { code: 1005u16 }
+                next.records[request].phase = .Closed
+            }
+        }
+        .Tick => tick(mut next, mut seen)
+    }
+    (next, seen)
+}
+
+priv fn owns_socket(world: World, from: Peer, request: u64) -> bool {
+    request < world.minted && world.records[request].owner == from && world.records[request].phase is .Socket
+}
+
+priv fn finish(mut world: World, request: u64, phase: Phase) {
+    world.records[request].phase = phase
+    world.records[request].answers += 1u64
+}
+
+priv fn answer(mut world: World, mut seen: Seen, from: Peer, request: u64) {
+    if !is_live(world, from) {
+        seen.reply = .NotRegistered
+    } else if request < world.minted && world.records[request].owner == from && world.records[request].phase is .Waiting { age: _ } {
+        let visitor = world.records[request].visitor
+        seen.reply = .Delivered
+        seen.visitors[visitor] = .Answer { request }
+        finish(mut world, request, .Answered)
+        world.records[request].answered_by = .Some(from)
+    } else {
+        seen.reply = .Ignored
+    }
+}
+
+priv fn tick(mut world: World, mut seen: Seen) {
+    for k in 0u64..world.minted {
+        let .Waiting { age } = world.records[k].phase else { continue }
+        if age + 1u64 < TICKS_PER_LIMIT {
+            world.records[k].phase = .Waiting { age: age + 1u64 }
+        } else {
+            seen.visitors[world.records[k].visitor] = .Refused { refusal: .TimedOut }
+            finish(mut world, k, .TimedOut)
+        }
+    }
+}

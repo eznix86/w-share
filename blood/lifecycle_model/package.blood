@@ -1,0 +1,13 @@
+Package {
+    name: "lifecycle_model"
+    caps: [.Random]
+    test_caps: [.Random]
+    deps: [
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "lifecycle", caps: [] }
+        Dep { name: "engine", caps: [.Random] }
+        Dep { name: "names", caps: [.Random] }
+        Dep { name: "access", caps: [] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

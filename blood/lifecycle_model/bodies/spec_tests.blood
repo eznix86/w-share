@@ -1,0 +1,94 @@
+namespace lifecycle_model.bodies
+
+@derive(std.Eq, std.Hash)
+priv struct State {
+    world: World,
+    broken: Option<Rule>,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Pred {
+    Receiving { request: u64 },
+    NotReceiving { request: u64 },
+    Waiting { request: u64 },
+    NotWaiting { request: u64 },
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Law {
+    Time,
+}
+
+@derive(Copy)
+priv struct Small {
+    budget: Budget,
+    scope: Scope,
+}
+
+priv fn state_of(budget: Budget, world: World) -> State {
+    State { world: retired(world), broken: broken_rule(budget, world) }
+}
+
+impl verify.Named<Act> for Small {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Register { slot } => "register $slot"
+            .Drop { slot } => "drop $slot"
+            .Begin { visitor, slot } => "begin $visitor $slot"
+            .Part { visitor } => "part $visitor"
+            .HangUp { visitor } => "hang up $visitor"
+            .Answer { slot, request } => "answer $slot r$request"
+            .Tick => "tick"
+            .Stop => "stop"
+        }
+    }
+}
+
+impl verify.Model<State, Act> for Small {
+    fn init(m: Self, mut out: Vec<State>) {
+        out.push(state_of(m.budget, empty_world()))
+    }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        for act in acts_in(m.scope, s.world) {
+            out.push(act)
+        }
+    }
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let (world, _) = after(m.budget, s.world, a)
+        .Some(state_of(m.budget, world))
+    }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.broken is .Some(rule) { broken.push(verify.FailureId.invariant("state", .Custom(rule_name(rule)))) }
+    }
+}
+
+priv fn rule_name(rule: Rule) -> str {
+    match rule {
+        .AnswerCount => "answer count"
+        .DroppedTunnel => "waits for a dropped tunnel"
+        .ByteLimit => "byte limit"
+        .WaitsAfterStop => "waits after the stop"
+        .CodeDiffers => "code differs"
+    }
+}
+
+impl verify.Temporal<State, Act, Pred, Law> for Small {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .Receiving { request } => s.world.records[request].phase is .Receiving { sent: _, age: _ }
+            .NotReceiving { request } => !(s.world.records[request].phase is .Receiving { sent: _, age: _ })
+            .Waiting { request } => s.world.records[request].phase is .Waiting { owner: _ }
+            .NotWaiting { request } => !(s.world.records[request].phase is .Waiting { owner: _ })
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        if a == Act.Tick { .Some(.Time) } else { .None }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for request in 0u64..REQUESTS {
+            props.push(.LeadsTo { trigger: .Receiving { request }, response: .NotReceiving { request } })
+            props.push(.LeadsTo { trigger: .Waiting { request }, response: .NotWaiting { request } })
+        }
+        fair.push(.Weak { law: .Time })
+    }
+}

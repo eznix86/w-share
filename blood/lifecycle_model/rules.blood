@@ -1,0 +1,66 @@
+namespace lifecycle_model
+
+pub fn queries_of(limits: Limits, world: World) -> Queries {
+    let queries = Queries { room: [0u64, 0u64], socket_room: [0u64, 0u64], pending: waiting_total(world), routes: [.None, .None], owners: [.None, .None] }
+    let spare = limits.total - std.num.min<u64>(limits.total, waiting_total(world))
+    let taken: u64 = 0u64
+    for slot in 0u64..TUNNELS {
+        let peer = peer_of(world, slot)
+        if !is_live(world, peer) { continue }
+        queries.room[slot] = std.num.min<u64>(limits.per_tunnel - std.num.min<u64>(limits.per_tunnel, waiting_of(world, peer)), spare - taken)
+        taken += queries.room[slot]
+        queries.socket_room[slot] = limits.sockets - std.num.min<u64>(limits.sockets, sockets_of(world, peer))
+        if world.tunnels[slot].name == .Some(Name.Alpha) { queries.routes[0u64] = .Some(peer) }
+        if world.tunnels[slot].name == .Some(Name.Betas) { queries.routes[1u64] = .Some(peer) }
+    }
+    for visitor in 0u64..VISITORS {
+        if holder_of(world, visitor) is .Some(request) { queries.owners[visitor] = .Some(world.records[request].owner) }
+    }
+    queries
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Rule {
+    AnswerCount,
+    OtherTunnel,
+    DroppedTunnel,
+    TunnelLimit,
+    SocketLimit,
+    TotalLimit,
+    NameTwice,
+    CodeDiffers,
+}
+
+pub fn broken_rule(limits: Limits, world: World) -> Option<Rule> {
+    for k in 0u64..world.minted {
+        let record = world.records[k]
+        if !answers_fit(record) { return .Some(.AnswerCount) }
+        if record.answered_by is .Some(from) && !(from == record.owner) { return .Some(.OtherTunnel) }
+        if is_open(record.phase) && !is_live(world, record.owner) { return .Some(.DroppedTunnel) }
+    }
+    for slot in 0u64..TUNNELS {
+        let peer = peer_of(world, slot)
+        if waiting_of(world, peer) > limits.per_tunnel { return .Some(.TunnelLimit) }
+        if sockets_of(world, peer) > limits.sockets { return .Some(.SocketLimit) }
+    }
+    if waiting_total(world) > limits.total { return .Some(.TotalLimit) }
+    if world.tunnels[0u64].name.is_some() && world.tunnels[0u64].name == world.tunnels[1u64].name { return .Some(.NameTwice) }
+    .None
+}
+
+pub fn retired(world: World) -> World {
+    let next = world.clone()
+    let blank = Record { phase: .Ended, visitor: 0u64, owner: Peer { slot: 0u64, life: 0u64 }, answers: 0u64, answered_by: .None }
+    for k in 0u64..next.minted {
+        if !is_open(next.records[k].phase) { next.records[k] = blank.clone() }
+    }
+    next
+}
+
+priv fn answers_fit(record: Record) -> bool {
+    match record.phase {
+        .Answered | .TimedOut | .Disconnected => record.answers == 1u64
+        .Unused | .Waiting { age: _ } | .Socket | .HungUp | .Closed => record.answers == 0u64
+        .Ended => true
+    }
+}

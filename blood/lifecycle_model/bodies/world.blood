@@ -1,0 +1,85 @@
+namespace lifecycle_model.bodies
+
+pub const TUNNELS: u64 = 2u64
+pub const VISITORS: u64 = 2u64
+pub const REQUESTS: u64 = 3u64
+pub const LIVES: u64 = 2u64
+pub const TICKS_OF_SILENT_BODY: u64 = 2u64
+pub const PARTS: u64 = 2u64
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Peer {
+    pub slot: u64,
+    pub life: u64,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Tunnel {
+    pub life: u64,
+    pub live: bool,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Phase {
+    Unused,
+    Receiving { sent: u64, age: u64 },
+    Waiting { owner: Peer },
+    Answered,
+    HungUp,
+    Ended,
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Record {
+    pub phase: Phase,
+    pub visitor: u64,
+    pub slot: u64,
+    pub accepted: bool,
+    pub answers: u64,
+}
+
+@derive(std.Eq, std.Hash)
+pub struct World {
+    pub tunnels: [Tunnel; 2],
+    pub records: [Record; 3],
+    pub minted: u64,
+    pub stopped: bool,
+}
+
+@derive(Copy)
+pub struct Budget {
+    pub head: u64,
+    pub limit: u64,
+}
+
+pub fn empty_world() -> World {
+    let tunnel = Tunnel { life: 0u64, live: false }
+    let record = Record { phase: .Unused, visitor: 0u64, slot: 0u64, accepted: false, answers: 0u64 }
+    World { tunnels: [tunnel, tunnel], records: [record, record, record], minted: 0u64, stopped: false }
+}
+
+pub fn is_open(phase: Phase) -> bool {
+    match phase {
+        .Receiving { sent: _, age: _ } | .Waiting { owner: _ } => true
+        .Unused | .Answered | .HungUp | .Ended => false
+    }
+}
+
+pub fn peer_of(world: World, slot: u64) -> Peer {
+    Peer { slot, life: world.tunnels[slot].life }
+}
+
+pub fn holder_of(world: World, visitor: u64) -> Option<u64> {
+    for k in 0u64..world.minted {
+        if world.records[k].visitor == visitor && is_open(world.records[k].phase) { return .Some(k) }
+    }
+    .None
+}
+
+pub fn held_bytes(budget: Budget, world: World) -> u64 {
+    let total: u64 = 0u64
+    for k in 0u64..world.minted {
+        if world.records[k].phase is .Receiving { sent, age: _ } { total += budget.head + sent }
+    }
+    total
+}

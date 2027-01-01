@@ -1,0 +1,35 @@
+namespace lifecycle_model.bodies
+
+priv fn begin(budget: Budget, mut world: World, mut seen: Seen, visitor: u64, slot: u64) {
+    let request = world.minted
+    world.records[request] = Record { phase: .Ended, visitor, slot, accepted: false, answers: 0u64 }
+    world.minted += 1u64
+    if !world.tunnels[slot].live {
+        seen.visitors[visitor] = refusal(404u64)
+    } else if held_bytes(budget, world) + budget.head > budget.limit {
+        seen.visitors[visitor] = refusal(503u64)
+    } else {
+        world.records[request].phase = .Receiving { sent: 0u64, age: 0u64 }
+    }
+}
+
+priv fn part(budget: Budget, mut world: World, mut seen: Seen, visitor: u64) {
+    let .Some(request) = holder_of(world, visitor) else { return }
+    let .Receiving { sent, age: _ } = world.records[request].phase else { return }
+    let slot = world.records[request].slot
+    if sent + 1u64 < PARTS {
+        if held_bytes(budget, world) + 1u64 > budget.limit {
+            seen.visitors[visitor] = refusal(503u64)
+            world.records[request].phase = .Ended
+        } else {
+            world.records[request].phase = .Receiving { sent: sent + 1u64, age: 0u64 }
+        }
+    } else if !world.tunnels[slot].live {
+        seen.visitors[visitor] = refusal(404u64)
+        world.records[request].phase = .Ended
+    } else {
+        world.records[request].phase = .Waiting { owner: peer_of(world, slot) }
+        world.records[request].accepted = true
+        seen.tunnels[slot] = .Request { request }
+    }
+}

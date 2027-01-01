@@ -1,0 +1,36 @@
+namespace lifecycle_model
+
+priv fn register(mut world: World, mut seen: Seen, slot: u64, name: Name) {
+    if world.tunnels[slot].name.is_some() {
+        seen.reply = .AlreadyRegistered
+        return
+    }
+    for other in 0u64..TUNNELS {
+        if world.tunnels[other].name == .Some(name) {
+            seen.reply = .NameRefused
+            return
+        }
+    }
+    world.tunnels[slot].name = .Some(name)
+    seen.reply = .Enrolled
+}
+
+priv fn drop_tunnel(mut world: World, mut seen: Seen, slot: u64) {
+    let gone = peer_of(world, slot)
+    for k in 0u64..world.minted {
+        if !(world.records[k].owner == gone) { continue }
+        let visitor = world.records[k].visitor
+        match world.records[k].phase {
+            .Waiting { age: _ } => {
+                seen.visitors[visitor] = .Refused { refusal: .TunnelDisconnected }
+                finish(mut world, k, .Disconnected)
+            }
+            .Socket => {
+                seen.visitors[visitor] = .Closed { code: 1011u16 }
+                world.records[k].phase = .Closed
+            }
+            .Unused | .Answered | .TimedOut | .Disconnected | .HungUp | .Closed | .Ended => {}
+        }
+    }
+    world.tunnels[slot] = Tunnel { life: gone.life + 1u64, name: .None }
+}

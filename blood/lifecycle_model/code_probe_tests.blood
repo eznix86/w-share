@@ -1,0 +1,36 @@
+namespace lifecycle_model
+
+priv fn queries(mut run: Run) -> Queries {
+    let queries = Queries { room: [0u64, 0u64], socket_room: [0u64, 0u64], pending: run.code.pending_count(), routes: [.None, .None], owners: [.None, .None] }
+    if run.code.route("alpha") is .Some(route) { queries.routes[0u64] = .Some(peer_from(route.tunnel)) }
+    if run.code.route("betas") is .Some(route) { queries.routes[1u64] = .Some(peer_from(route.tunnel)) }
+    for visitor in 0u64..VISITORS {
+        if run.code.tunnel_of(lifecycle.BrowserId { serial: VISITOR_SERIAL + visitor }) is .Some(tunnel) { queries.owners[visitor] = .Some(peer_from(tunnel)) }
+    }
+    for slot in 0u64..TUNNELS {
+        let tunnel = lifecycle.TunnelId { serial: tunnel_serial(peer_of(run.world, slot)) }
+        queries.room[slot] = room(mut run, tunnel, PROBE_SERIAL + slot * 20u64)
+        queries.socket_room[slot] = socket_room(mut run, tunnel, PROBE_SERIAL + slot * 20u64 + 10u64)
+    }
+    queries
+}
+
+priv fn room(mut run: Run, tunnel: lifecycle.TunnelId, first: u64) -> u64 {
+    let count: u64 = 0u64
+    while count <= run.limits.per_tunnel {
+        let request = lifecycle.Request { method: "GET", path: "/", headers: [], body: [], now_ns: 0u64 }
+        if !(run.code.forward(lifecycle.BrowserId { serial: first + count }, tunnel, move request) is .Sent { .. }) { break }
+        count += 1u64
+    }
+    count
+}
+
+priv fn socket_room(mut run: Run, tunnel: lifecycle.TunnelId, first: u64) -> u64 {
+    let count: u64 = 0u64
+    while count <= run.limits.sockets {
+        let request = lifecycle.SocketRequest { path: "/", headers: [] }
+        if !(run.code.open_socket(lifecycle.BrowserId { serial: first + count }, tunnel, move request) is .Sent { .. }) { break }
+        count += 1u64
+    }
+    count
+}

@@ -1,0 +1,51 @@
+namespace lifecycle_model
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum Act {
+    Register { slot: u64, name: Name },
+    Drop { slot: u64 },
+    Ask { visitor: u64, slot: u64 },
+    Open { visitor: u64, slot: u64 },
+    HangUp { visitor: u64 },
+    VisitorSends { visitor: u64 },
+    Answer { from: Peer, request: u64 },
+    ClientSends { from: Peer, request: u64 },
+    ClientCloses { from: Peer, request: u64 },
+    Tick,
+}
+
+pub fn every_act(world: World) -> Vec<Act> {
+    let acts: Vec<Act> = [.Tick]
+    for slot in 0u64..TUNNELS {
+        if world.tunnels[slot].life < LIVES {
+            acts.push(.Register { slot, name: .Alpha })
+            if slot > 0u64 { acts.push(.Register { slot, name: .Betas }) }
+        }
+        if world.tunnels[slot].name.is_some() { acts.push(.Drop { slot }) }
+        client_acts(world, slot, mut acts)
+    }
+    for visitor in 0u64..VISITORS {
+        acts.push(.HangUp { visitor })
+        acts.push(.VisitorSends { visitor })
+        if world.minted < REQUESTS || holder_of(world, visitor).is_some() {
+            for slot in 0u64..TUNNELS {
+                acts.push(.Ask { visitor, slot })
+                acts.push(.Open { visitor, slot })
+            }
+        }
+    }
+    acts
+}
+
+priv fn client_acts(world: World, slot: u64, mut acts: Vec<Act>) {
+    let current = peer_of(world, slot)
+    for request in 0u64..world.minted + 1u64 {
+        if request == REQUESTS { break }
+        acts.push(.Answer { from: current, request })
+        if current.life > 0u64 { acts.push(.Answer { from: Peer { slot, life: current.life - 1u64 }, request }) }
+        if request < world.minted {
+            acts.push(.ClientSends { from: current, request })
+            acts.push(.ClientCloses { from: current, request })
+        }
+    }
+}
