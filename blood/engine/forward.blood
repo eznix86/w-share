@@ -108,5 +108,9 @@ priv fn complete(mut engine: Engine, mut turn: Turn, serial: u64, move exchange:
     let status = respond(mut engine, mut turn, serial, exchange.framing, move response)
     let duration_ms = (turn.now_ns - std.num.min<u64>(turn.now_ns, exchange.started_ns)) / 1_000_000u64
     note(mut turn, .RequestCompleted { request: exchange.request.clone(), status, duration_ms })
-    turn.resume.push(serial)
+    if has_more(engine, serial) {
+        turn.outputs.push(Output.Resume { connection: ConnectionId { serial } })
+    } else {
+        turn.resume.push(serial)
+    }
 }

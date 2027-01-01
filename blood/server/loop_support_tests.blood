@@ -111,6 +111,10 @@ priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output>
     if argument(text, "flood:") is .Some(count) {
         outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
     }
+    if argument(text, "page:") is .Some(count) {
+        outputs.push(.Send { to: connection, bytes: Vec.filled(size(count), 'x') })
+        outputs.push(.Resume { connection })
+    }
     if argument(text, "finish:") is .Some(reply) {
         outputs.push(.Send { to: connection, bytes: std.bytes.of_str(reply) })
         outputs.push(.Finish { connection })

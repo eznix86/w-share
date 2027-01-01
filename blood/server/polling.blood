@@ -4,7 +4,7 @@ priv const LISTENER_TOKEN: u64 = 0u64
 priv const SIGNAL_TOKEN: u64 = 0x8000_0000_0000_0000u64
 
 priv fn wanted(connection: Connection) -> Watching {
-    let reads = connection.input == .Flowing
+    let reads = connection.input == .Flowing && !is_blocked(connection)
     if connection.outbox.is_empty() {
         if reads { .Reads } else { .Nothing }
     } else {

@@ -29,7 +29,7 @@ test "the head time of a pipelined request starts when the one before it is answ
     let d = with_tunnel("alpha")
     let id = visiting(mut d, 2u64, "${visit("/")}GET / HT")
     let _ = pass(mut d, 20u64)
-    let _ = reply(mut d, id, "one")
+    let _ = goes_on(mut d, 2u64, reply(mut d, id, "one"))
     let _ = say(mut d, 1u64, .Ping)
     let _ = pass(mut d, 30u64)
     let _ = feed(mut d, 2u64, "TP/1.1\r\n")

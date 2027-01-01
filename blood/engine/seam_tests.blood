@@ -21,7 +21,7 @@ test "a pipelined request is still answered after the end of the input" {
     let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
     let _ = input_ends(mut d, 2u64)
 
-    let after_first = reply(mut d, first, "one")
+    let after_first = goes_on(mut d, 2u64, reply(mut d, first, "one"))
     let second = request_ids_to(after_first, 1u64).get_cloned(0u64) ?? "none"
     let after_second = reply(mut d, second, "two")
 
@@ -146,7 +146,7 @@ test "a socket that opens after the end of the input ends at once" {
     let first = visiting(mut d, 2u64, "${visit("/one")}${upgrade("alpha.share.test", "/live")}")
     let _ = input_ends(mut d, 2u64)
 
-    let outputs = reply(mut d, first, "one")
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
 
     assert messages_to(outputs, 1u64).contains("ws-proxy-open")
     assert messages_to(outputs, 1u64).contains("ws-proxy-close")

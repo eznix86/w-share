@@ -61,6 +61,7 @@ priv fn flush_unsent(mut server: Server) needs { Sessions, std.sys.Net, std.sys.
 priv fn flush(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(slot) = server.table.slot_of(serial) else { return }
     let waiting = server.table.states[slot].outbox.queued()
+    let was_blocked = is_blocked(server.table.states[slot])
     let sent: Option<u64> = if server.table.sockets[slot] is .Some(socket) {
         send_queued(socket, mut server.table.states[slot].outbox)
     } else {
@@ -71,6 +72,7 @@ priv fn flush(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, st
         return
     }
     note_progress(mut server, slot, waiting, count)
+    if was_blocked && !is_blocked(server.table.states[slot]) { server.resumes.push(serial) }
     weigh(mut server, slot)
     if server.table.states[slot].phase == .Flushing && server.table.states[slot].outbox.is_empty() {
         linger(mut server, slot)

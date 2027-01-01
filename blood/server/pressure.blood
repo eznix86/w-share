@@ -21,6 +21,10 @@ priv fn weigh(mut server: Server, slot: u64) needs { Sessions } {
     }
 }
 
+priv fn is_blocked(connection: Connection) -> bool {
+    connection.held && connection.outbox.queued() >= READ_MARKS.above
+}
+
 priv fn pace_reading(mut connection: Connection, queued: u64) {
     let level: watermark.Level = match connection.input {
         .Flowing => .Low,

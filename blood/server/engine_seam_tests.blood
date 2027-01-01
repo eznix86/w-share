@@ -102,7 +102,7 @@ test "at the limit the idle connection goes and the one with a running request s
     }
 }
 
-test "the thirty third request of one read is answered in the next turn" {
+test "the second request of one read is answered in the next turn" {
     provide { Real } {
         provide { Sessions.Engine(settings()) } {
             let server = started()?
@@ -111,7 +111,7 @@ test "the thirty third request of one read is answered in the next turn" {
             defer std.sys.Net.close_quiet(move visitor)
             turns(mut server, 1u64)?
             let requests: str = ""
-            for _ in 0u64..33u64 {
+            for _ in 0u64..2u64 {
                 requests.push("GET /health HTTP/1.1\r\nHost: share.test\r\n\r\n")
             }
             say(visitor, requests)?
@@ -120,7 +120,7 @@ test "the thirty third request of one read is answered in the next turn" {
 
             turns(mut server, 1u64)?
 
-            assert first == 32u64
+            assert first == 1u64
             assert std.text.split_views(heard_text(hear(visitor)), "HTTP/1.1 200").len() - 1u64 == 1u64
         }
     }

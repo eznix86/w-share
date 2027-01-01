@@ -39,6 +39,10 @@ pub fn Engine.took_bytes(mut engine: Engine, connection: ConnectionId, now_ns: u
             socket.heard(now_ns)
             .Browser { socket, meter }
         }
+        .Http { http } => {
+            if http.reader.has_unread() { http.reader.restart(now_ns) }
+            .Http { http }
+        }
         other => other
     }
     keep(mut engine, connection.serial, move alive)

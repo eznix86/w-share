@@ -20,26 +20,18 @@ priv fn is_idle(outputs: Vec<Output>) -> bool {
     outputs.contains(Output.Idle { connection: ConnectionId { serial: 1u64 } })
 }
 
-test "thirty two requests of one read are all answered at once" {
+test "one request of a read is answered and the next waits until the connection is resumed" {
     let d = driver()
     connect(mut d, 1u64)
-
-    let outputs = feed(mut d, 1u64, statuses(32u64))
-
-    assert answers_in(outputs) == 32u64
-    assert !asks_to_resume(outputs)
-}
-
-test "the thirty third request waits until the connection is resumed" {
-    let d = driver()
-    connect(mut d, 1u64)
-    let outputs = feed(mut d, 1u64, statuses(33u64))
+    let outputs = feed(mut d, 1u64, statuses(2u64))
 
     let rest = d.engine.resumed(ConnectionId { serial: 1u64 }, d.now_ns)
 
-    assert answers_in(outputs) == 32u64
+    assert answers_in(outputs) == 1u64
     assert asks_to_resume(outputs)
+    assert !is_idle(outputs)
     assert answers_in(rest) == 1u64
+    assert !asks_to_resume(rest)
     assert is_idle(rest)
 }
 
@@ -68,4 +60,14 @@ test "a connection that waits for the tunnel is not idle" {
     let outputs = feed(mut d, 2u64, visit("/"))
 
     assert !outputs.contains(Output.Idle { connection: ConnectionId { serial: 2u64 } })
+}
+
+test "the answer of the tunnel does not start the next request by itself" {
+    let d = with_tunnel("alpha")
+    let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
+
+    let after_first = reply(mut d, first, "one")
+
+    assert after_first.contains(Output.Resume { connection: ConnectionId { serial: 2u64 } })
+    assert request_ids_to(after_first, 1u64).len() == 0u64
 }

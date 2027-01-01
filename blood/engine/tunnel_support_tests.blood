@@ -44,6 +44,16 @@ priv fn reply(mut d: Driver, id: str, body: str) -> Vec<Output> {
     say(mut d, 1u64, response_to(id, 200u16, [], body))
 }
 
+priv fn goes_on(mut d: Driver, serial: u64, move outputs: Vec<Output>) -> Vec<Output> {
+    let asked = outputs.contains(Output.Resume { connection: ConnectionId { serial } })
+    while asked {
+        let more = d.engine.resumed(ConnectionId { serial }, d.now_ns)
+        asked = more.contains(Output.Resume { connection: ConnectionId { serial } })
+        std.Vec.append_move(mut outputs, move more)
+    }
+    outputs
+}
+
 priv fn visiting(mut d: Driver, serial: u64, request: str) -> str {
     connect(mut d, serial)
     let outputs = feed(mut d, serial, request)

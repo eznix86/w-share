@@ -14,7 +14,7 @@ test "pipelined requests are answered in their order" {
     let d = with_tunnel("alpha")
     let first = visiting(mut d, 2u64, "${visit("/one")}${visit("/two")}")
 
-    let after_first = reply(mut d, first, "one")
+    let after_first = goes_on(mut d, 2u64, reply(mut d, first, "one"))
     let second = request_ids_to(after_first, 1u64).get_cloned(0u64) ?? "none"
     let after_second = reply(mut d, second, "two")
 
@@ -27,7 +27,7 @@ test "a local answer and a pipelined forwarded request keep their order" {
     let d = with_tunnel("alpha")
     connect(mut d, 2u64)
 
-    let outputs = feed(mut d, 2u64, "${get("nobody.share.test", "/", "")}${visit("/two")}")
+    let outputs = goes_on(mut d, 2u64, feed(mut d, 2u64, "${get("nobody.share.test", "/", "")}${visit("/two")}"))
 
     assert sent_to(outputs, 2u64).starts_with("HTTP/1.1 404 \r\n")
     assert messages_to(outputs, 1u64).contains("/two")
@@ -84,7 +84,7 @@ test "a request with a body and the next request in one read are both forwarded"
     let d = with_tunnel("alpha")
     let first = visiting(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nContent-Length: 3\r\n\r\nabc${visit("/two")}")
 
-    let outputs = reply(mut d, first, "one")
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
 
     assert messages_to(outputs, 1u64).contains("/two")
 }
@@ -94,7 +94,7 @@ test "a chunked body reaches the tunnel whole and the next request follows" {
     connect(mut d, 2u64)
 
     let first = feed(mut d, 2u64, "POST /up HTTP/1.1\r\nHost: alpha.share.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-trail: 1\r\n\r\n${visit("/two")}")
-    let outputs = reply(mut d, "r1", "one")
+    let outputs = goes_on(mut d, 2u64, reply(mut d, "r1", "one"))
 
     assert messages_to(first, 1u64).contains("\"bodyBase64\":\"YWJj\"")
     assert messages_to(outputs, 1u64).contains("/two")
@@ -104,7 +104,7 @@ test "an upgrade after a request on the same connection opens a socket" {
     let d = with_tunnel("alpha")
     let first = visiting(mut d, 2u64, "${visit("/one")}${upgrade("alpha.share.test", "/live")}")
 
-    let outputs = reply(mut d, first, "one")
+    let outputs = goes_on(mut d, 2u64, reply(mut d, first, "one"))
 
     assert sent_to(outputs, 2u64).contains("HTTP/1.1 101 \r\n")
     assert messages_to(outputs, 1u64).contains("\"type\":\"ws-proxy-open\"")

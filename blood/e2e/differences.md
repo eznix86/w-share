@@ -31,7 +31,7 @@ While `W_SHARE_E2E_SERVER` is unset the Bun server is judged: tests marked "requ
 | Unfinished bodies and WebSocket messages | No limit of its own | 256 MiB over all connections, then 503 or 1013 | not tested here, unit tests |
 | Visitor WebSockets per tunnel | No limit of its own | At most 1,000, then 503 | not tested here, unit tests |
 | Connections | No limit of its own | At most 10,000. A new one then replaces the oldest that has completed no request and no login, else the HTTP connection that has been between two requests the longest, else it is closed | not tested here, unit tests |
-| Pipelined requests | No limit of its own | 32 answered per turn of one connection, the rest in the next turn | not tested here, unit tests |
+| Pipelined requests | No limit of its own | One answer per turn of one connection. The next one waits while 1 MiB or more waits for the visitor | 1,000 at once, read slowly, all answered in order |
 | Open files | Not looked at | The soft limit is raised up to the hard limit. If that is too low, the connection limit is the limit minus 64, with one log line | not tested here, unit tests |
 | Output that a peer does not take | Kept | A connection that takes no byte for 30 seconds is closed | not tested here, unit tests |
 | Output waiting for one connection | No limit of its own | 16 MiB for a visitor (a WebSocket is closed with 1013), 64 MiB for a tunnel | not tested here, unit tests |
