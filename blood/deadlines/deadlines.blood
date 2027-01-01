@@ -28,6 +28,10 @@ pub fn Deadlines.progressed(mut deadlines: Deadlines, connection: u64, now_ns: u
     deadlines.arm(connection)
 }
 
+pub fn Deadlines.may_try_again(deadlines: Deadlines, connection: u64, now_ns: u64) -> bool {
+    deadlines.still.contains(connection) && now_ns < (deadlines.answer_ends.lookup(connection) ?? std.u64.MAX)
+}
+
 pub fn Deadlines.drained(mut deadlines: Deadlines, connection: u64) {
     if deadlines.still.remove(connection) is .Some(_) { deadlines.arm(connection) }
 }

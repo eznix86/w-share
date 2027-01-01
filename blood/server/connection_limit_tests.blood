@@ -105,3 +105,60 @@ test "the log says once that there is room again" {
         assert times_logged(BELOW) == 1u64
     }
 }
+
+test "with everyone proven the connection that has been between requests the longest makes room" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let older = joined(mut server, "idle:")?
+        defer std.sys.Net.close_quiet(move older)
+        let newer = joined(mut server, "idle:")?
+        defer std.sys.Net.close_quiet(move newer)
+
+        let late = joined(mut server, "send:served")?
+        defer std.sys.Net.close_quiet(move late)
+
+        assert hear(older).closed
+        assert !hear(newer).closed
+        assert heard_text(hear(late)) == "served"
+    }
+}
+
+test "a connection that speaks again is not idle any more" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let speaking = joined(mut server, "idle:")?
+        defer std.sys.Net.close_quiet(move speaking)
+        let quiet = joined(mut server, "idle:")?
+        defer std.sys.Net.close_quiet(move quiet)
+        say(speaking, "half")?
+        turns(mut server, 1u64)?
+
+        let late = silent(mut server)?
+        defer std.sys.Net.close_quiet(move late)
+
+        assert hear(quiet).closed
+        assert !hear(speaking).closed
+    }
+}
+
+test "a tunnel and a connection with output waiting are not idle" {
+    provide { Simulated } {
+        let server = started_with(two_connections())?
+        defer close_server(move server)
+        let tunnel = joined(mut server, "register:")?
+        defer std.sys.Net.close_quiet(move tunnel)
+        let taking = joined(mut server, "idle:")?
+        defer std.sys.Net.close_quiet(move taking)
+        Faults.stall_sends(true)
+        queue_send(mut server, 2u64, Vec.filled(10u64, 'x'))
+
+        let late = silent(mut server)?
+        defer std.sys.Net.close_quiet(move late)
+
+        assert hear(late).closed
+        assert !hear(taking).closed
+        assert !hear(tunnel).closed
+    }
+}

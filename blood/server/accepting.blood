@@ -62,12 +62,17 @@ priv fn admit_or_refuse(mut server: Server, move socket: std.os.Fd) needs { Sess
     }
     if !server.full { server.log.push("wshare-server: connection limit of ${server.limits.connections} reached") }
     server.full = true
-    let .Some(oldest) = server.probation.oldest() else {
+    let .Some(victim) = gives_room(server) else {
         std.sys.Net.close_quiet(move socket)
         return
     }
-    drop_connection(mut server, oldest)
+    drop_connection(mut server, victim)
     admit(mut server, move socket)
+}
+
+priv fn gives_room(server: Server) -> Option<u64> {
+    if server.probation.oldest() is .Some(unproven) { return .Some(unproven) }
+    server.idle.first()
 }
 
 priv fn admit(mut server: Server, move socket: std.os.Fd) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } {

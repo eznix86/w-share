@@ -1,0 +1,18 @@
+namespace server
+
+priv fn hold(mut server: Server, serial: u64) {
+    let .Some(slot) = server.table.slot_of(serial) else { return }
+    server.table.states[slot].held = true
+    server.resumes.push(serial)
+}
+
+priv fn resume_held(mut server: Server) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listed = std.mem.replace<Vec<u64>>(mut server.resumes, [])
+    for serial in listed {
+        let .Some(slot) = server.table.slot_of(serial) else { continue }
+        server.table.states[slot].held = false
+        if server.table.states[slot].phase != .Open { continue }
+        queue_outputs(mut server, Sessions.resumed(engine.ConnectionId { serial }, std.sys.Clock.now()))
+        apply_outputs(mut server)
+    }
+}

@@ -105,3 +105,18 @@ test "a forgotten connection is never due" {
 
     assert deadlines.next_due() == .None
 }
+
+test "a stalled connection may be tried again until its answer time is over" {
+    let deadlines = Deadlines.new()
+    deadlines.begin(1u64, 0u64)
+
+    assert deadlines.may_try_again(1u64, ANSWER_NS - 1u64)
+    assert !deadlines.may_try_again(1u64, ANSWER_NS)
+}
+
+test "a lingering connection is not tried again" {
+    let deadlines = Deadlines.new()
+    deadlines.linger(1u64, 0u64)
+
+    assert !deadlines.may_try_again(1u64, LINGER_NS)
+}

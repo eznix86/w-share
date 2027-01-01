@@ -12,6 +12,7 @@ priv enum Read {
 
 priv fn read_once(mut server: Server, serial: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(slot) = server.table.slot_of(serial) else { return }
+    if server.table.states[slot].held { return }
     if server.table.states[slot].input != .Flowing {
         server.unsent.push(serial)
         return
@@ -21,6 +22,8 @@ priv fn read_once(mut server: Server, serial: u64) needs { Sessions, std.sys.Net
         .Failed => drop_connection(mut server, serial),
         .EndOfStream => end_input(mut server, slot),
         .Bytes => if server.table.states[slot].phase == .Open {
+            server.table.states[slot].between_requests = false
+            rank_idle(mut server, slot)
             queue_outputs(mut server, Sessions.received(engine.ConnectionId { serial }, server.received.view_of(), std.sys.Clock.now()))
         },
     }

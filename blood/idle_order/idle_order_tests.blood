@@ -1,0 +1,39 @@
+namespace idle_order
+
+test "the one that entered first comes first, whatever its number" {
+    let order = IdleOrder.new()
+    order.enter(9u64)
+    order.enter(2u64)
+
+    assert order.first() == .Some(9u64)
+}
+
+test "entering again keeps the place" {
+    let order = IdleOrder.new()
+    order.enter(1u64)
+    order.enter(2u64)
+
+    order.enter(1u64)
+
+    assert order.first() == .Some(1u64)
+}
+
+test "one that left and came back stands behind" {
+    let order = IdleOrder.new()
+    order.enter(1u64)
+    order.enter(2u64)
+    order.leave(1u64)
+
+    order.enter(1u64)
+
+    assert order.first() == .Some(2u64)
+}
+
+test "an order that everyone left has no first" {
+    let order = IdleOrder.new()
+    order.enter(1u64)
+
+    order.leave(1u64)
+
+    assert order.first() == .None
+}

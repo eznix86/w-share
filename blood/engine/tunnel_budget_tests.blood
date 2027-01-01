@@ -1,0 +1,53 @@
+namespace engine
+
+priv const CHUNK_BYTES: u64 = 65_536u64
+
+priv fn in_reads(mut d: Driver, serial: u64, frame: [u8]) -> Vec<Output> {
+    let outputs: Vec<Output> = []
+    let start: u64 = 0u64
+    while start < frame.len() {
+        let end = start + std.num.min<u64>(CHUNK_BYTES, frame.len() - start)
+        let produced = feed_bytes(mut d, serial, frame[start..end])
+        for output in move produced {
+            outputs.push(move output)
+        }
+        start = end
+    }
+    outputs
+}
+
+priv fn full_budget() -> Driver {
+    let d = limited_driver(POST_HEAD.len() + 3u64)
+    add_body_tunnel(mut d)
+    d
+}
+
+test "a tunnel answers while visitors fill the budget for unfinished input to the last byte" {
+    let d = full_budget()
+    connect(mut d, 2u64)
+    let asked = feed(mut d, 2u64, get("alpha.share.test", "/", ""))
+    let id = request_ids_to(asked, 100u64).get_cloned(0u64) ?? "none"
+    connect(mut d, 3u64)
+    let _ = feed(mut d, 3u64, "${POST_HEAD}abc")
+    let body = Vec.filled(1_048_576u64, 'z')
+    let text = std.text.from_utf8_lossy(body.view_of())
+    let frame = text_frame(protocol.encode_client_message(response_to(id, 200u16, [], text)))
+
+    let outputs = in_reads(mut d, 100u64, frame.view_of())
+
+    assert sent_to(outputs, 2u64).ends_with(text)
+    assert close_code_to(outputs, 100u64) == .None
+    assert !finished(outputs, 100u64)
+}
+
+test "bytes read before a tunnel registered are given back when it registers" {
+    let d = limited_driver(1_000u64)
+    open_tunnel(mut d, 1u64)
+    let frame = text_frame(protocol.encode_client_message(.Register { token: SECRET.clone(), auth: .None, name: .Some("alpha") }))
+    let half = frame.len() / 2u64
+    let _ = feed_bytes(mut d, 1u64, frame[0u64..half])
+
+    let _ = feed_bytes(mut d, 1u64, frame[half..frame.len()])
+
+    assert d.engine.unfinished.total() == 0u64
+}

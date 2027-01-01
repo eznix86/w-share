@@ -4,15 +4,28 @@ priv fn begin_finish(mut server: Server, serial: u64) needs { std.sys.Clock } {
     let .Some(slot) = server.table.slot_of(serial) else { return }
     if server.table.states[slot].phase != .Open { return }
     server.table.states[slot].phase = .Flushing
+    rank_idle(mut server, slot)
     server.deadlines.begin(serial, std.sys.Clock.now())
     server.unsent.push(serial)
 }
 
 priv fn expire_stalled(mut server: Server, now: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     while server.deadlines.take_due(now) is .Some(serial) {
-        drop_connection(mut server, serial)
+        if !gives_way_to_a_last_try(mut server, serial, now) { drop_connection(mut server, serial) }
         apply_outputs(mut server)
     }
+}
+
+priv fn gives_way_to_a_last_try(mut server: Server, serial: u64, now: u64) -> bool needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if !server.deadlines.may_try_again(serial, now) { return false }
+    let before = waiting_for(server, serial)
+    flush(mut server, serial)
+    waiting_for(server, serial) < before
+}
+
+priv fn waiting_for(server: Server, serial: u64) -> u64 {
+    let .Some(slot) = server.table.slot_of(serial) else { return 0u64 }
+    server.table.states[slot].outbox.queued()
 }
 
 priv fn linger(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock } {
@@ -38,6 +51,7 @@ priv fn drop_connection(mut server: Server, serial: u64) needs { Sessions, std.s
     server.deadlines.forget(serial)
     server.waiting.forget(serial)
     server.probation.leave(serial)
+    server.idle.leave(serial)
     let .Some(slot) = server.table.slot_of(serial) else { return }
     let watching = server.table.states[slot].watching
     let .Some(socket) = server.table.remove(serial) else { return }

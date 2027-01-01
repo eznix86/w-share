@@ -13,6 +13,7 @@ priv fn weigh(mut server: Server, slot: u64) needs { Sessions } {
     }
     let held = backlog.Held { bytes: server.table.states[slot].outbox.held(), still_since_ns: server.table.states[slot].still_since_ns, class }
     server.waiting.set(serial, held)
+    rank_idle(mut server, slot)
     pace_reading(mut server.table.states[slot], queued)
     if watermark.crossed(server.table.states[slot].congestion, queued, CONGESTION_MARKS) is .Some(level) {
         server.table.states[slot].congestion = level

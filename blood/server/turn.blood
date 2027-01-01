@@ -11,10 +11,11 @@ priv fn turn(mut server: Server) -> bool needs { Sessions, std.sys.Net, std.sys.
         begin_stopping(mut server)
     }
     let woke = std.sys.Clock.now()
-    let late = woke > server.last_tick_ns + TICK_NS + LATE_NS
     resume_accepting(mut server, woke)
+    resume_held(mut server)
     handle_events(mut server)
-    if late { catch_up(mut server, woke)? }
+    let handled = std.sys.Clock.now()
+    if handled > server.last_tick_ns + TICK_NS + LATE_NS { catch_up(mut server, handled)? }
     let now = std.sys.Clock.now()
     if now - server.last_tick_ns >= TICK_NS {
         server.last_tick_ns = now
@@ -45,13 +46,13 @@ priv fn handle_events(mut server: Server) needs { Sessions, std.sys.Net, std.sys
     }
 }
 
-priv fn catch_up(mut server: Server, woke_ns: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } fails { std.sys.IoError } {
+priv fn catch_up(mut server: Server, since_ns: u64) needs { Sessions, std.sys.Net, std.sys.Poll, std.sys.Clock, Peers } fails { std.sys.IoError } {
     let batches = 1u64
     loop {
         flush_unsent(mut server)
         if batches >= server.limits.catch_up_batches { break }
         if server.events.len() < std.sys.Poll.batch_capacity() { break }
-        if std.sys.Clock.now() - woke_ns >= CATCH_UP_NS { break }
+        if std.sys.Clock.now() - since_ns >= CATCH_UP_NS { break }
         wait_for_events(mut server, 0u64)?
         handle_events(mut server)
         batches += 1u64
@@ -59,7 +60,7 @@ priv fn catch_up(mut server: Server, woke_ns: u64) needs { Sessions, std.sys.Net
 }
 
 priv fn time_until_due(server: Server, now: u64) -> u64 {
-    if !server.unsent.is_empty() { return 0u64 }
+    if !server.unsent.is_empty() || !server.resumes.is_empty() { return 0u64 }
     let due = server.last_tick_ns + TICK_NS
     if server.log.has_pending() { due = std.num.min<u64>(due, now + LOG_RETRY_NS) }
     if server.accept_resume_ns is .Some(resume) { due = std.num.min<u64>(due, resume) }

@@ -1,5 +1,7 @@
 namespace engine
 
+priv const ANSWERS_PER_TURN: u64 = 32u64
+
 priv struct Http {
     peer: Option<u32>,
     reader: http_link.Link,
@@ -24,11 +26,17 @@ priv fn new_http(peer: Option<u32>, now_ns: u64) -> Http {
 }
 
 priv fn advance(mut engine: Engine, mut turn: Turn, serial: u64) {
+    let served: u64 = 0u64
     while true {
+        if served == ANSWERS_PER_TURN && has_more(engine, serial) {
+            turn.outputs.push(Output.Resume { connection: ConnectionId { serial } })
+            return
+        }
         let found = take_incoming(mut engine, mut turn, serial)
         if !screen_body(mut engine, mut turn, serial) || !hold_body(mut engine, mut turn, serial) { return }
         let .Some(incoming) = move found else { break }
         let Incoming { peer, event, last, admitted_by } = move incoming
+        if !(event is .Continue) { served += 1u64 }
         match move event {
             .Continue => send(mut turn, serial, http1.server.encode_continue())
             .Complete { request } => serve(mut engine, mut turn, serial, peer, move request, .None, admitted_by)
@@ -39,7 +47,27 @@ priv fn advance(mut engine: Engine, mut turn: Turn, serial: u64) {
             .Refused { status } => reject(mut engine, mut turn, serial, status)
         }
     }
-    if is_spent(engine, serial) { finish(mut engine, mut turn, serial) }
+    if is_spent(engine, serial) {
+        finish(mut engine, mut turn, serial)
+    } else if is_between_requests(engine, serial) {
+        turn.outputs.push(Output.Idle { connection: ConnectionId { serial } })
+    }
+}
+
+priv fn has_more(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Http { http } => !(http.stage is .Waiting { .. }) && http.reader.has_unread()
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => false
+    }
+}
+
+priv fn is_between_requests(engine: Engine, serial: u64) -> bool {
+    let .Some(state) = engine.connections.get_view(serial) else { return false }
+    match state {
+        .Http { http } => http.stage is .Reading && !http.reader.has_unread() && http.reader.pending_head() is .None
+        .Tunnel { .. } | .Browser { .. } | .Closing { .. } => false
+    }
 }
 
 priv fn take_incoming(mut engine: Engine, mut turn: Turn, serial: u64) -> Option<Incoming> {

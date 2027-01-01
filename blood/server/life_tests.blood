@@ -79,3 +79,24 @@ test "a connection with nothing waiting is not dropped for being still" {
         assert count_of(Script.events(), "disconnected 1") == 0u64
     }
 }
+
+test "a last try saves a connection that has room but got no writable event" {
+    provide { Simulated } {
+        let server = started()?
+        defer close_server(move server)
+        let client = dial(server)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut server, 1u64)?
+        Faults.stall_sends(true)
+        say(client, "send:answer")?
+        turns(mut server, 1u64)?
+        Faults.hide_writable()
+        Faults.stall_sends(false)
+
+        std.sim.ClockCtrl.advance(deadlines.STALL_NS)
+        turns(mut server, 1u64)?
+
+        assert heard_text(hear(client)) == "answer"
+        assert count_of(Script.events(), "disconnected 1") == 0u64
+    }
+}

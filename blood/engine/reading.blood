@@ -21,7 +21,7 @@ priv fn accept_bytes(mut engine: Engine, mut turn: Turn, serial: u64, bytes: [u8
         .Tunnel { socket, meter, tunnel } => {
             events = socket.read(bytes, turn.now_ns)
             within = meter.measure(bytes)
-            unfinished = meter.unfinished()
+            if tunnel.subdomain is .None { unfinished = meter.unfinished() }
             .Tunnel { socket, meter, tunnel }
         }
         .Browser { socket, meter } => {

@@ -22,6 +22,7 @@ priv fn name_tunnel(mut engine: Engine, mut turn: Turn, serial: u64, subdomain: 
     let named: State = match move state {
         .Tunnel { socket, meter, tunnel } => {
             meter.lift()
+            engine.unfinished.release(serial)
             turn.outputs.push(Output.Registered { connection: ConnectionId { serial } })
             tunnel.subdomain = .Some(subdomain.clone())
             note(mut turn, .TunnelRegistered { client_ip: tunnel.client_ip.clone(), subdomain: subdomain.clone(), url: url.clone() })

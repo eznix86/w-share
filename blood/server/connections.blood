@@ -44,6 +44,8 @@ pub struct Connection {
     pub role: Role = .Visitor,
     pub room: Room = .Free,
     pub still_since_ns: u64 = 0u64,
+    pub held: bool = false,
+    pub between_requests: bool = false,
 }
 
 pub linear struct Connections {

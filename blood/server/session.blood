@@ -10,6 +10,7 @@ pub service Sessions {
     fn stopping(now_ns: u64) -> Vec<engine.Output>;
     fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
     fn took_bytes(connection: engine.ConnectionId, now_ns: u64);
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output>;
 }
 
 pub layer Sessions.Engine(move settings: engine.Settings): Sessions needs { std.sys.Random } {
@@ -53,6 +54,11 @@ pub layer Sessions.Engine(move settings: engine.Settings): Sessions needs { std.
     fn overflowed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
         std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
             engine.Engine.overflowed(mut running, connection, now_ns)
+        })
+    }
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        std.sync.Shared.with_mutex<engine.Engine, Vec<engine.Output>>(state, |mut running: engine.Engine| -> Vec<engine.Output> {
+            engine.Engine.resumed(mut running, connection, now_ns)
         })
     }
     fn took_bytes(connection: engine.ConnectionId, now_ns: u64) {

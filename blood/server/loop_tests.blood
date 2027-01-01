@@ -419,19 +419,20 @@ test "a connection reset before it could be accepted does not pause accepting" {
     }
 }
 
-test "a visitor with more than its limit waiting is dropped" {
+test "a visitor with more than its limit waiting is closed without what does not fit" {
     provide { Simulated } {
         let server = started()?
         defer close_server(move server)
         let client = dial(server)?
         defer std.sys.Net.close_quiet(move client)
         turns(mut server, 1u64)?
-        Faults.stall_sends(true)
         say(client, "flood:${Limits.standard().waiting_per_visitor + 1u64}")?
 
-        turns(mut server, 1u64)?
+        turns(mut server, 2u64)?
 
-        assert count_of(Script.events(), "disconnected 1") == 1u64
+        let heard = hear(client)
+        assert heard.bytes.len() == 0u64
+        assert heard.closed
     }
 }
 

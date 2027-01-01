@@ -18,6 +18,8 @@ pub enum Output {
     Log { line: str },
     Proven { connection: ConnectionId },
     Registered { connection: ConnectionId },
+    Idle { connection: ConnectionId },
+    Resume { connection: ConnectionId },
 }
 
 pub struct Engine {

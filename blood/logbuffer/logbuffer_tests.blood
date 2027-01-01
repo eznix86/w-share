@@ -81,3 +81,28 @@ test "lines that could not be written leave nothing pending" {
 
     assert !log.has_pending()
 }
+
+test "a count whose report could not be written is reported again" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first")
+    log.push("second")
+    log.lost(log.front(CAPACITY).len())
+    log.push("third")
+    log.lost(log.front(CAPACITY).len())
+
+    log.push("fourth")
+
+    assert read_all(mut log) == "wshare-server: log lines dropped: 3\nfourth\n"
+}
+
+test "a report that was written is not counted again" {
+    let log = LogBuffer.holding(CAPACITY)
+    log.push("first")
+    log.lost(log.front(CAPACITY).len())
+    log.push("second")
+    let _ = read_all(mut log)
+
+    log.push("third")
+
+    assert read_all(mut log) == "third\n"
+}

@@ -10,6 +10,12 @@ pub fn Engine.input_ended(mut engine: Engine, connection: ConnectionId, now_ns: 
     settle(mut engine, move turn)
 }
 
+pub fn Engine.resumed(mut engine: Engine, connection: ConnectionId, now_ns: u64) -> Vec<Output> {
+    let turn = new_turn(now_ns)
+    turn.resume.push(connection.serial)
+    settle(mut engine, move turn)
+}
+
 pub fn Engine.congested(mut engine: Engine, connection: ConnectionId, is_congested: bool) {
     let .Some(state) = engine.connections.remove(connection.serial) else { return }
     let marked: State = match move state {

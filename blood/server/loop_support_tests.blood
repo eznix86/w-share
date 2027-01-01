@@ -47,6 +47,10 @@ priv layer Scripted: Sessions, Script {
     fn took_bytes(connection: engine.ConnectionId, now_ns: u64) {
         record(state, "alive ${connection.serial}")
     }
+    fn resumed(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
+        record(state, "resumed ${connection.serial}")
+        [.Send { to: connection, bytes: std.bytes.of_str("rest") }]
+    }
     fn disconnected(connection: engine.ConnectionId, now_ns: u64) -> Vec<engine.Output> {
         record(state, "disconnected ${connection.serial}")
         []
@@ -122,6 +126,13 @@ priv fn script(connection: engine.ConnectionId, text: str) -> Vec<engine.Output>
     if text == "register:" {
         outputs.push(.Registered { connection })
     }
+    if text == "resume:" {
+        outputs.push(.Resume { connection })
+    }
+    if text == "idle:" {
+        outputs.push(.Proven { connection })
+        outputs.push(.Idle { connection })
+    }
     if text == "prove:" {
         outputs.push(.Proven { connection })
     }
@@ -157,6 +168,8 @@ priv struct FaultState {
     sends_before_last_read: u64 = 0u64,
     batch: u64 = 64u64,
     poll_cost_ns: u64 = 0u64,
+    read_cost_ns: u64 = 0u64,
+    deaf: bool = false,
 }
 
 @derive(Copy)
@@ -186,6 +199,10 @@ priv shareable service Faults {
     fn batch() -> u64;
     fn set_poll_cost(ns: u64);
     fn poll_cost() -> u64;
+    fn set_read_cost(ns: u64);
+    fn read_cost() -> u64;
+    fn hide_writable();
+    fn hides_writable() -> bool;
 }
 
 priv layer FaultStore: Faults {
@@ -269,12 +286,24 @@ priv layer FaultStore: Faults {
     fn poll_cost() -> u64 {
         std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.poll_cost_ns })
     }
+    fn set_read_cost(ns: u64) {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.read_cost_ns = ns })
+    }
+    fn read_cost() -> u64 {
+        std.sync.Shared.with_mutex<FaultState, u64>(state, |mut st: FaultState| -> u64 { st.read_cost_ns })
+    }
+    fn hide_writable() {
+        std.sync.Shared.with_mutex<FaultState, ()>(state, |mut st: FaultState| { st.deaf = true })
+    }
+    fn hides_writable() -> bool {
+        std.sync.Shared.with_mutex<FaultState, bool>(state, |mut st: FaultState| -> bool { st.deaf })
+    }
     fn read_sizes() -> Vec<u64> {
         std.sync.Shared.with_mutex<FaultState, Vec<u64>>(state, |mut st: FaultState| -> Vec<u64> { st.read_sizes.clone() })
     }
 }
 
-priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults } {
+priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults, std.sim.ClockCtrl } {
     fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
         let code = Faults.next_accept_failure()
         if code != 0i32 { fail std.sys.io_of(code, "") }
@@ -293,6 +322,7 @@ priv layer FaultyNet: std.sys.Net needs { std.sys.Net, Faults } {
         if Faults.take_broken_read() { fail std.sys.io_of(std.os.ECONNRESET, "") }
         let size = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
         Faults.note_read(size)
+        std.sim.ClockCtrl.advance(Faults.read_cost())
         size
     }
     ..
@@ -312,7 +342,9 @@ priv layer FaultyPoll: std.sys.Poll needs { std.sys.Poll, Faults, std.sim.ClockC
         std.sim.ClockCtrl.advance(Faults.poll_cost())
         out.clear()
         for index in 0u64..std.num.min<u64>(ready.len(), Faults.batch()) {
-            out.push(ready[index])
+            let event = ready[index]
+            if Faults.hides_writable() { event.writable = false }
+            out.push(event)
         }
         out.len()
     }

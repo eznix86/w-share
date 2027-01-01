@@ -29,19 +29,17 @@ priv fn overflow(mut server: Server, slot: u64) needs { Sessions, std.sys.Net, s
     } else {
         []
     }
-    let closing = false
     for output in move answer {
         match move output {
             .Send { to, bytes } => if to.serial == serial {
                 enqueue(mut server, slot, move bytes)
-                closing = true
             } else {
                 server.outputs.push_back(.Send { to, bytes })
             },
             other => server.outputs.push_back(move other),
         }
     }
-    if closing {
+    if server.table.states[slot].role == .Visitor {
         begin_finish(mut server, serial)
     } else {
         drop_connection(mut server, serial)
