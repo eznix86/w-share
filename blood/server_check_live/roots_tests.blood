@@ -1,0 +1,21 @@
+namespace server_check_live
+
+priv fn loads(address: str, pem: str) -> bool needs { std.sys.TlsRoots } fails { addresses.AddressError } {
+    let server = addresses.parse_server(address)?
+    match trusted(server, .Pem { pem: std.bytes.of_str(pem).view_of().to_vec() }) {
+        .Some(store) => {
+            std.sync.Shared.release<tls.TrustStore>(move store)
+            true
+        }
+        .None => false
+    }
+}
+
+test "roots that cannot be loaded are not taken for a list with nothing in it" {
+    provide { std.sys.Host } {
+        let secure = loads("https://share.test", "no certificate")?
+        let plain = loads("http://share.test", "no certificate")?
+
+        assert !secure && plain
+    }
+}

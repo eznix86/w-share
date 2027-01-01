@@ -1,6 +1,7 @@
 Package {
     name: "one_connection"
     caps: [.Net, .Clock]
+    test_caps: [.Process]
     deps: [
         Dep { name: "lookup", caps: [] }
         Dep { name: "socket_watch", caps: [] }

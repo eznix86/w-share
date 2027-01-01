@@ -6,9 +6,15 @@ pub fn main() -> u8 fails { std.sys.IoError, addresses.AddressError } {
         if args.len() < 2u64 { return 2u8 }
         let roots = server_check_live.Roots.Pem { pem: std.sys.Fs.read(args[1u64])? }
         provide { prompts.Prompts.Terminal, saved_settings.FolderRights.Live } {
+            if args[0u64] == "setup-with-a-lookup-that-hangs" {
+                provide { Hanging } {
+                    provide { server_check_live.ServerCheck.Live(move roots) } { set_up()? }
+                }
+                return 0u8
+            }
             provide { server_check_live.ServerCheck.Live(move roots) } {
                 match args[0u64] {
-                    "setup" => std.sys.Stdio.write_out("${client_setup.run(saved_settings.load().settings()).text()}\n")?
+                    "setup" => set_up()?
                     "check" => {
                         if args.len() != 3u64 { return 2u8 }
                         check(addresses.parse_server(args[2u64])?)?
@@ -18,6 +24,17 @@ pub fn main() -> u8 fails { std.sys.IoError, addresses.AddressError } {
                 0u8
             }
         }
+    }
+}
+
+priv fn set_up() needs { prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${client_setup.run(saved_settings.load().settings()).text()}\n")?
+}
+
+priv layer Hanging: std.sys.Dns needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        std.sys.Clock.sleep(std.time.seconds(30))
+        ["127.0.0.1"]
     }
 }
 

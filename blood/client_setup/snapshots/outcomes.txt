@@ -20,5 +20,7 @@ Token authentication failed: The address does not answer as a w-share server, ch
 Token authentication failed: The server refused the connection because of its origin, check the server address
 Token authentication failed: Too many connections from this address, try again in a minute
 Token authentication failed: Too many wrong tokens from this address, try again in five minutes
+Server is not reachable: The certificates of this computer could not be loaded
+Token authentication failed: The certificates of this computer could not be loaded
 Could not save the config: HOME must be set to an absolute path
 Could not save the config to /h/.config/w-share/config.json: Permission denied

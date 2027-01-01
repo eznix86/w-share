@@ -26,6 +26,8 @@ test "every outcome reads as in its snapshot" {
             .TokenNotAccepted { login: .OriginRefused },
             .TokenNotAccepted { login: .UpgradeRateLimited },
             .TokenNotAccepted { login: .AuthRateLimited },
+            .ServerNotReached { reach: .NoCertificates },
+            .TokenNotAccepted { login: .NoCertificates },
             .NotSaved { error: .NoHome },
             .NotSaved { error: .NotWritten { path: "/h/.config/w-share/config.json", kind: .Denied } },
         ]

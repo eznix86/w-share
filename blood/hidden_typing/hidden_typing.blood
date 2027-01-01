@@ -3,26 +3,26 @@ namespace hidden_typing
 priv const INPUT: i32 = 0
 priv const PLACE: str = "<terminal>"
 priv const STTY: str = "/bin/stty"
+priv const SHELL: str = "/bin/sh"
+priv const DROP_TYPED_AHEAD: str = "kept=$(/bin/stty -g) || exit 0; /bin/stty -icanon min 0 time 0 && /bin/dd bs=4096 of=/dev/null; /bin/stty \"$$kept\""
 
-pub fn begin() needs { std.sys.Process, std.sys.Tty, std.os.Libc } fails { std.sys.IoError } {
+pub fn begin() needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let code = std.os.term_exit_enter_raw(INPUT, INPUT)
     if code != 0 { fail std.sys.io_of(code, PLACE) }
     errdefer end()
     give_back_lines_and_signals()?
 }
 
-pub fn end() needs { std.sys.Tty, std.os.Libc } {
+pub fn end() needs { std.sys.Process, std.os.Libc } {
     drop_typed_ahead()
     let _ = std.os.term_exit_finish_for(INPUT, 1)
 }
 
-priv fn drop_typed_ahead() needs { std.sys.Tty } {
-    let terminal: std.os.Fd = std.os.from_raw(INPUT)
-    defer { let _ = std.os.into_raw(move terminal) }
-    try {
-        let mode = std.sys.Tty.raw_mode(terminal)?
-        std.sys.Tty.restore(terminal, mode)?
-    } catch {
+priv fn drop_typed_ahead() needs { std.sys.Process } {
+    let command = std.sys.command(SHELL)
+    command.args.push("-c")
+    command.args.push(DROP_TYPED_AHEAD.clone())
+    try { run_on_the_terminal(move command)? } catch {
         std.sys.IoError { .. } => return,
     }
 }
@@ -32,6 +32,10 @@ priv fn give_back_lines_and_signals() needs { std.sys.Process } fails { std.sys.
     for setting in ["icanon", "isig", "iexten", "icrnl", "ixon", "brkint", "opost", "-echo"] {
         command.args.push(setting.clone())
     }
+    run_on_the_terminal(move command)?
+}
+
+priv fn run_on_the_terminal(move command: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
     let options = std.sys.SpawnOptions {
         stdin: .Inherit,
         stdout: .Null,
@@ -41,5 +45,5 @@ priv fn give_back_lines_and_signals() needs { std.sys.Process } fails { std.sys.
     }
     let child = std.sys.spawn_io(command, options)?
     let exit = std.sys.IoChild.close_exit(move child)?
-    if exit != (std.sys.Exit.Code { code: 0 }) { fail std.sys.io(.Invalid, STTY) }
+    if exit != (std.sys.Exit.Code { code: 0 }) { fail std.sys.io(.Invalid, PLACE) }
 }

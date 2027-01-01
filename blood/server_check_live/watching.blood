@@ -18,7 +18,7 @@ priv fn watched(
     }
 }
 
-priv fn leave_a_lookup_behind(cancelled: bool) needs { std.sys.Stdio, std.os.Libc } {
-    let _ = std.os.term_exit_finish_for(0i32, 1)
+priv fn leave_a_lookup_behind(cancelled: bool) needs { std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    hidden_typing.end()
     std.sys.Stdio.eprintln(if cancelled { "Cancelled" } else { "Server is not reachable: the lookup of the server name did not answer" })
 }

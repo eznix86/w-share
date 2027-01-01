@@ -10,6 +10,7 @@ pub enum Reach {
     CertificateRefused,
     NoSecureConnection,
     BadAnswer,
+    NoCertificates,
     Cancelled,
 }
 
@@ -27,6 +28,7 @@ pub enum Login {
     OriginRefused,
     UpgradeRateLimited,
     AuthRateLimited,
+    NoCertificates,
     Cancelled,
 }
 

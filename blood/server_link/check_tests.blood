@@ -110,3 +110,30 @@ test "a yes before the check was taken whole proves nothing" {
         }
     }
 }
+
+test "an answer to a check that cannot be read ends it at once" {
+    let answers: Vec<str> = ["not json", r#"{"type":"something-new"}"#, r#"{"type":"error"}"#]
+    provide { masks.Masks.Counting } {
+        for answer in answers {
+            let link = checking()
+            let _ = drained(mut link)
+
+            let _ = link.received(websocket.encode_server_text(answer).view_of(), SECOND)
+            let _ = drained(mut link)
+
+            assert link.take_end() == failed(.OtherProtocol)
+        }
+    }
+}
+
+test "a message of the client side in answer to a check is skipped" {
+    provide { masks.Masks.Counting } {
+        let link = checking()
+        let _ = drained(mut link)
+
+        let _ = link.received(websocket.encode_server_text(r#"{"type":"register","token":"x"}"#).view_of(), SECOND)
+
+        assert link.queued() == 0u64
+        assert link.take_end() == .None
+    }
+}

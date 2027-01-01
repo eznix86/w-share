@@ -9,6 +9,25 @@ pub fn drive<R>(
     deadline_ns: u64,
     turn: (Input, u64) -> Wanted<R>,
 ) -> Driven<R> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, lookup.Resolver } {
+    let driven = wait_for_end(mut poller, signals, deadline_ns, turn)
+    if !interrupted(signals) { return driven }
+    Driven { ending: .Interrupted, lookup_pending: driven.lookup_pending }
+}
+
+priv fn interrupted(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.try_recv(signals)? is .Some(_)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn wait_for_end<R>(
+    mut poller: std.sys.Poller,
+    signals: std.sys.SignalWatcher,
+    deadline_ns: u64,
+    turn: (Input, u64) -> Wanted<R>,
+) -> Driven<R> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, lookup.Resolver } {
     let questions = lookup.Questions.new()
     let unanswered = false
     let ending: Ending<R> = try {

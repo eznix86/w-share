@@ -24,6 +24,15 @@ priv fn name_of(input: Input) -> str {
     }
 }
 
+priv fn ending_name(ending: Ending<u8>) -> str {
+    match ending {
+        .Ended { result } => "ended $result"
+        .OutOfTime => "out of time"
+        .Interrupted => "interrupted"
+        .Broken => "broken"
+    }
+}
+
 priv fn driven(script: Script, deadline_ns: u64, answer: Option<lookup.Outcome>) -> Seen
     needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, lookup.Resolver, lookup.Control }
     fails { std.sys.IoError }
@@ -44,13 +53,7 @@ priv fn driven(script: Script, deadline_ns: u64, answer: Option<lookup.Outcome>)
         Wanted { question, step: .Keep, due_ns: script.due_ns, end }
     })
 
-    let ending: str = match found.ending {
-        .Ended { result } => "ended $result"
-        .OutOfTime => "out of time"
-        .Interrupted => "interrupted"
-        .Broken => "broken"
-    }
-    Seen { inputs, ending, lookup_pending: found.lookup_pending, at_ns: std.sys.Clock.now() }
+    Seen { inputs, ending: ending_name(found.ending), lookup_pending: found.lookup_pending, at_ns: std.sys.Clock.now() }
 }
 
 priv fn seen(move script: Script, deadline_ns: u64, answer: Option<lookup.Outcome> = .None) -> Seen fails { std.sys.IoError } {

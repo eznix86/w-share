@@ -99,6 +99,7 @@ The suite above judges the server only. These points are covered by `blood test`
 | `config` check of a certificate that is refused, or of a server without TLS 1.3 | The message of the runtime | Says which of the two it is. Nothing is sent to that server |
 | `config` check over a proxy | `fetch` reads `HTTP_PROXY` and `HTTPS_PROXY` | Connects directly, as the tunnel does |
 | `config` certificate authorities | The list of Bun | The list of the system |
+| `config` when the certificate authorities of the computer cannot be loaded | Not a separate case | Says "The certificates of this computer could not be loaded" and connects to nothing |
 | `config` time limit | None for the server check, 10 seconds for the token | 10 seconds for each |
 | `config` answer of the server check | Read as a whole | The head only, at most 64 KiB |
 | Ctrl-C during a check of `config` | The process ends | `Cancelled`, exit code 1 |

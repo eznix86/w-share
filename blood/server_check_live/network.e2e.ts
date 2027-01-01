@@ -35,9 +35,9 @@ afterAll(cleanUp);
 
 type Checked = { reach: string; login: string; ms: number };
 
-async function check(server: string, token = TOKEN): Promise<Checked> {
+async function check(server: string, token = TOKEN, roots = certFiles("ca").certFile): Promise<Checked> {
   const started = Date.now();
-  const child = Bun.spawn([probe, "check", certFiles("ca").certFile, server], {
+  const child = Bun.spawn([probe, "check", roots, server], {
     env: { HOME: scratch, XDG_CONFIG_HOME: scratch, PROBE_TOKEN: token },
     stdout: "pipe",
     stderr: "pipe",
@@ -260,6 +260,31 @@ describe("against a server that is not one", () => {
     expect({ reach: found.reach, login: found.login }).toEqual({ reach: "TimedOut", login: "TimedOut" });
     expect(found.ms).toBeGreaterThan(19_000);
     expect(found.ms).toBeLessThan(25_000);
+  });
+
+  test("leaves the terminal as it was when a lookup hangs, with nothing of an early token for the shell", async () => {
+    const { session } = await terminal([probe, "setup-with-a-lookup-that-hangs", certFiles("ca").certFile]);
+
+    await answer(session, "http://hang.test:1");
+    await session.until(/Checking server reachability/);
+    session.type(`${TOKEN}\r${TOKEN}`);
+    await session.until(/the lookup of the server name did not answer/);
+    const [before, after] = await session.modes();
+
+    expect(session.shown()).toContain("left[]");
+    expect(session.shown()).not.toContain(TOKEN);
+    expect(after).toBe(before);
+  });
+
+  test("says that the certificates of this computer could not be loaded, before any connection", async () => {
+    const untouched = await listen((visitor) => visitor.destroy(), { cert: "good" });
+    const broken = join(scratch, "no-certificates.pem");
+    await writeFile(broken, "no certificate");
+
+    const found = await check(`https://localhost:${untouched.port}`, TOKEN, broken);
+
+    expect([found.reach, found.login]).toEqual(["NoCertificates", "NoCertificates"]);
+    expect(untouched.arrived()).toBe(0);
   });
 
   test("does not follow a redirect", async () => {

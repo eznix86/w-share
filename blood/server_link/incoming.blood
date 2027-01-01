@@ -40,7 +40,14 @@ priv fn take_frame(mut link: ServerLink, move event: websocket.Event, now_ns: u6
 }
 
 priv fn take_message(mut link: ServerLink, payload: [u8], now_ns: u64, mut events: Vec<LinkEvent>) needs { masks.Masks } {
-    let .Accepted { message } = protocol.decode_server_message(payload) else { return }
+    let message: protocol.ServerMessage = match move protocol.decode_server_message(payload) {
+        .Accepted { message } => move message
+        .Ignored => return
+        .Invalid => {
+            if link.stage is .LoggingIn { asked: .Check, .. } { give_up(mut link, normal_close(), .OtherProtocol, now_ns) }
+            return
+        }
+    }
     match move message {
         .Failure { code, message: text } => {
             if link.stage is .LoggingIn { .. } {

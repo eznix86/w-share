@@ -4,8 +4,8 @@ priv fn work(desk: Desk, waker: std.sys.Waker) needs { std.sys.Dns } {
     loop {
         let job = try { desk.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         let outcome = resolve(job.host)
-        let _ = desk.answers.try_send(lookup.Answer { ticket: job.ticket, outcome: move outcome })
         let _ = desk.busy.fetch_sub(1u64, std.sync.Ordering.SeqCst)
+        let _ = desk.answers.try_send(lookup.Answer { ticket: job.ticket, outcome: move outcome })
         waker.wake()
     }
 }

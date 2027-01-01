@@ -14,7 +14,7 @@ priv fn remember(held: view std.sync.Shared<std.sync.Mutex<bool>>, hidden: bool)
     })
 }
 
-priv fn hide(held: view std.sync.Shared<std.sync.Mutex<bool>>) -> bool needs { std.sys.Process, std.sys.Tty, std.os.Libc } {
+priv fn hide(held: view std.sync.Shared<std.sync.Mutex<bool>>) -> bool needs { std.sys.Process, std.os.Libc } {
     if is_hidden(held) { return true }
     try {
         hidden_typing.begin()?
@@ -25,7 +25,7 @@ priv fn hide(held: view std.sync.Shared<std.sync.Mutex<bool>>) -> bool needs { s
     true
 }
 
-priv fn show(held: view std.sync.Shared<std.sync.Mutex<bool>>) needs { std.sys.Tty, std.os.Libc } {
+priv fn show(held: view std.sync.Shared<std.sync.Mutex<bool>>) needs { std.sys.Process, std.os.Libc } {
     if !is_hidden(held) { return }
     hidden_typing.end()
     remember(held, false)
