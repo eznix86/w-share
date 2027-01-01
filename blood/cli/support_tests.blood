@@ -47,7 +47,9 @@ fn ran_here(words: Vec<str>, token: Option<str>) -> Ran needs { releases.Release
     if token is .Some(secret) { std.sys.Env.Test.set(TOKEN_VARIABLE, secret) }
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
-    let code = run(words)
+    let code = provide { client.Client.Recording(0u8), prompts.Prompts.Scripted([]), server_check.ServerCheck.Answering(.Reached, .Accepted, ""), saved_settings.FolderRights.Ignored } {
+        run(words)
+    }
     Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
 }
 

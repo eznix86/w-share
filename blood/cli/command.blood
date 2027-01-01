@@ -12,6 +12,7 @@ pub enum Command {
     Uninstall { purge: bool },
     Update { tag: Option<str> },
     Config,
+    Http { request: tunnel_request.Request },
     Refused { refusal: Refusal },
 }
 
@@ -27,6 +28,7 @@ pub fn parse_command(words: [str], token: Option<str>, log_level: Option<str>) -
         "uninstall" => parse_uninstall(rest),
         "update" => parse_update(rest),
         "config" => parse_config(rest),
+        "http" | "share" => parse_http(rest),
         "help" => parse_help(rest),
         "-h" | "--help" => .Help { topic: .Root },
         _ => if name.starts_with("-") {

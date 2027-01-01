@@ -1,0 +1,146 @@
+namespace w
+
+priv const MARKER: str = "marker-55aa"
+
+priv fn http_refusal(words: Vec<str>) -> str {
+    match move parse_command(words.view_of(), .None, .None) {
+        .Refused { refusal } => refusal.message(),
+        _ => "accepted",
+    }
+}
+
+priv fn request_of(words: Vec<str>) -> str {
+    match move parse_command(words.view_of(), .None, .None) {
+        .Http { request } => described(request),
+        .Refused { refusal } => refusal.message(),
+        _ => "another command",
+    }
+}
+
+priv fn described(request: tunnel_request.Request) -> str {
+    let login: str = match request.auth {
+        .Open => "open",
+        .Ask => "ask",
+        .Given { login } => "${login.username}|${login.password.expose()}",
+    }
+    let server: str = match request.server {
+        .Some(chosen) => chosen.typed.clone(),
+        .None => "none",
+    }
+    let name: str = match request.name {
+        .Some(chosen) => chosen.clone(),
+        .None => "none",
+    }
+    let qr: str = match request.qr {
+        .Shown => "qr",
+        .Hidden => "no qr",
+    }
+    "${request.target.address()} $login $server $name $qr"
+}
+
+test "share is another name for http" {
+    let long: Vec<str> = ["http", ":8000"]
+    let short: Vec<str> = ["share", ":8000"]
+
+    let found = [request_of(long), request_of(short)]
+
+    assert found[0u64] == "http://127.0.0.1:8000 open none none no qr"
+    assert found[1u64] == found[0u64]
+}
+
+test "every option reaches the request" {
+    let words: Vec<str> = ["http", "--auth", "me:pw", "--name=docs", "--qr", "--server", "s.example", ":8000"]
+
+    let found = request_of(words)
+
+    assert found == "http://127.0.0.1:8000 me|pw s.example docs qr"
+}
+
+test "the last of two values counts, and only it is checked" {
+    let words: Vec<str> = ["http", "--name", "a b", "--auth", "bad", "--name", "docs", "--auth", "me:pw", ":8000"]
+
+    let found = request_of(words)
+
+    assert found == "http://127.0.0.1:8000 me|pw none docs no qr"
+}
+
+test "auth without a value asks, also after a value and as an empty value" {
+    let lines: Vec<Vec<str>> = [
+        ["http", ":8000", "--auth"],
+        ["http", "--auth", "me:pw", ":8000", "--auth"],
+        ["http", "--auth=", ":8000"],
+        ["http", "--auth", "", ":8000"],
+    ]
+
+    let found = [request_of(line) for line in lines]
+
+    assert found == [
+        "http://127.0.0.1:8000 ask none none no qr",
+        "http://127.0.0.1:8000 ask none none no qr",
+        "http://127.0.0.1:8000 ask none none no qr",
+        "http://127.0.0.1:8000 ask none none no qr",
+    ]
+}
+
+test "auth before the target takes the target as its value" {
+    let words: Vec<str> = ["http", "--auth", ":8000"]
+
+    let reason = http_refusal(words)
+
+    assert reason == "error: missing required argument 'target'"
+}
+
+test "empty values are accepted as not given" {
+    let words: Vec<str> = ["http", "--host-header=", "--name", "", "--server=", ":8000"]
+
+    let found = request_of(words)
+
+    assert found == "http://127.0.0.1:8000 open none none no qr"
+}
+
+test "no password appears in any error text" {
+    let lines: Vec<Vec<str>> = [
+        ["http", "--auth", MARKER, ":8000"],
+        ["http", "--auth", ":$MARKER", ":8000"],
+        ["http", "--auth", "$MARKER:", ":8000"],
+        ["http", "--auth", "me:$MARKER"],
+        ["http", "--auth", "me:$MARKER", "--name", "a b", ":8000"],
+        ["http", "--auth", "me:$MARKER", "--nope", ":8000"],
+        ["http", "--auth", "me:$MARKER", "--qr=1", ":8000"],
+        ["http", ":8000", "me:$MARKER"],
+        ["http", "--auth", "me:pw", "me:$MARKER", ":8000"],
+        ["http", "--auth=me:$MARKER", "ftp://x"],
+    ]
+
+    for line in lines {
+        let reason = http_refusal(line.clone())
+
+        assert reason != "accepted"
+        assert !reason.contains(MARKER)
+    }
+}
+
+priv fn offered_options(script: str) -> Vec<str> {
+    let lines = std.text.split(script, "\n")
+    let found: Vec<str> = []
+    let in_http = false
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if trimmed == "http|share)" { in_http = true }
+        if in_http && trimmed.starts_with("options=\"") {
+            for word in std.text.split(trimmed[9u64..trimmed.len() - 1u64].clone(), " ") {
+                if word != "--help" { found.push(word.clone()) }
+            }
+            break
+        }
+    }
+    found
+}
+
+test "the completion offers exactly the options that http reads" {
+    let shape = http_shape()
+
+    let offered = offered_options(completion.script(.Bash))
+
+    assert offered == [option.name.clone() for option in shape.options]
+}

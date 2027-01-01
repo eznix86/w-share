@@ -1,0 +1,82 @@
+namespace tunnel_start
+
+priv struct Stopped {
+    message: str,
+}
+
+pub fn run(version: str, move request: tunnel_request.Request, palette: style.Palette) -> u8 needs { client.Client, prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, releases.Releases, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    greet(version, palette)
+    try {
+        let settings = prepared(move request, palette)?
+        client.Client.run(settings)
+    } catch {
+        Stopped { message } => {
+            std.sys.Stdio.eprintln(message)
+            1u8
+        },
+    }
+}
+
+priv fn prepared(move request: tunnel_request.Request, palette: style.Palette) -> client.Settings needs { prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    if request.server is .Some(chosen) { keep_server(chosen.typed)? }
+    set_up_when_missing(request.server.is_some())?
+    let saved = saved_settings.load().settings()
+    let login = login_of(request.auth)?
+    let found = tunnel_request.Found { server: saved.server.clone(), token: copy_of(saved.token), login: move login }
+    let built: Result<client.Settings, tunnel_request.FoundError> = try tunnel_request.settings(move request, move found, palette)
+    match move built {
+        .Ok(settings) => move settings,
+        .Err(problem) => fail Stopped { message: problem.text() },
+    }
+}
+
+priv fn keep_server(server: str) needs { saved_settings.FolderRights, std.sys.Env, std.sys.Fs } fails { Stopped } {
+    let saved = saved_settings.load().settings()
+    let changed = saved_settings.Settings { server: .Some(server.clone()), token: copy_of(saved.token) }
+    try {
+        saved_settings.save(changed)?
+    } catch {
+        error => fail Stopped { message: save_failure(error) },
+    }
+}
+
+priv fn save_failure(error: saved_settings.SaveError) -> str {
+    match error {
+        .NoHome => "error: could not save the server: HOME must be set to an absolute path",
+        .EmptyValue => "error: could not save the server: a value is empty",
+        .NotWritten { path, kind } => "error: could not save the server to $path: $kind",
+    }
+}
+
+priv fn set_up_when_missing(server_chosen: bool) needs { prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stopped } {
+    let saved = saved_settings.load().settings()
+    let has_server = server_chosen || saved.server.is_some()
+    let .Some(missing) = tunnel_request.missing(tunnel_request.Held { server: has_server, token: saved.token.is_some() }) else { return }
+    let outcome = client_setup.run(saved)
+    match outcome {
+        .Saved { .. } => say(outcome.text()),
+        .NoTerminal => fail Stopped { message: missing.advice() },
+        _ => fail Stopped { message: outcome.text() },
+    }
+}
+
+priv fn login_of(auth: tunnel_request.Auth) -> Option<client.Login> needs { prompts.Prompts } fails { Stopped } {
+    match auth {
+        .Open => .None,
+        .Given { login } => .Some(client.Login { username: login.username.clone(), password: std.Redacted.new(login.password.expose().to_owned()) }),
+        .Ask => {
+            let asked = auth_questions.ask_login()
+            match move asked {
+                .Answered { login } => .Some(move login),
+                other => fail Stopped { message: other.refusal() },
+            }
+        }
+    }
+}
+
+priv fn copy_of(token: Option<std.Redacted<str>>) -> Option<std.Redacted<str>> {
+    match token {
+        .Some(secret) => .Some(std.Redacted.new(secret.expose().to_owned())),
+        .None => .None,
+    }
+}

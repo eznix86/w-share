@@ -14,6 +14,7 @@ pub enum Refusal {
     TokenEmpty,
     BadLogLevel,
     UnsupportedShell,
+    BadRequest { error: tunnel_request.WordError },
 }
 
 pub fn Refusal.message(refusal: Refusal) -> str {
@@ -31,6 +32,7 @@ pub fn Refusal.message(refusal: Refusal) -> str {
         .TokenEmpty => "error: $TOKEN_VARIABLE must not be empty",
         .BadLogLevel => "error: $LOG_LEVEL_VARIABLE must be one of: trace, debug, info, warn, error, fatal, silent",
         .UnsupportedShell => "error: unsupported shell, expected one of: bash, zsh, fish",
+        .BadRequest { error } => error.text(),
     }
 }
 
@@ -40,7 +42,6 @@ priv fn mistake_message(command: str, mistake: Mistake) -> str {
         .UnexpectedArgument { at } => "error: too many arguments for '$command' (argument $at after '$command')",
         .MissingValue { option, placeholder } => "error: option '$option $placeholder' argument missing",
         .UnwantedValue { option } => "error: option '$option' takes no value",
-        .Repeated { option } => "error: option '$option' is given twice",
         .MissingPositional { name } => "error: missing required argument '$name'",
     }
 }

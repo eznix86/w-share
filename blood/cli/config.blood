@@ -1,7 +1,5 @@
 namespace w
 
-priv const CONFIG_NOT_AVAILABLE: str = "error: w-share config is not available in this version yet"
-
 pub fn parse_config(words: [str]) -> Command {
     match read_arguments(Shape {}, words) {
         .HelpWanted => .Help { topic: .Config },
@@ -10,6 +8,11 @@ pub fn parse_config(words: [str]) -> Command {
     }
 }
 
-priv fn run_config() -> u8 needs { std.sys.Stdio } {
-    fail_with(CONFIG_NOT_AVAILABLE)
+priv fn run_config() -> u8 needs { releases.Releases, prompts.Prompts, server_check.ServerCheck, saved_settings.FolderRights, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    tunnel_start.greet(VERSION, palette())
+    let outcome = client_setup.run(saved_settings.load().settings())
+    match outcome {
+        .Saved { .. } => print(outcome.text()),
+        _ => fail_with(outcome.text()),
+    }
 }

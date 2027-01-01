@@ -1,0 +1,15 @@
+Usage: w-share http|share [options] <target>
+
+Expose a local HTTP target
+
+Arguments:
+  target                Local target, e.g. :8000 or https://whatever.test
+
+Options:
+  --auth [credentials]  Protect the public URL with Basic Auth
+  --host-header <mode>  Host sent to the target: rewrite, preserve or a literal
+                        host (default: "rewrite")
+  --name <name>         Request a custom public name, e.g. docs
+  --qr                  Show a terminal QR code for the public URL
+  --server <server>     Server URL, e.g. https://share.example.com
+  -h, --help            display help for command

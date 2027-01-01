@@ -30,7 +30,6 @@ priv fn verdict(words: Vec<str>) -> str {
             .UnexpectedArgument { at } => "unexpected argument at $at",
             .MissingValue { option, .. } => "no value for $option",
             .UnwantedValue { option } => "no value wanted for $option",
-            .Repeated { option } => "$option twice",
             .MissingPositional { name } => "no $name",
         },
     }
@@ -105,6 +104,41 @@ test "an empty value is refused" {
     assert found == "no value for --name"
 }
 
+test "the last value of an option given twice counts" {
+    let words: Vec<str> = ["--name", "a", "--name=b", ":80"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.value("--name") == .Some("b")
+    assert arguments.options.len() == 1u64
+}
+
+test "an optional value given before the same option without one is forgotten" {
+    let words: Vec<str> = ["--auth", "me:pw", ":80", "--auth"]
+
+    let arguments = read_sample(words)
+
+    assert arguments.has("--auth")
+    assert arguments.value("--auth") == .None
+}
+
+priv fn given_name(reading: Reading) -> Option<str> {
+    match reading {
+        .Accepted { arguments } => arguments.value("--name"),
+        _ => .None,
+    }
+}
+
+test "an option that allows an empty value takes it after an equals sign or as the next word" {
+    let lines: Vec<Vec<str>> = [["--name="], ["--name", ""]]
+
+    let found = [read_arguments(Shape { options: [OptionShape { name: "--name", takes: .Value { placeholder: "<name>" }, empty_allowed: true }] }, line.view_of()) for line in lines]
+
+    for reading in found {
+        assert given_name(reading) == .Some("")
+    }
+}
+
 test "everything after two dashes is positional" {
     let words: Vec<str> = ["--", "--qr", "--help"]
 
@@ -143,7 +177,7 @@ test "a positional too many is refused by its position" {
 }
 
 test "the first mistake is the one reported" {
-    let words: Vec<str> = [":80", "--nope", "--qr", "--qr"]
+    let words: Vec<str> = [":80", "--nope", "--qr=1"]
 
     let found = verdict(words)
 

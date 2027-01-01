@@ -1,0 +1,39 @@
+namespace w
+
+priv fn http_shape() -> Shape {
+    Shape {
+        options: [
+            OptionShape { name: "--auth", takes: .OptionalValue { placeholder: "[credentials]" }, empty_allowed: true },
+            OptionShape { name: "--host-header", takes: .Value { placeholder: "<mode>" }, empty_allowed: true },
+            OptionShape { name: "--name", takes: .Value { placeholder: "<name>" }, empty_allowed: true },
+            OptionShape { name: "--qr", takes: .Nothing },
+            OptionShape { name: "--server", takes: .Value { placeholder: "<server>" }, empty_allowed: true },
+        ],
+        positionals: [PositionalShape { name: "target", required: true }],
+    }
+}
+
+pub fn parse_http(words: [str]) -> Command {
+    match read_arguments(http_shape(), words) {
+        .HelpWanted => .Help { topic: .Http },
+        .Rejected { mistake } => .Refused { refusal: .BadArguments { command: "http", mistake: move mistake } },
+        .Accepted { arguments } => request_from(arguments),
+    }
+}
+
+priv fn request_from(arguments: Arguments) -> Command {
+    let auth: Option<str> = if arguments.has("--auth") { .Some(arguments.value("--auth") ?? "") } else { .None }
+    let words = tunnel_request.Words {
+        target: arguments.positionals[0u64].clone(),
+        auth: move auth,
+        host_header: arguments.value("--host-header"),
+        name: arguments.value("--name"),
+        server: arguments.value("--server"),
+        qr: if arguments.has("--qr") { welcome.QrChoice.Shown } else { welcome.QrChoice.Hidden },
+    }
+    let parsed: Result<tunnel_request.Request, tunnel_request.WordError> = try tunnel_request.parse_request(move words)
+    match move parsed {
+        .Ok(request) => .Http { request: move request },
+        .Err(error) => .Refused { refusal: .BadRequest { error: move error } },
+    }
+}

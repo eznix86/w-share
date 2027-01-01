@@ -1,0 +1,60 @@
+namespace auth_questions
+
+pub enum Asked {
+    Answered { login: client.Login },
+    Cancelled,
+    NoTerminal,
+    Unreadable,
+}
+
+pub fn Asked.refusal(asked: Asked) -> str {
+    match asked {
+        .Answered { .. } => "",
+        .Cancelled => "Cancelled",
+        .NoTerminal => "error: --auth asks for the name and the password, run it in a terminal or give --auth name:password",
+        .Unreadable => "The answer could not be read",
+    }
+}
+
+pub fn ask_login() -> Asked needs { prompts.Prompts } {
+    try {
+        let username = ask_username()?
+        let password = ask_password()?
+        .Answered { login: client.Login { username: move username, password: move password } }
+    } catch {
+        Stopped { asked } => asked,
+    }
+}
+
+priv struct Stopped {
+    asked: Asked,
+}
+
+priv fn ask_username() -> str needs { prompts.Prompts } fails { Stopped } {
+    loop {
+        match prompts.Prompts.text("Basic Auth username", "username", .None) {
+            .Given { text } => {
+                let typed: str = std.text.trim(text).clone()
+                if !typed.is_empty() { break typed }
+                prompts.Prompts.tell("Username is required")
+            }
+            .Cancelled => fail Stopped { asked: .Cancelled },
+            .NoTerminal => fail Stopped { asked: .NoTerminal },
+            .Unreadable => fail Stopped { asked: .Unreadable },
+        }
+    }
+}
+
+priv fn ask_password() -> std.Redacted<str> needs { prompts.Prompts } fails { Stopped } {
+    loop {
+        match prompts.Prompts.secret("Basic Auth password") {
+            .Given { secret } => {
+                if !secret.expose().is_empty() { break move secret }
+                prompts.Prompts.tell("Password is required")
+            }
+            .Cancelled => fail Stopped { asked: .Cancelled },
+            .NoTerminal => fail Stopped { asked: .NoTerminal },
+            .Unreadable => fail Stopped { asked: .Unreadable },
+        }
+    }
+}

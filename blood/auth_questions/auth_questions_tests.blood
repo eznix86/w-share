@@ -1,0 +1,63 @@
+namespace auth_questions
+
+priv struct Ran {
+    answer: str,
+    shown: str,
+}
+
+priv fn ran(move replies: Vec<prompts.Reply>) -> Ran {
+    provide { prompts.Prompts.Scripted(replies) } {
+        let answer = match move ask_login() {
+            .Answered { login } => "${login.username}|${login.password.expose()}",
+            other => other.refusal(),
+        }
+        Ran { answer, shown: prompts.PromptsShown.seen() }
+    }
+}
+
+test "the name is trimmed and the password is taken as typed" {
+    let replies: Vec<prompts.Reply> = [.Typed { text: " me " }, .Typed { text: " p w " }]
+
+    let result = ran(move replies)
+
+    assert result.answer == "me| p w "
+}
+
+test "an empty name and an empty password are asked again" {
+    let replies: Vec<prompts.Reply> = [
+        .Typed { text: "  " },
+        .Typed { text: "me" },
+        .Typed { text: "" },
+        .Typed { text: "pw" },
+    ]
+
+    let result = ran(move replies)
+
+    assert result.shown == """
+        ? Basic Auth username (username) []
+        Username is required
+        ? Basic Auth username (username) []
+        ? Basic Auth password
+        Password is required
+        ? Basic Auth password
+
+        """
+    assert result.answer == "me|pw"
+}
+
+test "a cancelled name or password ends with Cancelled" {
+    let at_name: Vec<prompts.Reply> = [.CancelledHere]
+    let at_password: Vec<prompts.Reply> = [.Typed { text: "me" }, .CancelledHere]
+
+    let answers = [ran(move at_name).answer, ran(move at_password).answer]
+
+    assert answers == ["Cancelled", "Cancelled"]
+}
+
+test "without a terminal the message names the option" {
+    let replies: Vec<prompts.Reply> = [.NoTerminalHere]
+
+    let result = ran(move replies)
+
+    assert result.answer == "error: --auth asks for the name and the password, run it in a terminal or give --auth name:password"
+}

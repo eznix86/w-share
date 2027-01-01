@@ -92,12 +92,12 @@ test "an option without a value is refused" {
     assert reason == "error: option '--domain <domain>' argument missing"
 }
 
-test "an option given twice is refused" {
-    let words: Vec<str> = ["serve", "--domain", "a", "--domain", "b"]
+test "the last of two values of an option counts" {
+    let words: Vec<str> = ["serve", "--domain", "a", "--domain", "bad host"]
 
     let reason = refusal(words, .Some("secret"))
 
-    assert reason == "error: option '--domain' is given twice"
+    assert reason == "error: --domain must be a host name without '/', ':', spaces or control characters"
 }
 
 test "an unknown argument is refused by position and never repeated" {

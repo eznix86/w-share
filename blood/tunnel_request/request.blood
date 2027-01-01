@@ -1,0 +1,105 @@
+namespace tunnel_request
+
+pub struct Words {
+    pub target: str,
+    pub auth: Option<str>,
+    pub host_header: Option<str>,
+    pub name: Option<str>,
+    pub server: Option<str>,
+    pub qr: welcome.QrChoice,
+}
+
+pub enum Auth {
+    Open,
+    Ask,
+    Given { login: client.Login },
+}
+
+pub struct ChosenServer {
+    pub typed: str,
+    pub address: addresses.Server,
+}
+
+pub struct Request {
+    pub target: addresses.Target,
+    pub auth: Auth,
+    pub host_mode: host_header.HostMode,
+    pub name: Option<protocol.RequestedName>,
+    pub server: Option<ChosenServer>,
+    pub qr: welcome.QrChoice,
+}
+
+@derive(Copy)
+pub enum WordError {
+    BadServer { cause: addresses.AddressError },
+    BadAuth,
+    BadHostHeader,
+    BadName { refusal: protocol.NameRefusal },
+    BadTarget { cause: addresses.AddressError },
+}
+
+pub fn WordError.text(error: WordError) -> str {
+    match error {
+        .BadServer { cause } => "error: --server is not valid: ${cause.text()}",
+        .BadAuth => "--auth must be in the format username:password",
+        .BadHostHeader => host_header.BadHostMode {}.text(),
+        .BadName { refusal } => refusal.text(),
+        .BadTarget { cause } => "error: the target is not valid: ${cause.text()}",
+    }
+}
+
+pub fn parse_request(move words: Words) -> Request fails { WordError } {
+    let server = chosen_server(words.server)?
+    let auth = parse_auth(words.auth)?
+    let host_mode = parsed_host_mode(words.host_header)?
+    let name = parse_name(words.name)?
+    let target = parsed_target(words.target)?
+    Request { target: move target, auth: move auth, host_mode: move host_mode, name: move name, server: move server, qr: words.qr }
+}
+
+priv fn chosen_server(word: Option<str>) -> Option<ChosenServer> fails { WordError } {
+    let .Some(text) = word else { return .None }
+    let typed: str = std.text.trim(text).clone()
+    if typed.is_empty() { return .None }
+    let parsed: Result<addresses.Server, addresses.AddressError> = try addresses.parse_server(typed)
+    match move parsed {
+        .Ok(address) => .Some(ChosenServer { typed: move typed, address: move address }),
+        .Err(cause) => fail WordError.BadServer { cause },
+    }
+}
+
+priv fn parse_auth(word: Option<str>) -> Auth fails { WordError } {
+    let .Some(text) = word else { return .Open }
+    if text.is_empty() { return .Ask }
+    let colon = std.text.find(text, ":") ?? 0u64
+    if colon == 0u64 || colon == text.len() - 1u64 { fail WordError.BadAuth }
+    .Given { login: client.Login { username: text[0u64..colon].clone(), password: std.Redacted.new(text[colon + 1u64..text.len()].clone()) } }
+}
+
+priv fn parsed_host_mode(word: Option<str>) -> host_header.HostMode fails { WordError } {
+    let option: str = match word {
+        .Some(text) => text.clone(),
+        .None => "",
+    }
+    let parsed: Result<host_header.HostMode, host_header.BadHostMode> = try host_header.parse_host_mode(option)
+    match move parsed {
+        .Ok(mode) => move mode,
+        .Err(_) => fail WordError.BadHostHeader,
+    }
+}
+
+priv fn parse_name(word: Option<str>) -> Option<protocol.RequestedName> fails { WordError } {
+    let .Some(text) = word else { return .None }
+    let requested = std.text.lower(std.text.trim(text))
+    if requested.is_empty() { return .None }
+    if protocol.name_refusal(requested) is .Some(refusal) { fail WordError.BadName { refusal } }
+    protocol.parse_requested_name(requested)
+}
+
+priv fn parsed_target(word: str) -> addresses.Target fails { WordError } {
+    let parsed: Result<addresses.Target, addresses.AddressError> = try addresses.parse_target(word)
+    match move parsed {
+        .Ok(target) => move target,
+        .Err(cause) => fail WordError.BadTarget { cause },
+    }
+}

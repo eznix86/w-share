@@ -1,0 +1,9 @@
+Package {
+    name: "auth_questions"
+    caps: [.Process, .Stdio, .Tty]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "client", caps: [] }
+        Dep { name: "prompts", caps: [.Process, .Stdio, .Tty], allow_ffi: true }
+    ]
+}

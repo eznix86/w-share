@@ -1,0 +1,74 @@
+namespace tunnel_request
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Missing {
+    Server,
+    Token,
+    ServerAndToken,
+}
+
+@derive(Copy)
+pub struct Held {
+    pub server: bool,
+    pub token: bool,
+}
+
+pub fn missing(held: Held) -> Option<Missing> {
+    if held.server && held.token { return .None }
+    if held.server { return .Some(.Token) }
+    if held.token { return .Some(.Server) }
+    .Some(.ServerAndToken)
+}
+
+pub fn Missing.advice(missing: Missing) -> str {
+    match missing {
+        .Server => "error: no server is saved, give --server or run 'w-share config' in a terminal",
+        .Token => "error: no token is saved, run 'w-share config' in a terminal",
+        .ServerAndToken => "error: no server and no token are saved, run 'w-share config' in a terminal",
+    }
+}
+
+pub struct Found {
+    pub server: Option<str>,
+    pub token: Option<std.Redacted<str>>,
+    pub login: Option<client.Login>,
+}
+
+@derive(Copy)
+pub enum FoundError {
+    Incomplete { missing: Missing },
+    BadSavedServer { cause: addresses.AddressError },
+}
+
+pub fn FoundError.text(error: FoundError) -> str {
+    match error {
+        .Incomplete { missing } => missing.advice(),
+        .BadSavedServer { cause } => "error: the saved server is not valid: ${cause.text()}. Run 'w-share config'",
+    }
+}
+
+pub fn settings(move request: Request, move found: Found, palette: style.Palette) -> client.Settings fails { FoundError } {
+    let chosen = request.server.is_some()
+    let has_server = chosen || found.server.is_some()
+    if missing(Held { server: has_server, token: found.token.is_some() }) is .Some(what) { fail FoundError.Incomplete { missing: what } }
+    let Request { target, auth: _, host_mode, name, server, qr } = move request
+    let Found { server: saved, token, login } = move found
+    let address = match move server {
+        .Some(given) => {
+            let ChosenServer { typed: _, address } = move given
+            move address
+        }
+        .None => saved_address(saved)?,
+    }
+    let .Some(secret) = move token else { fail FoundError.Incomplete { missing: .Token } }
+    client.Settings { server: move address, token: move secret, target: move target, host_mode: move host_mode, login: move login, name: move name, qr, palette }
+}
+
+priv fn saved_address(saved: Option<str>) -> addresses.Server fails { FoundError } {
+    let .Some(text) = saved else { fail FoundError.Incomplete { missing: .Server } }
+    let parsed: Result<addresses.Server, addresses.AddressError> = try addresses.parse_server(text)
+    match move parsed {
+        .Ok(address) => move address,
+        .Err(cause) => fail FoundError.BadSavedServer { cause },
+    }
+}

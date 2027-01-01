@@ -1,0 +1,68 @@
+namespace w
+
+priv layer Exiting: std.sys.Process needs { std.sys.Stdio } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.io(.NotFound, cmd.program) }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {
+        std.sys.Stdio.eprintln("exit $code")
+    }
+}
+
+test "config greets, asks for the server and ends with exit code 1 when cancelled" {
+    let words: Vec<str> = ["config"]
+
+    let result = ran(words, .None)?
+
+    assert result.code == 1u8
+    assert result.out.contains("v$VERSION\n")
+    assert result.err == "Cancelled\n"
+}
+
+test "the missing server check shows the typing again, says so and exits with code 1" {
+    provide { std.sys.Stdio.Capture, prompts.Prompts.Scripted([]) } {
+        provide { Exiting } {
+            provide { server_check.ServerCheck.NotAvailable } {
+                server_check.ServerCheck.reach(addresses.parse_server("share.example")?)
+            }
+        }
+
+        let said = std.sys.Stdio.Capture.stderr_text()?
+
+        assert prompts.PromptsShown.seen() == "<shown>\n"
+        assert said == "error: the server cannot be checked in this version yet, so the setup stops and saves nothing\nexit 1\n"
+    }
+}
+
+test "the missing client says so and gives exit code 1" {
+    provide { std.sys.Stdio.Capture } {
+        provide { client.Client.NotAvailable } {
+            let settings = client.Settings {
+                server: addresses.parse_server("share.example")?,
+                token: std.Redacted.new("t"),
+                target: addresses.parse_target(":80")?,
+                host_mode: .Rewrite,
+                login: .None,
+                name: .None,
+                qr: .Hidden,
+                palette: .Plain,
+            }
+
+            let code = client.Client.run(settings)
+
+            assert code == 1u8
+            assert std.sys.Stdio.Capture.stderr_text()? == "error: w-share http is not available in this version yet\n"
+        }
+    }
+}
+
+test "a wrong word of http is refused before the intro" {
+    let words: Vec<str> = ["http", "--name", "a b", ":8000"]
+
+    let result = ran(words, .None)?
+
+    assert result.out == ""
+    assert result.err == "--name must contain only lowercase letters, numbers, and hyphens\n"
+}

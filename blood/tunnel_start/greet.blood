@@ -1,0 +1,26 @@
+namespace tunnel_start
+
+pub fn greet(version: str, palette: style.Palette) needs { releases.Releases, std.sys.Random, std.sys.Stdio } {
+    say(brand.intro(version, drawn_gradient(), palette))
+    if update_notice.line(version, palette) is .Some(notice) { say(notice) }
+}
+
+priv fn drawn_gradient() -> brand.Gradient needs { std.sys.Random } {
+    let bytes = try { std.sys.Random.bytes(1u64)? } catch {
+        std.os.Errno { .. } => return .Violet,
+    }
+    match bytes.view_of()[0u64] % 4u8 {
+        0u8 => .Violet,
+        1u8 => .Fire,
+        2u8 => .Aqua,
+        _ => .Sand,
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("error: could not write to stdout"),
+    }
+}

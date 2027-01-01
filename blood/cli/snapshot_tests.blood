@@ -94,7 +94,6 @@ test "every error reads as in its snapshot" {
         ["--nope"],
         ["serve"],
         ["serve", "--domain"],
-        ["serve", "--domain", "a", "--domain", "b"],
         ["serve", "--nope"],
         ["serve", "extra"],
         ["serve", "--domain", "a", "--port", "0"],
@@ -119,5 +118,18 @@ test "every error reads as in its snapshot" {
         shown.push("$$ W_SHARE_TOKEN= w-share serve --domain a\n${empty.err}")
 
         assert shown == expected
+    }
+}
+
+test "the http help reads as in its snapshot, also for share" {
+    let lines: Vec<Vec<str>> = [["http", "--help"], ["share", "-h"], ["help", "http"], ["help", "share"]]
+    provide { std.sys.Host } {
+        let expected = snapshot("help-http")?
+
+        for line in lines {
+            let result = ran(line, .None)?
+
+            assert result.out == expected
+        }
     }
 }

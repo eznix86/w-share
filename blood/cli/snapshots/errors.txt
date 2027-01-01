@@ -6,8 +6,6 @@ $ w-share serve
 error: required option '--domain <domain>' not specified
 $ w-share serve --domain
 error: option '--domain <domain>' argument missing
-$ w-share serve --domain a --domain b
-error: option '--domain' is given twice
 $ w-share serve --nope
 error: unknown option (argument 1 after 'serve')
 $ w-share serve extra

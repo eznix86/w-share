@@ -87,8 +87,8 @@ The suite above judges the server only. These points are covered by `blood test`
 | Environment of the installer and of `w-share version --text` | Inherited, with `W_SHARE_TOKEN` | Inherited, without `W_SHARE_TOKEN` |
 | `w-share version --text` during `update` | No time limit | 10 seconds |
 | `update` on another system than macOS or Linux | Refused | Not checked, the program is built for these two only |
-| `config` | Asks for server and token | Says that it is not available yet, until the server checks exist |
-| `config` questions, once it is available | Decorated prompts and spinners | Plain lines on stderr |
+| `config` | Asks for server and token, checks both, saves | Asks for the server, then says that it cannot be checked in this version yet and exits with code 1. Nothing is saved |
+| `config` questions | Decorated prompts and spinners | Plain lines on stderr |
 | `config` without a terminal | Waits for input | Says to run it in a terminal |
 | `config` server without a scheme, such as `share.example.com` | Refused | Accepted, saved as typed |
 | `config` with a rejected token | Shows the text that the server sent | A fixed text |
@@ -97,7 +97,7 @@ The suite above judges the server only. These points are covered by `blood test`
 | `config` typing between the server answer and the end of the token question | Shown until the token question opens | Hidden, and what was typed early may be dropped |
 | `config` token with a control character, such as Escape or an arrow key | Sent to the server | Refused and asked again |
 | `config </dev/tty` on macOS, Ctrl-C at the server question | Cancelled, exit 1 | Ended by the signal, exit 130, because the poller refuses `/dev/tty` |
-| Intro and update notice | Shown by `config` | Not shown until `config` is connected |
+| Intro and update notice | Decorated by the prompt library | Plain lines on stdout |
 
 ## Client
 
@@ -198,3 +198,22 @@ The Bun suite runs for comparison only, on the Bun version of the repository `Do
 | Name lookup that does not answer | The runtime decides how long it waits | No answer after 10 seconds |
 | `localhost` and names that end in `.localhost` | The runtime decides | 127.0.0.1, then ::1, without a lookup |
 | Ctrl-C while a name lookup hangs | Not verified | The process ends at once and drops the lookup |
+
+### The `http` command
+
+`e2e/command.e2e.ts` judges the built program: help and error lines against the Bun program where the text is the same.
+
+| Case | Bun | Blood |
+|---|---|---|
+| `http` | Opens the tunnel | Says that it is not available in this version yet, exit code 1 |
+| Missing server or token | Runs the `config` flow | The same flow. It stops at the server check, which this version does not have, and saves nothing |
+| Wrong `--auth`, `--name` or `--host-header` | Reported after the questions for server and token, and after the intro | Reported first: no intro, no question, no network, nothing saved |
+| Wrong target | Reported by the URL parser when the tunnel starts | Reported first, with a fixed text |
+| `--server` that is not an address | Saved, then fails to connect | Refused, nothing is saved |
+| No terminal at a question | The question is shown, then `Cancelled`, exit code 1 | A line says how to go on: `--server`, `w-share config` or `--auth name:password`. Exit code 1 |
+| `--name --qr` | `--qr` is the name | `option '--name <name>' argument missing` |
+| Missing server or token, intro and update notice | Shown a second time by the `config` flow | Shown once |
+| `--server` cannot be saved | The message of the runtime | `error: could not save the server ...` |
+| Unknown option, or a word too many | The text of the library, with the word | The position, the word is not repeated |
+
+An option that is given twice counts with its last value, in all commands, as in Bun. Only that value is checked. An empty value of `--auth`, `--host-header`, `--name` and `--server` is accepted as in Bun. Other options still refuse an empty value.

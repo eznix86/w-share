@@ -52,15 +52,6 @@ test "a failed look-up goes to stderr with exit code 1" {
     assert result.err == "error: could not look up the latest release: no network connection\n"
 }
 
-test "config says that it is not available yet" {
-    let words: Vec<str> = ["config"]
-
-    let result = ran(words, .None)?
-
-    assert result.code == 1u8
-    assert result.err == "error: w-share config is not available in this version yet\n"
-}
-
 test "every update failure reads as in its snapshot" {
     let failures: Vec<self_update.Failure> = [
         .BadTag,

@@ -9,6 +9,7 @@ pub enum Topic {
     Uninstall,
     Update,
     Config,
+    Http,
 }
 
 pub fn parse_help(words: [str]) -> Command {
@@ -21,6 +22,7 @@ pub fn parse_help(words: [str]) -> Command {
         "uninstall" => .Help { topic: .Uninstall },
         "update" => .Help { topic: .Update },
         "config" => .Help { topic: .Config },
+        "http" | "share" => .Help { topic: .Http },
         "-h" | "--help" => .Help { topic: .Root },
         _ => .Refused { refusal: .NoCommand },
     }
@@ -34,16 +36,17 @@ pub fn help_text(topic: Topic) -> str {
             Lightweight HTTP tunnel for local sites
 
             Options:
-              -h, --help              display help for command
+              -h, --help                     display help for command
 
             Commands:
-              version [options]       Show the installed w-share version
-              serve [options]         Start the public tunnel server
-              config [options]        Configure the saved client server URL and token
-              update [options] [tag]  Update w-share using the release installer
-              uninstall [options]     Uninstall w-share from this machine
-              completion <shell>      Generate shell completion script
-              help [command]          display help for command
+              version [options]              Show the installed w-share version
+              serve [options]                Start the public tunnel server
+              http|share [options] <target>  Expose a local HTTP target
+              config [options]               Configure the saved client server URL and token
+              update [options] [tag]         Update w-share using the release installer
+              uninstall [options]            Uninstall w-share from this machine
+              completion <shell>             Generate shell completion script
+              help [command]                 display help for command
             """,
         .Serve => """
             Usage: w-share serve [options]
@@ -104,6 +107,23 @@ pub fn help_text(topic: Topic) -> str {
 
             Options:
               -h, --help  display help for command
+            """,
+        .Http => """
+            Usage: w-share http|share [options] <target>
+
+            Expose a local HTTP target
+
+            Arguments:
+              target                Local target, e.g. :8000 or https://whatever.test
+
+            Options:
+              --auth [credentials]  Protect the public URL with Basic Auth
+              --host-header <mode>  Host sent to the target: rewrite, preserve or a literal
+                                    host (default: "rewrite")
+              --name <name>         Request a custom public name, e.g. docs
+              --qr                  Show a terminal QR code for the public URL
+              --server <server>     Server URL, e.g. https://share.example.com
+              -h, --help            display help for command
             """,
     }
 }

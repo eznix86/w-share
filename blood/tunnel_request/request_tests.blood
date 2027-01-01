@@ -1,0 +1,166 @@
+namespace tunnel_request
+
+priv const MARKER: str = "marker-9b2e"
+
+priv fn words() -> Words {
+    Words { target: ":8000", auth: .None, host_header: .None, name: .None, server: .None, qr: .Hidden }
+}
+
+priv fn refusal(move given: Words) -> str {
+    let parsed: Result<Request, WordError> = try parse_request(move given)
+    match move parsed {
+        .Ok(_) => "accepted",
+        .Err(error) => error.text(),
+    }
+}
+
+priv fn accepted(move given: Words) -> Request fails { WordError } {
+    parse_request(move given)?
+}
+
+priv fn login_of(auth: Auth) -> str {
+    match auth {
+        .Open => "open",
+        .Ask => "ask",
+        .Given { login } => "${login.username}|${login.password.expose()}",
+    }
+}
+
+priv fn name_of(name: Option<protocol.RequestedName>) -> str {
+    match name {
+        .Some(chosen) => chosen.clone(),
+        .None => "none",
+    }
+}
+
+test "the words alone ask for an open tunnel with the target host, no name and no server" {
+    let given = words()
+
+    let request = accepted(move given)?
+
+    assert request.target.address() == "http://127.0.0.1:8000"
+    assert login_of(request.auth) == "open"
+    assert request.host_mode == host_header.HostMode.Rewrite
+    assert name_of(request.name) == "none"
+    assert request.server.is_none()
+}
+
+test "credentials are split at the first colon and an empty word asks for them" {
+    let cases: Vec<(str, str)> = [
+        ("me:pw", "me|pw"),
+        ("me:a:b", "me|a:b"),
+        (" me : pw ", " me | pw "),
+        ("", "ask"),
+    ]
+
+    for (word, expected) in cases {
+        let given = words()
+        given.auth = .Some(word.clone())
+        let request = accepted(move given)?
+
+        assert login_of(request.auth) == expected
+    }
+}
+
+test "credentials without a name or without a password are refused without being repeated" {
+    let cases: [str; 4] = [MARKER, ":$MARKER", "$MARKER:", ":"]
+
+    for word in cases {
+        let given = words()
+        given.auth = .Some(word.clone())
+
+        let reason = refusal(move given)
+
+        assert reason == "--auth must be in the format username:password"
+    }
+}
+
+test "a name is trimmed and lowered, and an empty one asks for no name" {
+    let cases: Vec<(str, str)> = [(" My-Docs ", "my-docs"), ("abc", "abc"), ("", "none"), ("   ", "none")]
+
+    for (word, expected) in cases {
+        let given = words()
+        given.name = .Some(word.clone())
+        let request = accepted(move given)?
+
+        assert name_of(request.name) == expected
+    }
+}
+
+test "a name that breaks a rule is refused with the text of the old client" {
+    let cases: Vec<(str, str)> = [
+        ("ab", "--name must be between 3 and 63 characters"),
+        ("a_b", "--name must contain only lowercase letters, numbers, and hyphens"),
+        ("A b", "--name must contain only lowercase letters, numbers, and hyphens"),
+        ("bücher", "--name must contain only lowercase letters, numbers, and hyphens"),
+        ("-abc", "--name cannot start or end with a hyphen"),
+        ("abc-", "--name cannot start or end with a hyphen"),
+        ("--qr", "--name cannot start or end with a hyphen"),
+    ]
+
+    for (word, expected) in cases {
+        let given = words()
+        given.name = .Some(word.clone())
+
+        let reason = refusal(move given)
+
+        assert reason == expected
+    }
+}
+
+test "an empty host header option rewrites and a bad one is refused" {
+    let empty = words()
+    empty.host_header = .Some("")
+    let bad = words()
+    bad.host_header = .Some("a b")
+
+    let request = accepted(move empty)?
+    let reason = refusal(move bad)
+
+    assert request.host_mode == host_header.HostMode.Rewrite
+    assert reason == "--host-header must be rewrite, preserve or a host like example.com or example.com:8080"
+}
+
+test "a server is trimmed and kept as typed, and an empty one is not given" {
+    let typed = words()
+    typed.server = .Some("  share.example.com ")
+    let empty = words()
+    empty.server = .Some("  ")
+
+    let with_server = accepted(move typed)?
+    let without = accepted(move empty)?
+
+    let typed_as: str = match with_server.server {
+        .Some(chosen) => "${chosen.typed} ${chosen.address.host}",
+        .None => "none",
+    }
+    assert typed_as == "share.example.com share.example.com"
+    assert without.server.is_none()
+}
+
+test "a server or a target that is no address is refused without being repeated" {
+    let server = words()
+    server.server = .Some("ftp://$MARKER")
+    let target = words()
+    target.target = "http://$MARKER@host"
+
+    let from_server = refusal(move server)
+    let from_target = refusal(move target)
+
+    assert from_server == "error: --server is not valid: The address has a scheme that is not supported"
+    assert from_target == "error: the target is not valid: The address must not hold a user name or a password"
+}
+
+test "of several wrong words the server is reported first, then auth, host header, name and target" {
+    let all: Words = Words { target: "ftp://x", auth: .Some("x"), host_header: .Some("a b"), name: .Some("a"), server: .Some("ftp://y"), qr: .Hidden }
+    let without_server: Words = Words { target: "ftp://x", auth: .Some("x"), host_header: .Some("a b"), name: .Some("a"), server: .None, qr: .Hidden }
+    let without_auth: Words = Words { target: "ftp://x", auth: .None, host_header: .Some("a b"), name: .Some("a"), server: .None, qr: .Hidden }
+    let without_host: Words = Words { target: "ftp://x", auth: .None, host_header: .None, name: .Some("a"), server: .None, qr: .Hidden }
+
+    let first = [refusal(move all), refusal(move without_server), refusal(move without_auth), refusal(move without_host)]
+
+    assert first[0u64].starts_with("error: --server")
+    assert first[1u64].starts_with("--auth")
+    assert first[2u64].starts_with("--host-header")
+    assert first[3u64].starts_with("--name")
+}

@@ -1,0 +1,23 @@
+namespace w
+
+priv const CLIENT_NOT_AVAILABLE: str = "error: w-share http is not available in this version yet"
+priv const CHECK_NOT_AVAILABLE: str = "error: the server cannot be checked in this version yet, so the setup stops and saves nothing"
+
+pub layer client.Client.NotAvailable: client.Client needs { std.sys.Stdio } {
+    fn run(settings: client.Settings) -> u8 {
+        std.sys.Stdio.eprintln(CLIENT_NOT_AVAILABLE)
+        1u8
+    }
+}
+
+pub layer server_check.ServerCheck.NotAvailable: server_check.ServerCheck needs { prompts.Prompts, std.sys.Process, std.sys.Stdio } {
+    fn reach(server: addresses.Server) -> server_check.Reach {
+        prompts.Prompts.show_typing()
+        std.sys.Stdio.eprintln(CHECK_NOT_AVAILABLE)
+        std.sys.Process.exit(1u8)
+        .Unreachable
+    }
+    fn authenticate(server: addresses.Server, token: std.Redacted<str>) -> server_check.Login {
+        .Unreachable
+    }
+}

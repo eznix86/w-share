@@ -1,0 +1,11 @@
+Package {
+    name: "client"
+    caps: []
+    deps: [
+        Dep { name: "addresses", caps: [] }
+        Dep { name: "host_header", caps: [] }
+        Dep { name: "protocol", caps: [] }
+        Dep { name: "style", caps: [] }
+        Dep { name: "welcome", caps: [] }
+    ]
+}
